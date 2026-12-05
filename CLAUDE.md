@@ -425,7 +425,12 @@ TCP_CONNECT push → `NO_SOCKET`). 48 MHz (U64E) and 64 MHz (C64U) verified.
 ### C64 Ultimate notes
 
 Second device: C64 Ultimate "Starlight", `U64_HOST=10.43.23.26` (Ethernet;
-10.43.23.158 on WiFi, one DeviceLock key), fw 1.1.0, 64 MHz enum. Handled differences:
+10.43.23.158 on WiFi, one DeviceLock key), 64 MHz enum. **Its firmware is
+not fixed**: the notes below were taken on stock fw 1.1.0, but since late 2026
+it often runs development firmware builds (on 2026-12-05 `/v1/info` reported
+product `Ultimate 64-II`, fw `3.15a`, with UCI READ changes). Read `/v1/info`
+before a run and name the image next to any C64U figure; a figure from a
+development build is not a stock baseline. Handled differences:
   - **Set turbo BEFORE reset/run_prg** and settle ~3 s; a runtime speed
     switch (even a redundant config write) loses the next UCI command.
   - Boot must issue some REU DMA or the first TCP_CONNECT is dropped —
@@ -511,8 +516,8 @@ Overrides: `C64_SKIP_DEVICE_PREP=1` (**the dangerous one**: no turbo write,
 so the run inherits the previous lane's clock),
 `C64_FORCE_TURBO_WRITE=1`. Both skip flags and
 `C64_SKIP_REU_PREFLIGHT` share one parser, so `=false` leaves every guard
-ON. `rig_https_banner.py` is the one crypto-path rig with no prep — see
-`KNOWN_UNPREPPED` in the test, it is #212's own failure shape. `preflight_reu()` itself (#97) still writes no
+ON. `rig_https_banner.py` calls `prepare_device` too; `KNOWN_UNPREPPED` in
+the test is empty, and a rig added to it needs a stated reason. `preflight_reu()` itself (#97) still writes no
 config: a REU-profile build on a REU-disabled device exits 4 in ~2 s instead
 of spinning ~44 min. `C64_SKIP_REU_PREFLIGHT=1` bypasses.
 **It fails closed (#179)**: a REU setting that cannot be read — a raise, an
@@ -584,11 +589,14 @@ never exercised:
   - Cloudflare is out of scope: ignores MFL and enforces a ~15 s deadline.
 
 PQ_HYBRID (P5): X25519MLKEM768 handshakes complete on the U64E against a local
-OpenSSL 3.6.5 `s_server`, onchip and comb images. Live: en.wikipedia.org's C64
-article on both release images (see End-to-end status), browserleaks.com (HTTP 200)
-and en.wikipedia.org `/` (HTTP 301) on comb; github.com and
-lwn.net do not offer 11EC (handshake_failure to a hybrid-only hello). Image hashes,
-make lines and timings: the P5 section of engineering-notes.
+OpenSSL 3.6.5 `s_server`, onchip and comb images. Live at release (2026-10-18):
+en.wikipedia.org's C64 article on both release images, browserleaks.com (HTTP 200)
+and en.wikipedia.org `/` (HTTP 301) on comb. **en.wikipedia.org no longer offers
+11EC** (2026-12-05: `handshake_failure` to a hybrid-only hello, X25519 for a dual
+offer), so a Wikipedia fetch now completes as `$1D` and fails `REQUIRE_KEX=EC`;
+**browserleaks.com is the live 11EC target** ($EC on both release images, C64U at
+64 MHz, 2026-12-05). github.com and lwn.net do not offer 11EC either. Image hashes,
+make lines and timings: the P5 and C64U sections of engineering-notes.
 
 Handshake flow, both backends: CH → SH (X25519) → EE, Certificate,
 CertificateVerify (P-256 via sibling) → server Finished verified → client
