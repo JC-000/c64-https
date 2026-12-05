@@ -4359,7 +4359,7 @@ were re-checked against the rig logs by an independent reviewer.
     en.wikipedia.org `/wiki/Commodore_64`: body complete (772,127 B ==
     Content-Length, HTTP 200) on all 6 runs, but **exit 1 on all 6**: the server
     chose X25519 (`$1D`) for our dual (11EC + 001D) hello, where the same bytes
-    got 11EC on 2026-10-18. That shows Wikipedia now prefers X25519 for this
+    got 11EC on 2026-10-18 (release-notes-v0.6.0.md). That shows Wikipedia now prefers X25519 for this
     hello, not that it has dropped 11EC.
     browserleaks.com `/`: exit 0 on all 6, `$EC`, terminal chunk after 12,700 B.
   - **Live wall time, 'G' to body complete.** The rig polls every ~2.03 s on a
@@ -4394,8 +4394,9 @@ were re-checked against the rig logs by an independent reviewer.
     on an 11EC fetch. The onchip release image did record browserleaks.com's
     key on an `$EC` fetch, into a store that already held another host.
   - **`/USB1` works on this device now.** The v0.6.0 release notes' caveat
-    (C64U had no `/USB1`, hence `TRUST FAIL 02`) did not recur: both release
-    images recorded keys in `/USB1`, and the trust rig wrote and removed
+    (C64U had no `/USB1`, hence `TRUST FAIL 02`) did not recur: the onchip
+    release image recorded keys in `/USB1`, the comb release image fetched
+    against them with no trust failure, and the trust rig wrote and removed
     `/USB1/c64https-test`.
   - **Rule:** release images keep their trust store in `/USB1`, so live runs
     with them write `TRUST.A`/`TRUST.B` there; delete them afterwards on a
