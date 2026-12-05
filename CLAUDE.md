@@ -425,7 +425,10 @@ TCP_CONNECT push → `NO_SOCKET`). 48 MHz (U64E) and 64 MHz (C64U) verified.
 ### C64 Ultimate notes
 
 Second device: C64 Ultimate "Starlight", `U64_HOST=10.43.23.26` (Ethernet;
-10.43.23.158 on WiFi, one DeviceLock key), fw 1.1.0, 64 MHz enum. Handled differences:
+10.43.23.158 on WiFi, one DeviceLock key), 64 MHz enum. The notes below were
+taken on stock fw 1.1.0; **its firmware is not fixed**, so read `/v1/info`
+before a run and name the image next to any C64U figure (a development build
+is not a stock baseline). Handled differences:
   - **Set turbo BEFORE reset/run_prg** and settle ~3 s; a runtime speed
     switch (even a redundant config write) loses the next UCI command.
   - Boot must issue some REU DMA or the first TCP_CONNECT is dropped —
@@ -495,7 +498,7 @@ uppercases); at 48 MHz the handshake scrolls the screen, so read it
 immediately. Crypto-path rigs call `_device_prep.prepare_device()` and then
 `preflight_reu()` — **that order is the contract** (#197): prep is setup,
 the preflight is the backstop behind it, and `tools/test_device_prep.py`
-asserts the ordering at all five call sites. Prep configures the REU the
+asserts the ordering at every call site. Prep configures the REU the
 linked profile needs (device config is runtime-only, so REU-Disabled is the
 factory default, not another lane's leftovers), sets turbo before the reset,
 and logs the device's before/after state to stdout and to
@@ -511,8 +514,7 @@ Overrides: `C64_SKIP_DEVICE_PREP=1` (**the dangerous one**: no turbo write,
 so the run inherits the previous lane's clock),
 `C64_FORCE_TURBO_WRITE=1`. Both skip flags and
 `C64_SKIP_REU_PREFLIGHT` share one parser, so `=false` leaves every guard
-ON. `rig_https_banner.py` is the one crypto-path rig with no prep — see
-`KNOWN_UNPREPPED` in the test, it is #212's own failure shape. `preflight_reu()` itself (#97) still writes no
+ON. `preflight_reu()` itself (#97) still writes no
 config: a REU-profile build on a REU-disabled device exits 4 in ~2 s instead
 of spinning ~44 min. `C64_SKIP_REU_PREFLIGHT=1` bypasses.
 **It fails closed (#179)**: a REU setting that cannot be read — a raise, an
@@ -584,11 +586,13 @@ never exercised:
   - Cloudflare is out of scope: ignores MFL and enforces a ~15 s deadline.
 
 PQ_HYBRID (P5): X25519MLKEM768 handshakes complete on the U64E against a local
-OpenSSL 3.6.5 `s_server`, onchip and comb images. Live: en.wikipedia.org's C64
-article on both release images (see End-to-end status), browserleaks.com (HTTP 200)
-and en.wikipedia.org `/` (HTTP 301) on comb; github.com and
-lwn.net do not offer 11EC (handshake_failure to a hybrid-only hello). Image hashes,
-make lines and timings: the P5 section of engineering-notes.
+OpenSSL 3.6.5 `s_server`, onchip and comb images. Live at release (2026-10-18):
+en.wikipedia.org's C64 article on both release images, browserleaks.com (HTTP 200)
+and en.wikipedia.org `/` (HTTP 301) on comb. **Wikipedia now picks X25519 (`$1D`)
+for our hello** (2026-12-05), so a Wikipedia fetch fails `REQUIRE_KEX=EC`;
+**browserleaks.com is the live 11EC target**. github.com and lwn.net do not offer
+11EC. Image hashes, make lines and timings: the P5 and C64U sections of
+engineering-notes.
 
 Handshake flow, both backends: CH → SH (X25519) → EE, Certificate,
 CertificateVerify (P-256 via sibling) → server Finished verified → client

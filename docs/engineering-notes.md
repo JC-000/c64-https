@@ -4340,3 +4340,64 @@ all runs full HTTPS PASS, tls_kex_group $EC unless noted):
     browserleaks.com HTTP 200 (Finished at 44.1 s; the non-PQ comb image
     `ad85797b...` 42.3 s), en.wikipedia.org HTTP 301 at `/` (39.8 s). Onchip was
     not run against live servers.
+
+## PQ_HYBRID release images on the C64 Ultimate at 64 MHz (2026-12-05)
+
+The first C64 Ultimate run of the v0.6.0/v0.6.1 UCI images (the v0.6.0 release
+notes record the C64U as not validated). The C64 Ultimate (Ethernet) was on a
+**development firmware build, not a release**, so none of the times below is
+a stock C64U baseline. Turbo Manual / CPU Speed 64 read back after prep on
+every run; there is no independent clock measurement (comb GOT2→CFIN ≈ 12.0 s
+fits 64 MHz, not 48). Live and local-listener images were hash-checked before
+every run: uci-onchip `3b4dd718…` and uci-comb `41202de9…` (the release bytes);
+the local-listener runs used the same arguments plus
+`HTTPS_SNI=www.foo.invalid` (onchip `46398f0b…`, comb `fdb7386e…`). Device
+config was restored and read back afterwards. The verdicts and figures below
+were re-checked against the rig logs by an independent reviewer.
+
+  - **Live, `rig_https_banner.py`, release images, `REQUIRE_KEX=EC`, n=3 each.**
+    en.wikipedia.org `/wiki/Commodore_64`: body complete (772,127 B ==
+    Content-Length, HTTP 200) on all 6 runs, but **exit 1 on all 6**: the server
+    chose X25519 (`$1D`) for our dual (11EC + 001D) hello, where the same bytes
+    got 11EC on 2026-10-18 (release-notes-v0.6.0.md). That shows Wikipedia now prefers X25519 for this
+    hello, not that it has dropped 11EC.
+    browserleaks.com `/`: exit 0 on all 6, `$EC`, terminal chunk after 12,700 B.
+  - **Live wall time, 'G' to body complete.** The rig polls every ~2.03 s on a
+    grid fixed after 'G', so each figure is an upper bound good to about −2.1 s,
+    and identical values across runs mean "within one tick". Wikipedia onchip
+    ≤134.4 s, comb ≤126.2 s; browserleaks onchip ≤41.0 s, comb ≤32.8 s. Comb's
+    boot (menu wait to the `Q=QUIT` menu, ~32 s) comes before 'G' and is not
+    included.
+  - **Local OpenSSL 3.5.9 `s_server`, `rig_https_local.py`, `PHASE_TIMING=1`,
+    `PHASE_POLL=0.5`, SYS trigger to client Finished, n=3 each:** onchip 36.7 s
+    median with `-groups X25519MLKEM768`, comb 28.8 s. `pq_keylog_check.py
+    --state` MATCH on all 6 hybrid runs (gated on `tls_reached_connected`), and
+    the keylog's traffic secrets equal the C64's on all 12 runs.
+  - **Not a PQ cost.** The X25519 arm (onchip 36.6 s, comb 27.8 s) ran the SAME
+    PQ image, which still runs KeyGen and sends the 11EC share; that is the trap
+    already recorded in the P5 section above. On a 0.5 s deterministic poll grid
+    the onchip CFIN delta is at most ~0.6 s, while `mlkem_decaps_seed` alone is
+    50,794,288 cycles, ≥0.79 s at 64 MHz (more with the display on), so the onchip
+    X25519 arm was slower after GOT2 for a reason not identified. Before GOT2 the
+    delta was 1.0 s in both profiles on all 12 runs (±0.5 s). Measure the cost as
+    the v0.6.0 review did (classic image vs hybrid image), with the arms
+    interleaved.
+  - **Not comparable** with the C64U 64 MHz rows in CLAUDE.md (33.7 s / 31.0 s):
+    different firmware, listener, X25519 implementation (#245), nistcurves pin
+    and read fence (#299). The 6510 debug stream was on (the rig default;
+    unknown for those rows).
+  - **Trust store, first use, live:** `rig_trust_policy.py RIG_MODE=live` passed
+    4/4 on a comb image built with the release comb arguments plus
+    `TRUST_STORE_DIR=/USB1/c64https-test HTTPS_HOST=browserleaks.com
+    HTTPS_PATH=/` (sha256 `29e9a50a…`, not hash-gated before the run). The rig
+    does not read `tls_kex_group`, so it is not evidence of a first-use record
+    on an 11EC fetch. The onchip release image did record browserleaks.com's
+    key on an `$EC` fetch, into a store that already held another host.
+  - **`/USB1` works on this device now.** The v0.6.0 release notes' caveat
+    (C64U had no `/USB1`, hence `TRUST FAIL 02`) did not recur: the onchip
+    release image recorded keys in `/USB1`, the comb release image fetched
+    against them with no trust failure, and the trust rig wrote and removed
+    `/USB1/c64https-test`.
+  - **Rule:** release images keep their trust store in `/USB1`, so live runs
+    with them write `TRUST.A`/`TRUST.B` there; delete them afterwards on a
+    shared device.
