@@ -4409,11 +4409,13 @@ a nominal 64 MHz, on both UCI profiles.
 
 Device:
   - It ran a development firmware build, so this is not a stock baseline.
-  - `/v1/info` read the same before and after the runs; it has no field for
-    the ESP32 module. The firmware's maintainer reports no load or flash in
-    between.
-  - Unlike the section above, the C64's socket interface was not recorded, and
-    WiFi was enabled.
+  - `/v1/info` read the same before, during and after the runs; it has no
+    field for the ESP32 module.
+  - The developer running that build reports no module reflash after the
+    morning of 12-05, and no firmware load while other users held the device
+    between runs.
+  - The C64's socket interface was not recorded, and WiFi was enabled on every
+    run where it was read (23/30).
 
 The figures were re-derived from the rig logs by an independent reviewer.
 
@@ -4469,14 +4471,16 @@ late:
       agreement is a replication, not a second finding.
   - **B−A ≈ +0.7 s**, already visible at CH (+0.7 onchip, +0.8 comb).
     - KeyGen accounts for ~0.36 s of it: c64-mlkem v0.6.0's 21.8M cycles,
-      counted with the display blanked, plus the ~6.5% badline tax, since it
-      runs unblanked here.
+      counted with the display blanked, plus the ~6.5% badline tax (the
+      U64E/VICE figure), since it runs unblanked here.
     - The remaining ~0.35 s is resolved and unexplained. It stays ~0.3 s
-      even at the lowest clock C−B allows (~54 MHz).
+      even at the lowest effective clock (badlines included) that C−B allows
+      (~54 MHz).
     - Candidates, none measured:
       - the 1,222 B bigger ClientHello through UCI. `net_tcp_send` fences
         every byte (~85 µs), ≈0.1 s by estimate from source, and adds
-        SOCKET_WRITE round trips.
+        SOCKET_WRITE round trips. The transcript SHA-256 also folds the extra
+        bytes.
       - the KeyGen wrappers: DRBG seed, `mlkem_arith_init`, and the dk and
         poly scrubs.
   - **C−B ≈ +0.9 s**: Decaps plus the 1,088 B bigger ServerHello, which
