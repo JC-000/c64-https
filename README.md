@@ -12,7 +12,8 @@ An HTTPS client for the Commodore 64 in 6502 assembly. Implements TLS 1.3 over T
 > **github.com, browserleaks.com and lwn.net** all return HTTP 200. It also
 > streams the **Wikipedia article about the Commodore 64** over TLS into a
 > 16 MB REU and scrolls it on the C64's own screen. Real servers need the UCI
-> backend at turbo; the REU viewer also needs an REU. See the
+> backend at turbo. The REU viewer is a separate build
+> (`HTTPS_BODY_TO_REU=1`, comb, needs an REU), not in the release images. See the
 > Project Status section and the "End-to-end HTTPS status" notes in
 > `CLAUDE.md`.
 
@@ -30,7 +31,7 @@ the release walks you through the choice:
 | image | for | note |
 |---|---|---|
 | `c64-https-ip65-onchip` | bone-stock C64 + RR-Net cartridge | maximum compatibility: no REU, no turbo, nothing optional. If you are not sure what you have, this is the one that runs. ~36 min per handshake at 1 MHz. |
-| `c64-https-uci-onchip` | Ultimate 64 / C64 Ultimate at turbo, REU off | boots straight to the menu; offers the hybrid X25519MLKEM768 (post-quantum) key exchange (about +2.5 s per handshake on a U64E at 48 MHz, about +1.6 s on a C64 Ultimate at 64 MHz) |
+| `c64-https-uci-onchip` | Ultimate 64 / C64 Ultimate at turbo, REU off | boots straight to the menu; offers the hybrid X25519MLKEM768 (post-quantum) key exchange. When the server picks it, it adds about 2.5 s to client Finished on a U64E at 48 MHz (n=3), or about 1.6 s by the end of the key exchange on a C64 Ultimate at 64 MHz (n=5, development firmware); if the server picks X25519, about 0.7 s on the latter |
 | `c64-https-uci-comb` | Ultimate 64 / C64 Ultimate at turbo, REU **on** | fastest — 1.73x quicker verify (16.4 s vs 28.4 s, U64E at 48 MHz). Builds a 16 KB table into REU bank 2 at each boot first: ~34 s at 64 MHz, ~45 s at 48 MHz. Also offers X25519MLKEM768, at the same extra cost as `uci-onchip`. |
 | `c64-https-uci-m3-demo` | Ultimate 64 with the M3 (ESP32 TLS) firmware | a secondary variant: TLS runs on the Ultimate's ESP32, not the 6510; needs M3 firmware. Its own README is in the release. |
 
@@ -327,7 +328,8 @@ The ip65 TCP callback (fired during `ip65_process`) copies received data into a 
 The two backends do **not** share a layout. Each is defined by its own
 ld65 config, and the tables below were read back from the `Segment list:`
 section of `build/c64-https.map` for the **three shipped products**
-(`tools/package/_common.sh`), re-measured 2026-09-05:
+(`tools/package/_common.sh`), re-measured 2026-12-08 on builds whose PRG
+sha256 equals the v0.6.1 release's:
 
 | product | make args | cfg |
 |---|---|---|
@@ -370,7 +372,7 @@ $4F8C-$5FFF  CRYPTO_OVERLAY      4,212 B; holds TLS_CODE + CRYPTO_AUX_CODE
 $6000-$9FFF  CRYPTO_RESIDENT     16 KB code + rodata, incl. the
                                  libs/nistcurves P-256 verify path
 $A000-$BFFF  CRYPTO_COLD_SHADOW  8 KB BSS under the BASIC ROM shadow
-                                 (cert_buf $A000, tls_rec_buf $A600,
+                                 (cert_buf $A000, tls_rec_buf $A800,
                                   tables $BA00, sqtab_lo $BC00 — all four
                                   confirmed in build/labels.txt)
 $C000-$CFFF  TCP_BUF             tcp_recv_buf, 4 KB ring (runtime only;
@@ -382,18 +384,23 @@ UCI backend — `cfg/c64-https-uci.cfg`:
 ```
 $0801-$1FFF  LOADER              BASIC stub + boot + HTTP + most of TLS
 $2000-$3B65  NET_CODE            UCI adapter (~2 KB) + LOADER_OVERFLOW
-                                 + TLS_CODE + CRYPTO_AUX_CODE(2)
-$3B66-$41FF  NET_BSS_TAIL        NET_BSS_TAIL segment (deframer/viewer
-                                 BSS) + LIB_NISTCURVES_P256_BSS
+                                 + TLS_CODE + CRYPTO_AUX_CODE(2); onchip
+                                 adds PQ_GLUE, comb TRUST_HOOK_CODE
+$3B66-$41FF  NET_BSS_TAIL        NET_BSS_TAIL segment (deframer BSS)
 $4200-$5FFF  CRYPTO_OVERLAY      7,680 B, and NOT an empty overlay slot:
                                  it is full of RESIDENT tenants in both
                                  shipped UCI images — TLS_DEFRAME_CODE,
-                                 CERT_BUF_BSS (2,048 B), X509_NAME_CODE,
-                                 HTTP_SINK_CODE, HTTP_AUX_CODE2,
-                                 HTTPS_TARGET_RODATA, the nistcurves
-                                 mul code and (from the v0.14.0 pin) its
-                                 P-256 rodata, plus VIEWER_CODE (onchip) or
-                                 the comb rodata + LIMLEE_BSS (comb)
+                                 CERT_BUF_BSS (2,048 B at $4200, shared
+                                 with LIB_NISTCURVES_P256_BSS),
+                                 X509_NAME_CODE, HTTP_SINK_CODE,
+                                 HTTP_AUX_CODE2, HTTPS_TARGET_RODATA,
+                                 CERT_PIN_UI, TRUST_STORE_BSS, the
+                                 nistcurves mul code and P-256 rodata.
+                                 onchip adds the TRUST_* code and
+                                 TARGET_PROMPT_CODE; comb adds RODATA,
+                                 CRYPTO_RODATA, the X25519 code and
+                                 LIMLEE_BSS, and runs its trust and prompt
+                                 code from cert_buf's window (cold bank)
 $6000-$9FFF  CRYPTO_HOT          16 KB code + rodata + UCI_BSS
 $A000-$BFFF  CRYPTO_COLD_SHADOW  8 KB BSS (same tenants as ip65, less
                                  cert_buf — which sits in CRYPTO_OVERLAY
@@ -439,9 +446,9 @@ It reads region bounds from the linked cfg's MEMORY block and occupancy from
 not drift: ip65 is genuinely full, and its `NET_CODE` tail is the budget a
 longer `HTTPS_HOST`/`HTTPS_PATH` eats into. ip65's `CRYPTO_OVERLAY` and
 `CRYPTO_RESIDENT` are **adjacent** ($4F8C-$5FFF and $6000-$9FFF), so they are
-one pool and moving segments between them creates nothing. `uci-onchip` is the
-roomy one, and only because it ships neither the comb tables nor the comb
-rodata; `uci-comb`'s `CRYPTO_OVERLAY` tail is small.
+one pool and moving segments between them creates nothing. Neither shipped
+UCI image is roomy either, and `uci-comb`'s `CRYPTO_OVERLAY` tail is the
+smaller of the two.
 
 **PRG size is not a headroom gauge.** Every image ending at $BFFF is
 47,105 B (both ip65 profiles, `uci-onchip`) and `uci-comb`, whose cold-code
@@ -581,9 +588,9 @@ Current status of the three shipped products (re-measured at the
 
 | product | PRG | labels |
 |---|---:|---:|
-| `c64-https-ip65-onchip` | 47,105 B | 2,420 |
-| `c64-https-uci-onchip`  | 47,105 B | 2,939 |
-| `c64-https-uci-comb`    | 51,201 B | 3,181 |
+| `c64-https-ip65-onchip` | 47,105 B | 2,429 |
+| `c64-https-uci-onchip`  | 47,105 B | 3,504 |
+| `c64-https-uci-comb`    | 51,201 B | 3,747 |
 
 The unshipped default profiles land on the same two PRG sizes (47,105 B /
 51,201 B) with fewer labels, which is the point: **the PRG size is not a
@@ -621,9 +628,9 @@ Progress:
 
 ### Known Issues
 
-- **The handshake is slow, and the ECDSA P-256 verify dominates it.** Every figure here is quoted from the measurement record in `CLAUDE.md`. Except where noted they were taken at the **`libs/nistcurves` v0.6.0 pin**, and the pin is now v0.15.0, so treat them as a baseline rather than as current. The one profile re-measured since is comb, at the v0.11.2 pin: 46.986 / 24.440 / 16.402 s verify at 16 / 32 / 48 MHz (U64E, n=3, VIC blanking active). End-to-end handshake + GET against the local listener, U64E, master 2ceb5b1: **80.8 s** (REU profile, 48 MHz), **45.5 s** (onchip profile, 48 MHz), **1,157.7 s** (REU, stock 1 MHz). One point of that sweep has been carried forward: 48 MHz REU measures **82.1 s** at v0.9.1 and **82.4 s** at v0.10.1 (n=1 each, so the 0.4% step between them is noise; the 1.6% from v0.6.0 is the FIPS 186-5 public-key validation gate v0.7.0 added). No other clock or profile has been re-measured. On the REU-less stock-C64 path (ip65 + onchip, no REU, honest 1 MHz in VICE) the whole run measured **2,159.7 s = 36.0 min**, of which the verify stretch alone was 1,416.7 s. That is fine for the local listener, which holds the connection open; it exceeds a typical 10-30 s real-world server handshake window.
+- **The handshake is slow, and the ECDSA P-256 verify dominates it.** Every figure here is quoted from the measurement record in `CLAUDE.md`. Except where noted they were taken at the **`libs/nistcurves` v0.6.0 pin**, and the pin is now v0.15.0, so treat them as a baseline rather than as current. The one verify sweep re-measured since is comb, at the v0.11.2 pin: 46.986 / 24.440 / 16.402 s verify at 16 / 32 / 48 MHz (U64E, n=3, VIC blanking active). End-to-end handshake + GET against the local listener, U64E, master 2ceb5b1: **80.8 s** (REU profile, 48 MHz), **45.5 s** (onchip profile, 48 MHz), **1,157.7 s** (REU, stock 1 MHz). One point of that sweep has been carried forward: 48 MHz REU measures **82.1 s** at v0.9.1 and **82.4 s** at v0.10.1 (n=1 each, so the 0.4% step between them is noise; the 1.6% from v0.6.0 is the FIPS 186-5 public-key validation gate v0.7.0 added). No other point of that sweep has been re-measured. Newer handshake timings at the v0.15.0 pin exist for both UCI images: U64E at 48 MHz (`docs/release-notes-v0.6.0.md`) and C64 Ultimate at 64 MHz (end of `docs/engineering-notes.md`). They stop at client Finished, so they do not compare directly with the handshake + GET figures here. On the REU-less stock-C64 path (ip65 + onchip, no REU, honest 1 MHz in VICE) the whole run measured **2,159.7 s = 36.0 min**, of which the verify stretch alone was 1,416.7 s. That is fine for the local listener, which holds the connection open; it exceeds a typical 10-30 s real-world server handshake window.
 - **P-384 is retired.** The client verifies ECDSA P-256 only: the ClientHello offers `ecdsa_secp256r1_sha256` (0x0403) alone, and a P-384, RSA or Ed25519 certificate, or a 0x0503 CertificateVerify, is refused (`tools/test_curve_refusal.py`). One caveat, because the key extractor scans rather than parses: a leaf that also carries a P-256 public-key pattern later in its bytes has THAT key extracted, and CertificateVerify is checked against it.
-- **Real-server reach is UCI + turbo only, and has size limits.** The public-internet HTTPS above works on both UCI images (`uci-onchip` and `uci-comb`) at turbo; the stock-C64 ip65 path is far too slow for a real server's connection window (~36 min/handshake). Among real leaves, en.wikipedia.org's 1636 B leaf needs the 2048 B UCI `cert_buf` (fits); anything larger, or a server that ignores `max_fragment_length` and sends >548 B records (e.g. Cloudflare), is out of scope. Cloudflare additionally enforces a ~15 s connect-to-first-request deadline the C64 cannot meet and is deliberately unsupported.
+- **Real-server reach is UCI + turbo only, and has size limits.** The public-internet HTTPS above works on both UCI images (`uci-onchip` and `uci-comb`) at turbo, though lwn.net is on record for comb only; the stock-C64 ip65 path is far too slow for a real server's connection window (~36 min/handshake). Among real leaves, en.wikipedia.org's 1636 B leaf needs the 2048 B UCI `cert_buf` (fits); anything larger, or a server that ignores `max_fragment_length` and sends >548 B records (e.g. Cloudflare), is out of scope. Cloudflare additionally enforces a ~15 s connect-to-first-request deadline the C64 cannot meet and is deliberately unsupported.
 - **The wikipedia stall was a client bug, now fixed.** Historical note for anyone bisecting: TLS flights larger than the ~4 KB UCI receive ring used to stall permanently, because `net_poll` requested a fixed 512 B and its fill loop dropped bytes past the ring's current free space (discarded as "delivered"). Fixed by clamping the `SOCKET_READ` request to ring free space (`src/net/uci/net.s`). It was never a firmware bug; github/browserleaks/lwn flights are under 4 KB and were unaffected.
 - **VICE 3.9** previously appeared to crash on chained HMAC-SHA256 calls (backend-independent — affects the crypto-only test suites), but this was caused by hardcoded port numbers bypassing the test harness port allocator. With proper `ViceInstanceManager` usage (no hardcoded ports), all N=1..10 chained calls succeed reliably.
 
