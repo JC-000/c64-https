@@ -4381,7 +4381,7 @@ were re-checked against the rig logs by an independent reviewer.
     X25519 arm was slower after GOT2 for a reason not identified. Before GOT2 the
     delta was 1.0 s in both profiles on all 12 runs (±0.5 s). Measure the cost as
     the v0.6.0 review did (classic image vs hybrid image), with the arms
-    interleaved.
+    interleaved: done in the next section (~1.6 s).
   - **Not comparable** with the C64U 64 MHz rows in CLAUDE.md (33.7 s / 31.0 s):
     different firmware, listener, X25519 implementation (#245), nistcurves pin
     and read fence (#299). The 6510 debug stream was on (the rig default;
@@ -4401,3 +4401,106 @@ were re-checked against the rig logs by an independent reviewer.
   - **Rule:** release images keep their trust store in `/USB1`, so live runs
     with them write `TRUST.A`/`TRUST.B` there; delete them afterwards on a
     shared device.
+
+### PQ_HYBRID cost on the C64 Ultimate at 64 MHz (2026-12-05/06)
+
+**The X25519MLKEM768 hybrid costs ~1.6 s per handshake** on the C64 Ultimate at
+a nominal 64 MHz, on both UCI profiles.
+
+Device:
+  - It ran a development firmware build, so this is not a stock baseline.
+  - `/v1/info` read the same before, during and after the runs; it has no
+    field for the ESP32 module.
+  - The developer running that build reports no module reflash after the
+    morning of 12-05, and no firmware load while other users held the device
+    between runs.
+  - The C64's socket interface was not recorded, and WiFi was enabled on every
+    run where it was read (23/30).
+
+The figures were re-derived from the rig logs by an independent reviewer.
+
+Images, all built at 7728083 and hash-checked before every run:
+  - **Build arguments:** the release arguments (`tools/package/_common.sh`,
+    i.e. `BACKEND=uci` + `USE_NISTCURVES_ONCHIP=1` or `_COMB=1` +
+    `TRUST_STORE=1 PQ_HYBRID=1`) with `HTTPS_SNI=www.foo.invalid` and
+    `TRUST_RELEASE=1`.
+  - **PQ images:** onchip `46398f0b…`, comb `fdb7386e…`.
+  - **Classic images:** the same arguments without `PQ_HYBRID=1` (so they keep
+    `TRUST_STORE=1`): onchip `058971c7…`, comb `7b02c087…`.
+
+Rig: `rig_https_local.py` via `C64_PRG`/`C64_LABELS`, local OpenSSL 3.5.9
+`s_server`, with these settings:
+  - `TURBO_MHZ=64`, `PHASE_TIMING=1`, `PHASE_POLL=0.1`;
+  - the debug stream on (the rig default) in every arm;
+  - REU disabled for onchip, 16 MB for comb;
+  - `C64_INIT_WAIT` 22 s onchip, 60 s comb. 60 s is enough: comb CH equals
+    onchip CH.
+
+Arms, interleaved A, B, C per round, n=5 per arm and profile:
+  - **A:** classic image vs `-groups X25519`
+  - **B:** PQ image vs `-groups X25519`. Pays KeyGen and the bigger ClientHello,
+    but no Decaps.
+  - **C:** PQ image vs `-groups X25519MLKEM768`
+
+30/30 passed, and `pq_keylog_check.py --state` matched on all 10 C runs. Every
+arm was confirmed on the wire:
+  - the ClientHello was 137 B in A and 1,359 B in B and C;
+  - the server picked x25519 in A and B and X25519MLKEM768 in C, with no HRR;
+  - `tls_kex_group` was `$1D` in B and `$EC` in C.
+
+Medians, in seconds from the SYS trigger. Each reading is 0 to 1 poll period
+late:
+
+| profile | arm | CH | HK1 | GOT2 | CFIN |
+|---|---|---|---|---|---|
+| onchip | A classic | 7.3 | 14.6 | 14.9 | 35.6 (35.0-36.2) |
+| onchip | B PQ image, X25519 server | 8.0 | 15.3 | 15.6 | 36.0 (35.7-36.4) |
+| onchip | C hybrid | 8.0 | 16.2 | 16.6 | 37.0 (36.5-37.5) |
+| comb | A classic | 7.3 | 14.6 | 14.8 | 26.8 (26.5-27.1) |
+| comb | B PQ image, X25519 server | 8.1 | 15.3 | 15.5 | 27.5 (27.3-27.9) |
+| comb | C hybrid | 8.0 | 16.2 | 16.4 | 28.2 (28.0-28.8) |
+
+  - **The figure is HK1.** HK1 is printed after ServerHello handling (Decaps
+    and the X25519 shared secret) and before key derivation (`src/tls13.s`).
+    Its spread is ≤0.1 s per arm.
+    - Paired per-round C−A (mean ± sample sd, n=5): 1.66 ± 0.09 s onchip,
+      1.62 ± 0.04 s comb. GOT2 agrees.
+    - CFIN adds noise, not information: paired C−A there is 1.46 ± 0.65 s
+      onchip and 1.48 ± 0.45 s comb, consistent with 1.6.
+    - The profiles run the same code (relocated) before HK1, so their
+      agreement is a replication, not a second finding.
+  - **B−A ≈ +0.7 s**, already visible at CH (+0.7 onchip, +0.8 comb).
+    - KeyGen accounts for ~0.36 s of it: c64-mlkem v0.6.0's 21.8M cycles,
+      counted with the display blanked, plus the ~6.5% badline tax (the
+      U64E/VICE figure), since it runs unblanked here.
+    - The remaining ~0.35 s is resolved and unexplained. It stays ~0.3 s
+      even at the lowest effective clock (badlines included) that C−B allows
+      (~54 MHz).
+    - Candidates, none measured:
+      - the 1,222 B bigger ClientHello through UCI. `net_tcp_send` fences
+        every byte (~85 µs), ≈0.1 s by estimate from source, and adds
+        SOCKET_WRITE round trips. The transcript SHA-256 also folds the extra
+        bytes.
+      - the KeyGen wrappers: DRBG seed, `mlkem_arith_init`, and the dk and
+        poly scrubs.
+  - **C−B ≈ +0.9 s**: Decaps plus the 1,088 B bigger ServerHello, which
+    arrives in 3 records against 1. Decaps is `mlkem_decaps_seed`, 50.8M
+    cycles (≈0.79 s blanked, ≈0.84 s unblanked), which fits within resolution.
+    The same-work control, paired C−B at CH, is 0.0 s (median) on both
+    profiles.
+  - **The section above's "PQ image vs X25519 server slower after GOT2"
+    (+0.7 to 0.9 s) was not seen.** Onchip GOT2→CFIN, paired B−C, is
+    −0.02 ± 0.19 s (sd, n=5), which excludes an effect of that size under these
+    settings. Whether the earlier effect was real is not known: it was measured
+    with `PHASE_POLL=0.5`, n=3, possibly on a different device image.
+  - **Poll bias.** Each REST readmem halts the 6510 (GideonZ/1541ultimate#1120,
+    measured on a U64 Elite only), so the bias should scale with run length.
+    That inflates absolute times, but at the same poll in every arm it should
+    move the deltas by only a few hundredths. A direct check (n=2 at
+    `PHASE_POLL` 0.5 vs 0.1) did not resolve its size. The debug trace cannot
+    replace the poll: it is filtered and rolling, and carries no timestamps.
+  - **Not directly comparable with the U64E's +2.5 s** (the v0.6.0 release
+    review in the P5 section): that was 48 MHz, unpaired CFIN means, n=3,
+    `PHASE_POLL=0.5`, on another device. Scaled to 64 MHz it is ~1.9 s if all
+    of it were CPU work, but CFIN deltas carry an sd of 0.45-0.65 s here, so
+    1.9 vs 1.6 is not resolved.

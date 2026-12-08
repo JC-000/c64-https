@@ -244,6 +244,7 @@ def san_dns_names(pem_path: Path) -> list[str]:
 EXTERNAL_HOSTS = frozenset({
     "github.com",         # README/CLAUDE.md: first real-server HTTP 200
     "en.wikipedia.org",   # the 125,235 B article fetch (HTTPS_BODY_TO_REU)
+    "browserleaks.com",   # the live X25519MLKEM768 target (trust-store live run)
 })
 
 # `HTTPS_HOST=` / `HTTPS_SNI=`, plus make's `?=` / `:=` / `+=` spellings.
