@@ -251,19 +251,20 @@ grep -q 'CONTRACT_ZP_DEFINES' "$LIB_DIR/Makefile" \
   route for consumer ZP-slot overrides arrived in libs/nistcurves v0.10.0.
   Without it the -D flags below are silently discarded."
 
-# v0.15.0 markers. The pin's KAT evidence (onchip + comb) was taken against
-# v0.15.0's member layout and fp_sqr scratch; an older checkout links fine
-# and differs exactly there, around the poly_prod rendezvous that only the
-# KAT guards. Two independent features, so one renamed upstream file does
-# not hide the other.
-[ -f "$LIB_SRC/sqtab_aliases.s" ] || lib_preflight_fail \
-    "libs/nistcurves/src/sqtab_aliases.s is missing — the SPEC 6.1 sqtab_lo/hi
-  member split arrived in libs/nistcurves v0.15.0, which this repo pins."
+# Pin markers. The pin's KAT evidence (onchip + comb) was taken against
+# v0.15.0's fp_sqr scratch (unchanged through v0.17.0); an older checkout
+# links fine and differs exactly there, around the poly_prod rendezvous that
+# only the KAT guards. Two independent features, so one renamed upstream file
+# does not hide the other. v0.17.0 itself is certified by the ABI assert in
+# src/lib_contract_asserts.s, not here.
+grep -q 'LIB_NISTCURVES_SHARED_SQTAB_BASE' "$LIB_SRC/mul_8x8.s" || lib_preflight_fail \
+    "src/mul_8x8.s exports no LIB_NISTCURVES_SHARED_SQTAB_BASE — the prefixed
+  sqtab base output arrived in libs/nistcurves v0.16.0; this repo pins v0.17.0."
 grep -qE '^fp_diag_lo:' "$LIB_SRC/data_p256.s" \
     || lib_preflight_fail \
     "src/data_p256.s defines no fp_diag_lo — fp_sqr's own diagonal scratch (in
-  place of borrowing poly_prod_lo/hi) arrived in libs/nistcurves v0.15.0,
-  which this repo pins."
+  place of borrowing poly_prod_lo/hi) arrived in libs/nistcurves v0.15.0;
+  this repo pins v0.17.0."
 
 # --- ZP-slot overrides (c64-https canonical map) ---
 # nistcurves_zp_ptr2 = $3D : library default $fd collides with c64-https
@@ -347,7 +348,7 @@ grep -qE '^fp_diag_lo:' "$LIB_SRC/data_p256.s" \
 #                                           and silently yields a WRONG
 #                                           address with no diagnostic.
 #
-# Requires libs/nistcurves >= v0.15.0:
+# Requires libs/nistcurves >= v0.15.0 (pinned: v0.17.0):
 #   v0.11.1 made SHARED_CT_MUL_8X8 assemble against the on-chip TU
 #           (c64-nist-curves#123) — before that this needed a glue TU.
 #   v0.11.2 added the knob-staleness guard: a changed CONTRACT_DEFINES used
@@ -382,7 +383,7 @@ grep -qE '^fp_diag_lo:' "$LIB_SRC/data_p256.s" \
 #           member layout — and, more to the point, was VACUOUS against it
 #           until retargeted, because the member it used to read can no
 #           longer carry a bare alias whether or not the flag took.
-#   v0.15.0 (pinned; ABI_VERSION still 4) needs nothing new here: the bare
+#   v0.15.0 (ABI_VERSION still 4) needs nothing new here: the bare
 #           sqtab_lo/hi moved to their own member (sqtab_aliases.o, still
 #           gated by LIB_NO_BARE_EXPORTS), and fp_sqr stopped borrowing
 #           poly_prod_lo/hi as scratch (fp_diag_lo/hi, +2 B P-256 BSS).
@@ -391,7 +392,12 @@ grep -qE '^fp_diag_lo:' "$LIB_SRC/data_p256.s" \
 #           (mul_8x8_onchip.o, via SHARED_CT_MUL_8X8), so the poly_prod
 #           rendezvous stays LIVE. Only the ECDSA KAT guards it: run
 #           tools/test_ecdsa_kat_oracle.py on onchip AND comb after a bump.
-#           The source probe above checks for both v0.15.0 changes.
+#           The source probe above checks for the fp_sqr change.
+#   v0.16.0 (ABI 5) removed the bare sqtab_lo/hi exports and their member,
+#           and added LIB_NISTCURVES_SHARED_SQTAB_BASE (probed above, and
+#           asserted against our sqtab_lo on onchip builds).
+#   v0.17.0 (pinned; ABI 6) moved SHA-384 out to c64-sha2. No P-256 code
+#           changed and we link no SHA-384, so nothing is needed here.
 CONTRACT_DEFINES="-D SHARED_SQTAB_INIT -D SHARED_REU_MUL_INIT -D SHARED_REU_MUL_FETCH -D SHARED_CT_MUL_8X8 -D LIB_NO_BARE_EXPORTS=1 -D LIB_SHARED_SQTAB_BASE=0xBC00"
 # ZP-slot overrides go in the SEPARATE variable, not the one above: SPEC §6.2
 # splits them because a globally-delivered slot define collides with every
