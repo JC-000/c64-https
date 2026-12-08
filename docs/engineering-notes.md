@@ -4422,8 +4422,8 @@ The figures were re-derived from the rig logs by an independent reviewer.
 Images, all built at 7728083 and hash-checked before every run:
   - **Build arguments:** the release arguments (`tools/package/_common.sh`,
     i.e. `BACKEND=uci` + `USE_NISTCURVES_ONCHIP=1` or `_COMB=1` +
-    `TRUST_STORE=1 PQ_HYBRID=1`) with `TRUST_RELEASE=1` and
-    `HTTPS_SNI=www.foo.invalid`.
+    `TRUST_STORE=1 PQ_HYBRID=1`) with `HTTPS_SNI=www.foo.invalid` and
+    `TRUST_RELEASE=1`.
   - **PQ images:** onchip `46398f0b…`, comb `fdb7386e…`.
   - **Classic images:** the same arguments without `PQ_HYBRID=1` (so they keep
     `TRUST_STORE=1`): onchip `058971c7…`, comb `7b02c087…`.
