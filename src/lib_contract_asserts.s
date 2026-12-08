@@ -240,8 +240,8 @@ APP_OWNED = LIB_SHARED_PRIMITIVES_SQTAB | LIB_SHARED_PRIMITIVES_REU_MUL | LIB_SH
 ; anticipated; it arrived via the bare-export gate rather than via a second
 ; contract library entering the link.
 ; 6 from the v0.17.0 pin. 4 -> 5 (v0.16.0) removed the bare sqtab_lo/hi
-; exports, which we never imported (src/data.s defines the pair and the
-; wrapper passes LIB_NO_BARE_EXPORTS). 5 -> 6 (v0.17.0) moved SHA-384 out to
+; exports, not imported here since the v0.11.2 pin (src/data.s defines the
+; pair and the wrapper passes LIB_NO_BARE_EXPORTS). 5 -> 6 (v0.17.0) moved SHA-384 out to
 ; c64-sha2; we link no SHA-384. Neither hop reaches our call surface.
 .import LIB_NISTCURVES_ABI_VERSION
 .assert LIB_NISTCURVES_ABI_VERSION = 6, lderror, "libs/nistcurves: exported-surface generation changed (LIB_NISTCURVES_ABI_VERSION != 6) — re-check the integration, then bump the expected value in src/lib_contract_asserts.s"

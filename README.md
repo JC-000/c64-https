@@ -584,14 +584,14 @@ it is supposed to detect.
 ## Project Status
 
 Current status of the three shipped products (re-measured at the
-`libs/nistcurves` v0.15.0 pin with cc65 from Homebrew, and byte-identical at the current v0.17.0 pin; `make clean` before each, then `stat` the PRG and
+`libs/nistcurves` v0.17.0 pin with cc65 from Homebrew; the PRGs are byte-identical to the v0.15.0 pin's; `make clean` before each, then `stat` the PRG and
 `grep -c '^al ' build/labels.txt`):
 
 | product | PRG | labels |
 |---|---:|---:|
-| `c64-https-ip65-onchip` | 47,105 B | 2,429 |
-| `c64-https-uci-onchip`  | 47,105 B | 3,504 |
-| `c64-https-uci-comb`    | 51,201 B | 3,747 |
+| `c64-https-ip65-onchip` | 47,105 B | 2,430 |
+| `c64-https-uci-onchip`  | 47,105 B | 3,505 |
+| `c64-https-uci-comb`    | 51,201 B | 3,748 |
 
 The unshipped default profiles land on the same two PRG sizes (47,105 B /
 51,201 B) with fewer labels, which is the point: **the PRG size is not a

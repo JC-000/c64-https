@@ -141,7 +141,7 @@ AR65="${AR65:-ar65}"
 #
 # Probing for those two says exactly what the next 200 lines depend on, and
 # keeps saying it correctly if upstream renames a tag under us. It is
-# deliberately NOT the full requirement — CLAUDE.md records >= v0.15.0 for
+# deliberately NOT the full requirement — the pin is v0.17.0, for
 # reasons this cannot see (the list is at the CONTRACT_DEFINES block below;
 # every one of them fails later and elsewhere, and one of them does not fail
 # at all — it changes what a signature check accepts). This gate exists to
@@ -255,8 +255,11 @@ grep -q 'CONTRACT_ZP_DEFINES' "$LIB_DIR/Makefile" \
 # v0.15.0's fp_sqr scratch (unchanged through v0.17.0); an older checkout
 # links fine and differs exactly there, around the poly_prod rendezvous that
 # only the KAT guards. Two independent features, so one renamed upstream file
-# does not hide the other. v0.17.0 itself is certified by the ABI assert in
-# src/lib_contract_asserts.s, not here.
+# does not hide the other. The third probe names the pin itself, so a
+# v0.16.0 checkout gets the "update the submodule" remedy here and not the
+# ABI assert's "bump the expected value".
+grep -qE '^LIB_NISTCURVES_VERSION_MINOR[[:space:]]*=[[:space:]]*17[[:space:]]*$' "$LIB_SRC/lib_version.s" || lib_preflight_fail \
+    "src/lib_version.s is not v0.17.x — this repo pins libs/nistcurves v0.17.0."
 grep -q 'LIB_NISTCURVES_SHARED_SQTAB_BASE' "$LIB_SRC/mul_8x8.s" || lib_preflight_fail \
     "src/mul_8x8.s exports no LIB_NISTCURVES_SHARED_SQTAB_BASE — the prefixed
   sqtab base output arrived in libs/nistcurves v0.16.0; this repo pins v0.17.0."
@@ -348,7 +351,7 @@ grep -qE '^fp_diag_lo:' "$LIB_SRC/data_p256.s" \
 #                                           and silently yields a WRONG
 #                                           address with no diagnostic.
 #
-# Requires libs/nistcurves >= v0.15.0 (pinned: v0.17.0):
+# Requires libs/nistcurves v0.17.0 (the ABI assert refuses anything else):
 #   v0.11.1 made SHARED_CT_MUL_8X8 assemble against the on-chip TU
 #           (c64-nist-curves#123) — before that this needed a glue TU.
 #   v0.11.2 added the knob-staleness guard: a changed CONTRACT_DEFINES used
