@@ -63,6 +63,7 @@ SUITE_ORDER = (
     "body_truncation",
     "aead_fail_closed",
     "tls_connected_latch",
+    "server_closed_msg",
     "drbg_isolation",
     "curve_refusal",
 )
@@ -251,6 +252,13 @@ def run_test_suite(name, transport, labels, seed):
             # in RAM and restores them, so no transport is in the loop.
             from test_tls_connected_latch import run_tests as latch_run
             passed, failed = latch_run(transport, labels)
+
+        elif name == "server_closed_msg":
+            # do_https_get with a failing tls_connect: the socket CLOSED (peer
+            # FIN/RST) names the close, any other state keeps the old message.
+            # Backend-agnostic; stubs are restored.
+            from test_server_closed_msg import run_tests as srv_closed_run
+            passed, failed = srv_closed_run(transport, labels)
 
         elif name == "drbg_isolation":
             # The DRBG's K is drbg_k, not hmac_key: the key schedule must not

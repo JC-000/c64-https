@@ -828,8 +828,18 @@ do_https_get:
         jsr tls_connect
         bcc @tls_ok
 
+        ; Peer-closed vs crypto failure. tls_connect never closes, so a
+        ; CLOSED socket here is the peer's FIN or RST (UCI net_poll on a
+        ; zero-length read, ip65 on FIN/RST) -- e.g. a server handshake
+        ; deadline -- while a bad Finished or signature leaves CONNECTED.
         lda #<tls_fail_msg
         ldy #>tls_fail_msg
+        ldx net_tcp_state
+        cpx #NET_TCP_CLOSED
+        bne @tls_msg            ; still CONNECTED (or ERROR): old message
+        lda #<tls_closed_msg
+        ldy #>tls_closed_msg
+@tls_msg:
         jsr print_string
         jsr net_tcp_close
 .ifdef TRUST_STORE
@@ -1608,6 +1618,10 @@ tcp_ok_msg:
 
 tls_fail_msg:
         .byte "TLS HANDSHAKE FAILED"
+        .byte $0d, 0
+
+tls_closed_msg:
+        .byte "SERVER CLOSED CONNECTION"
         .byte $0d, 0
 
 tls_ok_msg:
