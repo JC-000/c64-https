@@ -1515,6 +1515,12 @@ print_local_ip:
         jmp chrout
 @pb_val: .byte 0
 
+; In CODE (LOADER), not RODATA: RODATA lands in CRYPTO_OVERLAY under comb,
+; where the HTTPS_BODY_TO_REU + TRUST_STORE build has 25 B free.
+tls_closed_msg:
+        .byte "SERVER CLOSED CONNECTION"
+        .byte $0d, 0
+
         .segment "RODATA"
 
 ; Banner is split in two so the per-backend `net_banner_str` (imported
@@ -1618,10 +1624,6 @@ tcp_ok_msg:
 
 tls_fail_msg:
         .byte "TLS HANDSHAKE FAILED"
-        .byte $0d, 0
-
-tls_closed_msg:
-        .byte "SERVER CLOSED CONNECTION"
         .byte $0d, 0
 
 tls_ok_msg:
