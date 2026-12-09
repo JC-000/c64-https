@@ -8,7 +8,7 @@
 # The module is swapped over the P-256 verifier's slot after a TLS session,
 # so its code is linked AT the slot: the address and length of
 # LIB_NISTCURVES_P256_CODE in the PRG's own link map, read here, never
-# hardcoded (it floats per product). cfg/c64-https-p384-module.cfg places the
+# hardcoded (it floats per product). cfg/p384-module.cfg places the
 # rest. A module that does not fit the slot is an ld65 area overflow, and the
 # script fails without emitting images.
 #
@@ -36,7 +36,7 @@ OUT="$2"
 PROJECT_ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 LIB_DIR="$PROJECT_ROOT/libs/nistcurves"
 LIB_SRC="$LIB_DIR/src"
-CFG="$PROJECT_ROOT/cfg/c64-https-p384-module.cfg"
+CFG="$PROJECT_ROOT/cfg/p384-module.cfg"
 CA65="${CA65:-ca65}"
 LD65="${LD65:-ld65}"
 AR65="${AR65:-ar65}"
