@@ -102,10 +102,10 @@
 .endif
 
 .import sha256_init
-.import sha256_process_block
+.import sha256_update
 .import sha256_final
-.import sha256_block
-.import sha256_hash
+.import sha256_digest
+.importzp sha2_src, sha2_len
 .import ecdsa_curve_id
 .import print_string
 .import tls_derive_handshake_keys
@@ -143,37 +143,22 @@ cert_pin_check:
         dec zp_ptr+1
 :
         jsr sha256_init
-        ldy #0                          ; Y walks the window
-        ldx #0                          ; X walks the block
-@fill:  lda (zp_ptr),y
-        sta sha256_block,x
-        iny
-        inx
-        cpx #64
-        bne @more
-        jsr sha256_process_block        ; the one full block; no zero page
-        ldx #0
-        ldy #64                         ; (it clobbers X/Y: restore both)
-@more:  cpy #PIN_SPKI_LEN
-        bne @fill
-        lda #$80
-@pad:   sta sha256_block,x
+        lda zp_ptr                      ; the library pads and counts the window
+        sta sha2_src
+        lda zp_ptr+1
+        sta sha2_src+1
+        lda #PIN_SPKI_LEN
+        sta sha2_len
         lda #0
-        inx
-        cpx #64
-        bne @pad
-        lda #>(PIN_SPKI_LEN * 8)        ; bit length, big-endian, in [62..63]
-        sta sha256_block+62
-        lda #<(PIN_SPKI_LEN * 8)
-        sta sha256_block+63
-        jsr sha256_process_block
+        sta sha2_len+1
+        jsr sha256_update
         jsr sha256_final
 
 .ifndef TRUST_STORE
         lda ecdsa_curve_id              ; P-256 only — see the header
         bne @bad
         ldx #31
-@cmp:   lda sha256_hash,x
+@cmp:   lda sha256_digest,x
         cmp cert_pin_expected,x
         bne @bad
         dex
@@ -200,8 +185,8 @@ cert_pin_check:
 .endif
 
 .else ; TRUST_STORE: the policy hook
-        ldx #TP_HASH_LEN-1              ; keep it: sha256_hash is reused
-:       lda sha256_hash,x               ;  long before trust_post runs
+        ldx #TP_HASH_LEN-1              ; keep it: sha256_digest is reused
+:       lda sha256_digest,x               ;  long before trust_post runs
         sta tp_got,x
         dex
         bpl :-
@@ -380,8 +365,8 @@ cert_pin_report:
         lda #<pin_got_msg
         ldy #>pin_got_msg
         jsr print_string
-        lda #<sha256_hash
-        ldy #>sha256_hash
+        lda #<sha256_digest
+        ldy #>sha256_digest
         jsr print_hex4
         lda #$0d
         jmp chrout

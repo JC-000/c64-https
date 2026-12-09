@@ -55,7 +55,7 @@ in exactly that order). So:
 
     ecdsa_sig_r .. +63   <- the 64-byte trailer, copied as-is (r then s)
     ecdsa_hash           <- SHA-256 digest bytes as the hash emits them
-                            (tls_transcript / sha256_hash order, i.e. BE)
+                            (tls_transcript / sha256_digest order, i.e. BE)
     ecdsa_pubkey_x, _y   <- TRUST_BUNDLE_PUBKEY_BYTES from the generated .inc
     lda #<ecdsa_sig_r / ldx #>ecdsa_sig_r / jsr ecdsa_verify_256   ; C=0 valid
 

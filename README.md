@@ -181,7 +181,7 @@ ClientHello offers, and the ServerHello echo is checked against it
 anywhere in `src/crypto/`.
 
 - **AEAD:** ChaCha20-Poly1305 — in-tree `src/crypto/{chacha20,poly1305,aead}.s`, originally from [c64-wireguard](https://github.com/JC-000/c64-wireguard)
-- **Hash:** SHA-256 — in-tree `src/crypto/sha256.s`, originally from [c64-aes256-ecdsa](https://github.com/JC-000/c64-aes256-ecdsa)
+- **Hash:** SHA-256 — the vendored `libs/sha2` sibling ([c64-sha2](https://github.com/JC-000/c64-sha2) v0.2.0, SHA-256 only)
 - **Key exchange:** `uci-onchip` and `uci-comb` (built `PQ_HYBRID=1`) offer X25519MLKEM768 (0x11EC: ML-KEM-768 encapsulation key || X25519 share) first and X25519 (0x001D) second, in `supported_groups` and `key_share`; the server picks. A 0x11EC answer feeds `mlkem_ss || x25519_ss` into the handshake secret (draft-ietf-tls-ecdhe-mlkem, ML-KEM first); a 0x001D answer uses X25519 alone. `ip65-onchip`, and any build without `PQ_HYBRID=1`, offers only 0x001D (`src/tls_handshake.s`, grep `group = x25519`). X25519 is the vendored `libs/x25519` sibling, built on-chip (no REU) on every profile; ML-KEM-768 is the vendored `libs/mlkem` (c64-mlkem), UCI only
 - **Certificate signatures:** ECDSA P-256 (`ecdsa_secp256r1_sha256`, 0x0403) from the [c64-nist-curves](https://github.com/JC-000/c64-nist-curves) submodule at `libs/nistcurves`, via the thin dispatcher `src/crypto/ecdsa_verify.s`. P-384 (0x0503) is **retired**: not advertised, and refused — see Known Issues.
 - **Key derivation:** HKDF-SHA256, built from HMAC-SHA256 (`src/hkdf.s`)
@@ -307,7 +307,7 @@ Under the ip65 backend, the crypto modules and ip65 overlap on zero page $02-$1B
 ```
 $02-$03   Shared tmp (save/restore around ip65 calls)
 $04-$09   word32 pointers (ChaCha20 / Poly1305)
-$0A-$12   SHA-256 accumulators
+$0A-$0D   libs/sha2 sha2_src / sha2_len ($0E-$12 free)
 $14-$17   ChaCha20 vars / X25519 sibling CT masks (time-shared)
 $18-$1D   ChaCha20 + Poly1305 vars
 $1E-$21   TLS record layer (record pointer, index, direction)

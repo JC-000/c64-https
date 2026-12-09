@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """test_sha256.py - Direct-Memory SHA-256 Test Suite for c64-https.
 
-Tests the C64 SHA-256 implementation by calling sha256_init, sha256_update,
-and sha256_final directly via jsr() -- writing input data and reading hash
-output through memory, bypassing the menu UI entirely.
+Tests the C64 SHA-256 (libs/sha2, c64-sha2 v0.2.0) by calling sha256_init,
+sha256_update, sha256_compress and sha256_final directly via jsr() -- writing
+input data and the library's sha2_src/sha2_len slots and reading the digest
+through memory, bypassing the menu UI entirely.
 
 Usage:
     python3 tools/test_sha256.py [--iterations N] [--seed S] [--verbose]
@@ -71,83 +72,73 @@ def sha256_direct(transport, labels, message):
     Returns the 32-byte SHA-256 digest.
     """
     write_bytes(transport, labels["input_buffer"], message)
-    write_bytes(transport, labels["input_length"], bytes([len(message)]))
+    set_src(transport, labels, labels["input_buffer"], len(message))
     jsr(transport, labels["sha256_init"], timeout=5.0)
     jsr(transport, labels["sha256_update"], timeout=10.0)
     jsr(transport, labels["sha256_final"], timeout=5.0)
-    return read_bytes(transport, labels["sha256_hash"], 32)
+    return read_bytes(transport, labels["sha256_digest"], 32)
+
+
+def set_src(transport, labels, addr, length):
+    """Load the library's input slots (sha2_src, sha2_len; ZP, 16-bit LE)."""
+    write_bytes(transport, labels["sha2_src"], struct.pack("<H", addr))
+    write_bytes(transport, labels["sha2_len"], struct.pack("<H", length))
 
 
 # ---------------------------------------------------------------------------
 # Individual test functions
 # ---------------------------------------------------------------------------
 
-def test_sha256_init(transport, labels):
-    """Verify sha256_init loads the standard IV into H0-H7."""
-    print("\n--- Init Verification ---")
+def test_sha256_compress(transport, labels):
+    """sha256_compress: a 64-byte block absorbed straight from sha256_block.
 
-    try:
-        jsr(transport, labels["sha256_init"], timeout=5.0)
-    except Exception as e:
-        print(f"  FAIL: jsr(sha256_init) raised {e}")
-        return False
-
-    h_state = read_bytes(transport, labels["sha256_h0"], 32)
-
-    if h_state == SHA256_IV:
-        print("  PASS: H0-H7 match standard IV")
-        return True
-    else:
-        print(f"  FAIL: H0-H7 mismatch")
-        print(f"    Expected: {SHA256_IV.hex()}")
-        print(f"    Got:      {h_state.hex()}")
-        return False
-
-
-def test_sha256_process_block(transport, labels):
-    """Test sha256_process_block in isolation with NIST "abc" vector.
-
-    Manually prepares a padded 64-byte block for the 3-byte message "abc",
-    writes it to sha256_block, calls sha256_init + sha256_process_block +
-    sha256_final, and verifies against the known NIST hash.
+    The library absorbs the block as if update had been given it, so the
+    message is 64 bytes and final pads it (no hand-padding). Then the same
+    stream continues with an update, and the C=1 refusal with a partial
+    block buffered is checked.
     """
-    print('\n--- Process Block: NIST "abc" ---')
-
-    # Build the padded block for "abc" (3 bytes):
-    # "abc" + 0x80 + 57 zero bytes + 8-byte big-endian bit length (24 = 0x18)
-    msg = b"abc"
-    block = bytearray(64)
-    block[0:3] = msg
-    block[3] = 0x80
-    # Bit length = 3 * 8 = 24, stored as big-endian 64-bit at offset 56
-    struct.pack_into(">Q", block, 56, len(msg) * 8)
-
+    print("\n--- Compress: 64-byte block, then update ---")
+    block = bytes(range(64))
+    tail = b"abc"
     try:
-        # Write padded block before init (sha256_init doesn't touch the block)
-        write_bytes(transport, labels["sha256_block"], bytes(block))
-
-        # Initialize hash state
+        write_bytes(transport, labels["sha256_block"], block)
         jsr(transport, labels["sha256_init"], timeout=5.0)
-
-        # Call process_block directly
-        jsr(transport, labels["sha256_process_block"], timeout=10.0)
-
-        # Finalize (copy H0-H7 to sha256_hash)
+        # sha256_init leaves the block alone, but write again to be explicit
+        write_bytes(transport, labels["sha256_block"], block)
+        r = jsr(transport, labels["sha256_compress"], timeout=10.0)
+        carry = r["FL"] & 1
+        write_bytes(transport, labels["input_buffer"], tail)
+        set_src(transport, labels, labels["input_buffer"], len(tail))
+        jsr(transport, labels["sha256_update"], timeout=10.0)
         jsr(transport, labels["sha256_final"], timeout=5.0)
     except Exception as e:
         print(f"  FAIL: jsr() raised {e}")
         return False
-
-    c64_hash = read_bytes(transport, labels["sha256_hash"], 32)
-
-    if c64_hash == NIST_ABC_HASH:
-        print(f"  PASS: hash matches {NIST_ABC_HASH[:4].hex()}...")
-        return True
-    else:
-        print(f"  FAIL: hash mismatch")
-        print(f"    Expected: {NIST_ABC_HASH.hex()}")
-        print(f"    Got:      {c64_hash.hex()}")
+    got = read_bytes(transport, labels["sha256_digest"], 32)
+    expected = hashlib.sha256(block + tail).digest()
+    ok = got == expected
+    if carry:
+        print(f"  FAIL: compress refused on a block-aligned stream (carry={carry})")
+        ok = False
+    # partial block buffered -> compress must refuse (C=1)
+    try:
+        jsr(transport, labels["sha256_init"], timeout=5.0)
+        write_bytes(transport, labels["input_buffer"], tail)
+        set_src(transport, labels, labels["input_buffer"], len(tail))
+        jsr(transport, labels["sha256_update"], timeout=10.0)
+        r = jsr(transport, labels["sha256_compress"], timeout=10.0)
+        carry2 = r["FL"] & 1
+    except Exception as e:
+        print(f"  FAIL: jsr() raised {e}")
         return False
+    if not carry2:
+        print("  FAIL: compress ran with a partial block buffered (expected C=1)")
+        ok = False
+    if got != expected:
+        print(f"  FAIL: digest mismatch\n    Expected: {expected.hex()}\n    Got:      {got.hex()}")
+    if ok:
+        print("  PASS")
+    return ok
 
 
 def test_sha256_empty(transport, labels):
@@ -157,7 +148,7 @@ def test_sha256_empty(transport, labels):
     expected = hashlib.sha256(b"").digest()
 
     try:
-        write_bytes(transport, labels["input_length"], bytes([0]))
+        set_src(transport, labels, labels["input_buffer"], 0)
         jsr(transport, labels["sha256_init"], timeout=5.0)
         jsr(transport, labels["sha256_update"], timeout=10.0)
         jsr(transport, labels["sha256_final"], timeout=5.0)
@@ -165,7 +156,7 @@ def test_sha256_empty(transport, labels):
         print(f"  FAIL: jsr() raised {e}")
         return False
 
-    c64_hash = read_bytes(transport, labels["sha256_hash"], 32)
+    c64_hash = read_bytes(transport, labels["sha256_digest"], 32)
 
     if c64_hash == expected:
         print(f"  PASS: hash matches {expected[:4].hex()}...")
@@ -215,14 +206,8 @@ def run_tests(transport, labels, iterations, verbose=False):
     passed = 0
     failed = 0
 
-    # 1. Init verification
-    if test_sha256_init(transport, labels):
-        passed += 1
-    else:
-        failed += 1
-
-    # 2. NIST "abc" process_block isolation
-    if test_sha256_process_block(transport, labels):
+    # 1. Compress entry (sha256_block -> stream, C=1 refusal)
+    if test_sha256_compress(transport, labels):
         passed += 1
     else:
         failed += 1
@@ -248,7 +233,7 @@ def run_tests(transport, labels, iterations, verbose=False):
             failed += 1
 
     # 5. Random pipeline tests -- fill remaining iterations
-    fixed_count = 3 + len(boundary_cases)  # init + process_block + empty + boundaries
+    fixed_count = 2 + len(boundary_cases)  # compress + empty + boundaries
     random_count = max(0, iterations - fixed_count)
 
     for i in range(random_count):
@@ -302,15 +287,15 @@ def main():
     # Load labels
     labels = Labels.from_file(LABELS_PATH)
     required_labels = [
-        "sha256_hash", "sha256_init", "sha256_update", "sha256_final",
-        "sha256_h0", "sha256_block", "sha256_process_block",
-        "input_buffer", "input_length",
+        "sha256_digest", "sha256_init", "sha256_update", "sha256_final",
+        "sha256_block", "sha256_compress", "sha2_src", "sha2_len",
+        "input_buffer",
     ]
     for name in required_labels:
         if labels.address(name) is None:
             print(f"FATAL: '{name}' label not found")
             sys.exit(1)
-    print(f"  Labels loaded, sha256_hash at ${labels['sha256_hash']:04X}")
+    print(f"  Labels loaded, sha256_digest at ${labels['sha256_digest']:04X}")
 
     # Start VICE
     print("\n=== Starting VICE ===")

@@ -225,7 +225,19 @@ fixed buffers in crypto BSS.
                         sibling directly must call it too.
   ChaCha20-Poly1305     in-tree, permanent: `chacha20_encrypt`,
                         `poly1305_init/update/final`, `aead_encrypt/decrypt`
-  SHA-256               in-tree: `sha256_init/update/final`
+  SHA-256               sibling `libs/sha2@v0.2.0` (c64-sha2, SHA-256 member
+                        only), every 6510 build, via `build_sha2.sh`:
+                        `sha256_init/update/final/compress`, `sha256_block`,
+                        `sha256_digest`, `sha256_ctx`/`SHA256_CTX_SIZE`. ZP
+                        `sha2_src=$0A`, `sha2_len=$0C` (-D at build, verified
+                        with od65). One library stream: `tls_transcript.s`
+                        keeps the transcript as a saved ctx copy
+                        (restore/update/save; hash = restore/final, never
+                        save after a final); HMAC/DRBG/cert/pin init it
+                        freely. `libs/nistcurves` nests its own c64-sha2
+                        (v0.1.1), not linked: exactly one `sha2.a(sha256.o)`
+                        in the map. Scrub: `LIB_SHA2_SHA256_BSS` +
+                        `tls_transcript_ctx` spans.
   ECDSA P-256           sibling `libs/nistcurves@v0.17.0`:
                         `ecdsa_verify_256`, `ec_scalar_mul_var` (plus the
                         `ec_base_x`, `ec_gx256` data — that is the whole
@@ -275,6 +287,7 @@ fixed buffers in crypto BSS.
     | `$3E-$3F` | `tls_hs_ptr` (live across handlers) |
     | `$14-$16`,`$1C`,`$1E-$2F` | X25519 / ChaCha / Poly1305, time-shared |
     | `$40-$7F` | X25519 `fe_wide`; ML-KEM `$40-$4F` |
+    | `$0A-$0D` | libs/sha2 `sha2_src`, `sha2_len` |
   - c64-lib-contract is a **prose dependency, not a submodule** — nothing
     in `make` reads it, so a contract release can never break a build.
     Always cite a **tag** (newest: v1.1.0). v1.0.0 cut the SPEC by 7/8 and
@@ -824,7 +837,8 @@ UCI (`cfg/c64-https-uci.cfg`, W1 hot/cold split — the reference):
                                    buffers (`X25519_SCRATCH`, #245 — dead
                                    across both scalar mults, asserted in
                                    `x25519_tables.s`); X25519_TABLES (2 KB)
-                                   packs below TABLES_BSS; TABLES_BSS pinned
+                                   pinned at $B100 (dead gap below it);
+                                   TABLES_BSS pinned
                                    at $BA00 so sqtab lands at $BC00
                                    (LIB_SHARED_SQTAB_BASE, asserted
                                    post-link)
@@ -878,8 +892,8 @@ pool, and no amount of shuffling segments between them creates space** —
 that is why the contiguous-region cfg restructure is only worth the
 boundary fragmentation it recovers. The other free blocks are not
 reachable from the pool: NET_CODE's tail is the `HTTPS_HOST`/`HTTPS_PATH`
-budget, and CRYPTO_COLD_SHADOW's only gap is alignment padding below
-TABLES_BSS.
+budget, and CRYPTO_COLD_SHADOW's only gap is the dead span below the
+pinned TABLES_BSS ($BA00).
 
   - `http.s` is **not** in `LOADER_OVERFLOW`; its tenants are `boot.o`
     and `vic.o`. W4 moved `http.s`'s share out to
@@ -931,7 +945,8 @@ vacuously (zero checks = fail; any `SKIP_*` = `PARTIAL VERIFICATION`).
 ## Smoke tests
 
   tools/test_entropy.py, test_hkdf.py, test_chained_hmac.py,
-  test_keyschedule_steps.py, test_tls_handshake.py, test_http.py,
+  test_keyschedule_steps.py, test_tls_transcript.py (digest-so-far with
+  HMAC interleaved, vs hashlib), test_tls_handshake.py, test_http.py,
   test_x509.py, test_http_body_checks_unit.py (pytest testpaths; the #210
   body-completeness oracle plus `decide_exit`, the rig's whole exit-code
   decision, one red case per branch; mutation-proven by

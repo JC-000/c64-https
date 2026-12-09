@@ -265,6 +265,13 @@ APP_OWNED = LIB_SHARED_PRIMITIVES_SQTAB | LIB_SHARED_PRIMITIVES_REU_MUL | LIB_SH
 .assert LIB_X25519_ABI_VERSION = 4, lderror, "libs/x25519: exported-surface generation changed (LIB_X25519_ABI_VERSION != 4) — re-check tools/integration/build_x25519.sh against the new surface, then bump the expected value in src/lib_contract_asserts.s"
 
 
+; libs/sha2 (c64-sha2 v0.2.0, SHA-256 only), linked into every 6510 TLS build.
+; ABI 2 added sha256_ctx / SHA256_CTX_SIZE, which tls_transcript.s relies on.
+; The wrapper (tools/integration/build_sha2.sh) archives upstream's own
+; lib_version member, so the equate is the library's own.
+.import LIB_SHA2_ABI_VERSION
+.assert LIB_SHA2_ABI_VERSION = 2, lderror, "libs/sha2: exported-surface generation changed (LIB_SHA2_ABI_VERSION != 2) — re-check tools/integration/build_sha2.sh and src/tls_transcript.s against the new surface, then bump the expected value in src/lib_contract_asserts.s"
+
 ; =====================================================================
 ; §3 — REU bank budget
 ; =====================================================================

@@ -14,8 +14,9 @@
 ;   hkdf_prk..hkdf_okm                    HKDF PRK / output
 ;   tls_early_secret..tls_master_secret   key-schedule secrets
 ;   tls_c_hs_secret..tls_finished_key     traffic secrets, finished key
-;   sha256_h0..mul_src2_buf               SHA-256 state and schedule (keyed
-;                                         by HMAC), the HMAC key input (HKDF
+;   LIB_SHA2_SHA256_BSS (whole segment)  SHA-256 workspace, chain, block, digest
+;   tls_transcript_ctx                    saved transcript SHA-256 stream
+;   hmac_key..mul_src2_buf                the HMAC key input (HKDF
 ;                                         and the Finished MAC key it), DRBG
 ;                                         V and output, ChaCha20
 ;                                         key + keystream, Poly1305 r/s,
@@ -105,7 +106,9 @@
         .import hkdf_prk, hkdf_okm
         .import tls_early_secret, tls_master_secret
         .import tls_c_hs_secret, tls_finished_key
-        .import sha256_h0, mul_src2_buf
+        .import hmac_key, mul_src2_buf
+        .import tls_transcript_ctx
+        .import __LIB_SHA2_SHA256_BSS_RUN__, __LIB_SHA2_SHA256_BSS_SIZE__
         .import tls_rec_buf
         .import zp_save_buf
         .import poly_prod_lo, poly_prod_hi
@@ -184,7 +187,9 @@ scrub_spans:
         SPAN hkdf_prk,          hkdf_okm + 32,          64
         SPAN tls_early_secret,  tls_master_secret + 32, 96
         SPAN tls_c_hs_secret,   tls_finished_key + 32,  160
-        SPAN sha256_h0,         mul_src2_buf + 35,      1243
+        SPAN hmac_key,          mul_src2_buf + 35,      749
+        SPAN __LIB_SHA2_SHA256_BSS_RUN__, __LIB_SHA2_SHA256_BSS_RUN__ + __LIB_SHA2_SHA256_BSS_SIZE__, 183
+        SPAN tls_transcript_ctx, tls_transcript_ctx + 105, 105
         SPAN tls_rec_buf,       tls_rec_buf + 548,      548
         SPAN zp_save_buf,       zp_save_buf + 26,       26
         SPAN poly_prod_lo,      poly_prod_hi + 1,       2

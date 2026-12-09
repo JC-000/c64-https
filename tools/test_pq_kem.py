@@ -270,7 +270,11 @@ def run_connect(s, t, tag, kind):
             t.check(ss_k == K, "tls_mlkem_ss == the reference K, before the X25519 mult", ss_k.hex())
         else:
             t.check(ss_k == bytes(32), "classic path: no ML-KEM secret was produced")
-        t.check(s.rd(L("tls_transcript_total_lo"), 2)[0] | s.rd(L("tls_transcript_total_lo"), 2)[1] << 8
+        # The transcript state is libs/sha2's saved stream (tls_transcript_ctx).
+        # Test-only peek at its private layout (API.md section 2.1: chain 32 B,
+        # then the 64-bit LE bit counter), pinned by the size check.
+        t.check(L("SHA256_CTX_SIZE") == 105, "libs/sha2 ctx layout is the one this peek reads")
+        t.check(int.from_bytes(s.rd(L("tls_transcript_ctx") + 32, 8), "little") // 8
                 == len(ref) + len(msg),
                 "transcript has folded exactly CH + SH (byte count)")
         delete_breakpoint(s.tr, bp_ecdh)

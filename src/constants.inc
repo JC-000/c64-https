@@ -52,10 +52,9 @@ w32_src1        = $04           ; 2 bytes ($04-$05)
 w32_src2        = $06           ; 2 bytes ($06-$07)
 w32_dst         = $08           ; 2 bytes ($08-$09)
 
-; --- SHA-256 accumulators ---
-sha_temp1       = $0a           ; 4 bytes ($0A-$0D)
-sha_temp2       = $0e           ; 4 bytes ($0E-$11)
-sha256_round    = $12           ; 1 byte
+; --- $0A-$12: free. libs/sha2 claims sha2_src=$0A / sha2_len=$0C (the
+;     -D pair in tools/integration/build_sha2.sh); the old in-tree SHA-256
+;     accumulators lived here. ---
 
 ; --- ChaCha20 state / mult66 pointers (time-shared: fe25519 and ChaCha20 never run simultaneously) ---
 cc20_round      = $14           ; 1 byte
