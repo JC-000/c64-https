@@ -101,6 +101,10 @@
 .endif
 .endif
 
+.ifdef P384_CHAIN
+.import p384_stash_leaf
+.export p384_stash_len
+.endif
 .import sha256_init
 .import sha256_update
 .import sha256_final
@@ -142,6 +146,9 @@ cert_pin_check:
         bcs :+
         dec zp_ptr+1
 :
+.ifdef P384_CHAIN
+        jsr p384_stash_leaf             ; the chain check's copy of the leaf (p384_chain.s)
+.endif
         jsr sha256_init
         lda zp_ptr                      ; the library pads and counts the window
         sta sha2_src
@@ -343,6 +350,10 @@ cert_pin_status:
 cert_pin_hs_keys:
         lda #0
         sta cert_pin_status             ; new handshake: nothing pinned yet
+.ifdef P384_CHAIN
+        sta p384_stash_len              ; ...and nothing stashed
+        sta p384_stash_len+1
+.endif
         jmp tls_derive_handshake_keys
 
 cert_pin_send_finished:
@@ -528,6 +539,9 @@ tp_ovr_armed: .res 1            ; != 0: tp_override applies to tp_ovr_key
 tp_got:       .res TP_HASH_LEN  ; the server's SPKI hash, this connection
 tp_override:  .res TP_HASH_LEN  ; the one hash the operator accepted
 tp_ovr_key:   .res TS_KEY_SIZE  ; ...for this host key (ts_key)
+.ifdef P384_CHAIN
+p384_stash_len: .res 2          ; leaf stash length at $D000; 0 = no stash (p384_chain.s)
+.endif
 .ifdef TRUST_BUNDLE
 tb_found:     .res 1            ; != 0: tb_spki is the bundle's pin
 tb_spki:      .res TP_HASH_LEN

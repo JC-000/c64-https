@@ -53,6 +53,9 @@
 .assert LIB_NISTCURVES_VERSION_MINOR >= 9, lderror, "libs/nistcurves: pin is older than v0.9.0"
 
 ; --- State buffers (in-tree data.s) ---
+.ifdef P384_CHAIN
+.import p384_slot_check
+.endif
 .import ecdsa_curve_id
 .import ecdsa_hash
 .import ecdsa_sig_r
@@ -83,6 +86,15 @@
 ; ecdsa_verify - curve dispatch (called from tls_cert.s)
 ; =============================================================================
 ecdsa_verify:
+.ifdef P384_CHAIN
+        ; The slot holds the P-256 verifier only while the latch says so
+        ; (src/p384_chain.s): otherwise the failure carry, and nothing is
+        ; blanked or entered.
+        jsr p384_slot_check
+        bcc :+
+        rts                             ; C=1
+:
+.endif
         ; Any curve but P-256 (ecdsa_curve_id = 0) is refused outright:
         ; P-384 is retired, and nothing is blanked or entered for it.
         lda ecdsa_curve_id

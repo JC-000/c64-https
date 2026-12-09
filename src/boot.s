@@ -36,6 +36,9 @@ SINK_PROBE = 1
         .import cold_bank_init, cold_call, cold_err
         .export cold_target_prompt, cold_call_ui
 .endif
+.ifdef P384_CHAIN
+        .import p384_gate, p384_slot_check
+.endif
 .ifdef TRUST_STORE
         ; #155 phase 2 (L3): the trust policy, src/net/uci/trust_policy.s
         .import trust_pre, trust_post, trust_state_init
@@ -399,6 +402,10 @@ boot_zbss_first:
         ; ec_precompute_256 returns no value and boot consumes no flag
         ; from it. vic_blank/vic_unblank clobber only A, which is dead
         ; across both calls, as is the A used for the border writes.
+.ifdef P384_CHAIN
+        jsr p384_slot_check     ; not the P-256 verifier in the slot: no precompute
+        bcs @no_precompute      ;  (it would run that code); do_https_get refuses
+.endif
         lda #<comb_precompute_msg
         ldy #>comb_precompute_msg
         jsr print_string
@@ -416,6 +423,7 @@ boot_zbss_first:
         sta border_color
 @pq_ok:
 .endif
+@no_precompute:
         .endif
 
 .endif ; BACKEND_UCI_M3
@@ -692,6 +700,12 @@ do_https_get:
         rts
 
 @net_ok:
+.ifdef P384_CHAIN
+        jsr p384_gate           ; the P-256 verifier must be in its slot
+        bcc :+
+        rts                     ; VERIFIER FILE NEEDED: nothing dialled
+:
+.endif
         jsr http_resp_init      ; no http_status etc. from the last fetch
 .ifdef BACKEND_UCI
         ; #155 phase 2: the operator types the target (https_target_prompt,

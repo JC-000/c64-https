@@ -38,6 +38,9 @@
         ; into tls_rec_buf instead.
         .export cert_data_ptr
 .endif
+.ifdef P384_CHAIN
+        .export cert_data_len_lo, cert_data_len_hi
+.endif
 
 .if .defined(HTTPS_PIN_SPKI) .or .defined(TRUST_STORE) ; #155: the pin / trust hook
 .import cert_pin_check
