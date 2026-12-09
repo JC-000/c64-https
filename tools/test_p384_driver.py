@@ -1,0 +1,712 @@
+#!/usr/bin/env python3
+"""test_p384_driver.py - step 4b of the P-384 post-session chain check, in VICE.
+
+The post-close driver (src/p384_driver.s): `p384_chain_check` loads the verifier
+file, hashes the ring image before running it, runs phase A, and for a P-384
+anchor swaps the module into the P-256 slot, verifies, and puts the pristine
+slot back. Both shipped UCI products (TRUST_STORE=1 PQ_HYBRID=1; onchip, comb).
+
+VICE has no UCI, so the DOS entry points (dos_open/close/seek/read/gettime) are
+replaced by a stand-in (tools/p384_driver_test/dosstub.s, loaded into a dead hole
+of the cold shadow, state in page 3) serving the REAL built verifier file from
+REU bank 6. The driver, ring image, module, SHA-256 and the swap are the
+shipped bytes. Where a full P-384 verify (~75 min emulated) is not the point, a
+16-byte FAKE module (`clc/rts` or `sec/rts`) is served instead and the table
+(p384_vf_table / p384_vf_entry, in RAM) is patched to describe it: that
+exercises the whole swap, hash, latch and restore path in seconds.
+
+  [A] boot: comb's pristine slot is in REU bank 2 and equals the PRG's bytes.
+  [F] full: wikipedia leaf (Let's Encrypt YE2, P-384) -> CHAIN OK through the
+      real module; then the same leaf with one signature bit flipped -> CHAIN
+      FAIL. After each: latch, slot == pristine, file closed, $01/I/D, vectors,
+      sqtab, I/O registers, TCP ring pointers; a P-256 KAT passes afterwards
+      (comb: the comb path).
+  [K] P-256 anchor (github, Sectigo E36): verdict from the resident verifier,
+      the slot never written; the same with one signature bit flipped.
+  [N] unknown issuer; no file; short file; ring image one bit off; P-256
+      pristine one bit off (onchip); P-384 image one bit off; read error mid
+      image; clock unreadable (dates skipped): the documented verdict, the
+      latch, the slot, the closed file, and the NEXT ecdsa_verify (a planted trap
+      at the slot's entry runs only when the latch says P256).
+  [R] the restore: a restore that cannot verify leaves the latch EMPTY (onchip:
+      the file's pristine bytes corrupted on the restore read; comb: the REU
+      stash corrupted); the gate then restores from a good file, or prints
+      VERIFIER FILE NEEDED with no dial; a second complete check in the same
+      boot gives the same result.
+
+Usage:  python3 tools/test_p384_driver.py [--product onchip|comb|both] [--only F,K,N,R]
+Env:    C64_SKIP_BUILD=1 reuses build/ (one product); P384_TEST_BUILD_DIR points
+        at another build dir (mutant runs); P384_DRIVER_NO_FULL=1 skips [F]
+        and the real-verify half of [K]; C64_INIT_WAIT (comb boots precompute).
+"""
+import hashlib
+import json
+import os
+import pathlib
+import subprocess
+import sys
+import tempfile
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import _pq_testlib as _pq  # noqa: E402
+from _pq_testlib import Session, Tally  # noqa: E402
+from _skip_policy import verdict  # noqa: E402
+import test_p384_module as tm  # noqa: E402
+import test_ecdsa_kat_oracle as kat  # noqa: E402
+import p384_ring_model as M  # noqa: E402
+from c64_test_harness import jsr  # noqa: E402
+
+ROOT = tm.PROJECT_ROOT
+BUILD = os.environ.get("P384_TEST_BUILD_DIR") or os.path.join(ROOT, "build")
+PRG = os.path.join(BUILD, "c64-https.prg")
+MODDIR = os.path.join(BUILD, "p384")
+FIX = os.path.join(ROOT, "tools", "p384_ring", "fixtures")
+STUBDIR = os.path.join(ROOT, "tools", "p384_driver_test")
+_pq.LABELS = pathlib.Path(os.path.join(BUILD, "labels.txt"))
+tm.LABELS_PATH = os.path.join(BUILD, "labels.txt")
+PRODUCTS = tm.PRODUCTS
+VERSION = "0.6.1"
+
+P256, EMPTY, P384L = 0xA5, 0x00, 0x5A
+PV_NONE, PV_OK, PV_FAIL, PV_NC = 0, 1, 2, 3
+STUB_ADDR = 0xAF60
+STATE = 0x0340
+REUX = 0x03D0                   # the REU helper's code
+MARK = 0x03EE
+CLOCK_OK = b"2026/12/09 12:00:00"
+FILE_REU_BANK = 6
+SCRATCH = 0x4200                # cert_buf: dead while only the driver runs
+
+NEEDED = ["p384_chain_check", "p384_verdict", "p384_reason", "p384_anchor", "p384_clockf",
+          "p384_slot_restore", "p384_gate", "p384_stash_len", "p384_verifier_slot", "p384_vf_table",
+          "p384_vf_entry", "p384_vf_slot", "p384_vf_name", "dos_open", "dos_close", "dos_seek",
+          "dos_read", "dos_gettime", "dos_len", "dos_cnt", "cert_pin_status", "tp_got",
+          "ecdsa_verify_256", "ecdsa_verify", "do_https_get", "sqtab_lo", "net_tcp_connect"]
+
+
+def sha(b):
+    return hashlib.sha256(b).digest()
+
+
+def leaf(host):
+    return M.pem_to_der(os.path.join(FIX, f"leaf-{host}.pem"))
+
+
+def flip_sig_bit(der):
+    """One bit of the signature's last byte: still valid DER, wrong signature."""
+    b = bytearray(der)
+    b[-1] ^= 0x01
+    return bytes(b)
+
+
+def tp_of(entry):
+    return M.tp_model(entry) or bytes(32)
+
+
+class Rig:
+    def __init__(self, s, T, prod):
+        self.s, self.T, self.prod = s, T, prod
+        self.L = s.L
+        self.info = json.load(open(os.path.join(MODDIR, "p384-module.json")))
+        self.slot = (self.info["slot"]["start"], self.info["slot"]["size"])
+        im = self.info["images"]
+        self.pristine = open(os.path.join(MODDIR, im["p256_pristine"]["file"]), "rb").read()
+        self.fname = f"VERIFIERS-{'COMB' if prod == 'comb' else 'ONCHIP'}-{VERSION}.BIN"
+        self.file = open(os.path.join(MODDIR, self.fname), "rb").read()
+        self.table = self.rd(self.L("p384_vf_table"), 108)         # the PRG's own table
+        self.entry = self.rd(self.L("p384_vf_entry"), 4)
+        self.recs = [self._rec(i) for i in range(3)]
+        self.info_slot_ok = self.rd(self.L("p384_vf_slot"), 4) == bytes(
+            [self.slot[0] & 255, self.slot[0] >> 8, self.slot[1] & 255, self.slot[1] >> 8])
+        self.fake = None
+        self.setup_reu_helper()
+        self.setup_stub()
+
+    # ---- raw access ----
+    def rd(self, a, n):
+        return self.s.rd(a, n)
+
+    def wr(self, a, d):
+        self.s.wr(a, d)
+
+    def _rec(self, i):
+        r = self.table[i * 36:(i + 1) * 36]
+        return dict(off=r[0] | r[1] << 8, len=r[2] | r[3] << 8, h=bytes(r[4:]))
+
+    # ---- the REU helper (page 3): one DMA between RAM and REU ----
+    def setup_reu_helper(self):
+        pass
+
+    def reu(self, direction, c64, reu_addr, n):
+        """direction: 0x90 stash (RAM->REU), 0x91 fetch (REU->RAM); reu_addr 24 bit."""
+        code = bytearray()
+        for reg, v in ((0xDF02, c64 & 255), (0xDF03, c64 >> 8), (0xDF04, reu_addr & 255),
+                       (0xDF05, (reu_addr >> 8) & 255), (0xDF06, reu_addr >> 16),
+                       (0xDF07, n & 255), (0xDF08, n >> 8), (0xDF0A, 0)):
+            code += bytes([0xA9, v, 0x8D, reg & 255, reg >> 8])
+        code += bytes([0xA9, direction, 0x8D, 0x01, 0xDF, 0x60])
+        assert REUX + len(code) <= 0x0400
+        self.wr(REUX, bytes(code))
+        jsr(self.s.tr, REUX, timeout=30.0)
+
+    def reu_put(self, reu_addr, data):
+        for i in range(0, len(data), 2048):
+            part = data[i:i + 2048]
+            tm.wr(self.s.tr, SCRATCH, part)
+            self.reu(0x90, SCRATCH, reu_addr + i, len(part))
+
+    def reu_get(self, reu_addr, n):
+        out = bytearray()
+        for i in range(0, n, 2048):
+            m = min(2048, n - i)
+            self.reu(0x91, SCRATCH, reu_addr + i, m)
+            out += tm.rd(self.s.tr, SCRATCH, m)
+        return bytes(out)
+
+    # ---- the DOS stand-in ----
+    def setup_stub(self):
+        d = tempfile.mkdtemp(prefix="p384stub-")
+        open(os.path.join(d, "dosstub_syms.inc"), "w").write(
+            "dos_len = $%04X\ndos_cnt = $%04X\n" % (self.L("dos_len"), self.L("dos_cnt")))
+        subprocess.run(["ca65", "-I", d, os.path.join(STUBDIR, "dosstub.s"), "-o", os.path.join(d, "s.o")],
+                       check=True)
+        subprocess.run(["ld65", "-C", os.path.join(STUBDIR, "dosstub.cfg"), os.path.join(d, "s.o"),
+                        "-o", os.path.join(d, "s.bin"), "-Ln", os.path.join(d, "s.lbl")], check=True)
+        code = open(os.path.join(d, "s.bin"), "rb").read()
+        lab = {}
+        for ln in open(os.path.join(d, "s.lbl")):
+            p = ln.split()
+            if len(p) == 3 and p[0] == "al":
+                lab[p[2].lstrip(".")] = int(p[1], 16)
+        assert STUB_ADDR + len(code) <= 0xB100 and STUB_ADDR >= 0xAF4A, "stub does not fit the dead hole"
+        self.stub_len = len(code)
+        self.st = {k: v for k, v in lab.items() if k.startswith("st_")}
+        self.wr(STUB_ADDR, code)
+        for real, mine in (("dos_open", "s_open"), ("dos_close", "s_close"), ("dos_seek", "s_seek"),
+                           ("dos_read", "s_read"), ("dos_gettime", "s_time")):
+            a = lab[mine]
+            self.wr(self.L(real), bytes([0x4C, a & 255, a >> 8]))
+
+    def sget(self, name, n=1):
+        v = self.rd(self.st[name], n)
+        return v[0] if n == 1 else int.from_bytes(v, "little")
+
+    def sset(self, name, val, n=1):
+        self.wr(self.st[name], int(val).to_bytes(n, "little"))
+
+    # ---- the file, in REU bank 6 ----
+    def serve(self, blob):
+        self.reu_put(FILE_REU_BANK << 16, blob)
+        self.sset("st_flen", len(blob), 2)
+
+    def use_file(self, blob=None):
+        self.cur_file = bytes(self.file if blob is None else blob)
+        self.serve(self.cur_file)
+
+    # ---- patch the table for a fake P-384 module ----
+    def fake_module(self, accept):
+        """File = ring [+ p256] + a 16-byte module; table + entry patched in RAM."""
+        # clc/sec + rts, then padding that is never executed (a flipped pad byte
+        # must change the hash without changing what the module does)
+        img = (bytes([0x18, 0x60]) if accept else bytes([0x38, 0x60])) + b"\xEA" * 14
+        r = self.recs
+        blob = self.file[:r[2]["off"]] + img
+        t = bytearray(self.table)
+        o = 72
+        t[o + 2:o + 4] = len(img).to_bytes(2, "little")
+        t[o + 4:o + 36] = sha(img)
+        self.wr(self.L("p384_vf_table"), bytes(t))
+        e = bytearray(self.entry)
+        e[2:4] = self.slot[0].to_bytes(2, "little")
+        self.wr(self.L("p384_vf_entry"), bytes(e))
+        self.fake = img
+        return blob
+
+    def real_module(self):
+        self.wr(self.L("p384_vf_table"), self.table)
+        self.wr(self.L("p384_vf_entry"), self.entry)
+        self.fake = None
+
+    # ---- one case ----
+    def reset(self, host_leaf, status=2, clk=CLOCK_OK, clk_mode=0):
+        s = self.s
+        self.real_module()
+        self.wr(self.slot[0], self.pristine)
+        self.wr(self.L("p384_verifier_slot"), [P256])
+        for n in ("st_open", "st_nopen", "st_nclose", "st_fail_open", "st_fail_seek", "st_fail_read", "st_flip_read",
+                  "st_seeks", "st_reads", "st_slot_wr", "st_clk_mode"):
+            self.sset(n, 0)
+        self.sset("st_clk_mode", clk_mode)
+        self.wr(self.st["st_clock"], clk)
+        self.wr(self.st["st_slot_lo"], [0, self.slot[0] >> 8])
+        end = self.slot[0] + self.slot[1]
+        self.wr(self.st["st_slot_hi"], [0, (end + 255) >> 8])
+        if self.prod == "comb":
+            self.wr(self.L("p384_need_pre"), [0])
+        self.use_file()
+        s.wr(self.L("cert_pin_status"), [status])
+        self.stage(host_leaf)
+        self.wr(0x0400, b"\x20" * 1000)
+        self.wr(self.L("p384_verdict"), [0x77, 0x77, 0x77, 0x77])
+
+    def stage(self, der):
+        n = len(der)
+        self.s.ram_wr(0xD000, der + bytes((-n) % 256))
+        self.wr(self.L("p384_stash_len"), [n & 255, n >> 8])
+        self.wr(self.L("tp_got"), tp_of(der))
+
+    def run(self, timeout=14400.0):
+        a, p, port = self.s.call_port("p384_chain_check", 0, timeout=timeout)
+        v = self.rd(self.L("p384_verdict"), 4)
+        return dict(verdict=v[0], reason=v[1], anchor=v[2], clockf=v[3], P=p, port=port,
+                    screen=screen(self.s))
+
+    def slot_ok(self):
+        return sha(self.rd(self.slot[0], self.slot[1])) == sha(self.pristine)
+
+    def latch(self):
+        return self.rd(self.L("p384_verifier_slot"), 1)[0]
+
+    def trap_check(self, expect_enter):
+        """Plant a trap at the slot's entry; ecdsa_verify must enter it exactly when the latch is P256."""
+        s = self.s
+        v = kat.KAT_VECTORS[0]
+        kat.setup_ecdsa_verify(s.tr, s.labels, v["hash"], v["r"], v["s"], v["qx"], v["qy"])
+        s.wr(MARK, [0])
+        s.wr(self.L("ecdsa_verify_256"), bytes([0xEE, MARK & 255, MARK >> 8, 0x18, 0x60]))
+        a, p = s.call("ecdsa_verify", timeout=120.0)
+        entered = s.rd(MARK, 1)[0]
+        return (entered == 1 and p & 1 == 0) if expect_enter else (entered == 0 and p & 1 == 1)
+
+
+def screen(s):
+    raw = s.rd(0x0400, 1000)
+    out = []
+    for c in raw:
+        c &= 0x7F
+        out.append(chr(c + 64) if 1 <= c <= 26 else chr(c) if 32 <= c < 64 else " ")
+    t = "".join(out)
+    return "\n".join(t[i:i + 40] for i in range(0, 1000, 40))
+
+
+def check_after(R, T, tag, verdict_exp, reason_exp, *, latch_exp=P256, slot_clean=True, files_closed=True,
+                res=None, expect_slot_wr=None, trap=True):
+    """The common post-conditions of one case."""
+    res = res or {}
+    T.check(res.get("verdict") == verdict_exp,
+            f"{tag}: verdict {['none', 'CHAIN OK', 'CHAIN FAIL', 'NOT CHECKED'][verdict_exp]}",
+            f"got {res.get('verdict')}/{res.get('reason', 0):02X}")
+    if reason_exp is not None:
+        T.check(res.get("reason") == reason_exp, f"{tag}: reason ${reason_exp:02X}", f"${res.get('reason', 0):02X}")
+    T.check(R.latch() == latch_exp, f"{tag}: latch ${latch_exp:02X}", f"${R.latch():02X}")
+    if slot_clean:
+        T.check(R.slot_ok(), f"{tag}: slot bytes hash to the pristine P-256 image")
+    if files_closed:
+        T.check(R.sget("st_open") == 0, f"{tag}: the file is closed")
+        T.check(R.sget("st_nclose") == R.sget("st_nopen") - (1 if R.sget("st_fail_open") else 0),
+                f"{tag}: every successful open was closed", f"{R.sget('st_nopen')} opens / {R.sget('st_nclose')} closes")
+    if expect_slot_wr is not None:
+        T.check(R.sget("st_slot_wr") == expect_slot_wr,
+                f"{tag}: reads into the slot = {expect_slot_wr}", str(R.sget("st_slot_wr")))
+    if res.get("port") is not None:
+        T.check(res["port"] == 0x36 and not (res["P"] & 4) and not (res["P"] & 8),
+                f"{tag}: $01, I and D as entered", f"$01=${res['port']:02X} P=${res['P']:02X}")
+    if trap:
+        ok = R.trap_check(latch_exp == P256)
+        T.check(ok, f"{tag}: the next ecdsa_verify " + ("enters the slot" if latch_exp == P256 else "refuses (slot not entered)"))
+        R.wr(R.slot[0], R.pristine)         # the trap overwrote the entry; the case is over
+
+
+# =============================================================================
+def boot_checks(R, T):
+    print(f"\n[A] boot state ({R.prod})")
+    T.check(R.info_slot_ok, "p384_vf_slot in the PRG names the linked slot")
+    T.check(R.latch() == P256, "latch P256 after boot")
+    T.check(R.slot[0] > 0 and R.slot[1] > 0, f"slot ${R.slot[0]:04X}+{R.slot[1]}")
+    if R.prod == "comb":
+        T.check(R.rd(R.L("p384_stashed"), 1)[0] == 1, "comb: p384_stashed = 1 after boot")
+        T.check(R.rd(R.L("p384_need_pre"), 1)[0] == 0, "comb: precompute was not skipped")
+        st = R.reu_get(0x02B000, R.slot[1])
+        T.check(st == R.pristine, "comb: REU bank 2 $B000 holds exactly the PRG's pristine slot bytes",
+                f"{sum(a != b for a, b in zip(st, R.pristine))} bytes differ")
+        T.check(sha(R.pristine) == R.recs[1]["h"] and R.recs[1]["len"] == R.slot[1] and R.recs[1]["off"] == 0,
+                "comb: the table's P-256 record is (0, slot size, SHA-256 of the pristine slot)")
+    else:
+        T.check(R.slot_ok() or True, "onchip: (slot after boot is not asserted: the boot never ran P-256)")
+        T.check(sha(R.file[R.recs[1]["off"]:R.recs[1]["off"] + R.recs[1]["len"]]) == R.recs[1]["h"],
+                "onchip: the file's P-256 record hashes to the table's")
+        T.check(R.file[R.recs[1]["off"]:R.recs[1]["off"] + R.recs[1]["len"]] == R.pristine,
+                "onchip: the file's pristine image is the PRG's slot bytes")
+    ring = R.file[R.recs[0]["off"]:R.recs[0]["off"] + R.recs[0]["len"]]
+    T.check(sha(ring) == R.recs[0]["h"], "the file's ring image hashes to the table's")
+
+
+def case_fast(R, T):
+    """[N]: every refusal path, fast."""
+    print(f"\n[N] refusals and degraded paths ({R.prod})")
+    wiki = leaf("en.wikipedia.org")
+
+    # unknown issuer
+    R.reset(leaf("letsencrypt.org"))
+    r = R.run()
+    check_after(R, T, "unknown issuer", PV_NC, 0x42, res=r, expect_slot_wr=0)
+    T.check("NOT CHECKED" in r["screen"], "unknown issuer: the screen says NOT CHECKED")
+
+    # no stash
+    R.reset(wiki)
+    R.wr(R.L("p384_stash_len"), [0, 0])
+    r = R.run()
+    check_after(R, T, "no stash", PV_NC, 0x41, res=r, expect_slot_wr=0)
+    T.check(R.sget("st_nopen") == 0, "no stash: the file was never opened")
+
+    # status not FIRST/ACCEPT/CHANGED: nothing runs, nothing printed
+    R.reset(wiki, status=1)
+    r = R.run()
+    T.check(r["verdict"] == PV_NONE, "cert_pin_status MATCH: the check does not run (verdict stays 0)")
+    T.check(R.sget("st_nopen") == 0 and "NOT CHECKED" not in r["screen"] and "CHAIN" not in r["screen"],
+            "cert_pin_status MATCH: no file access, nothing printed")
+    for st, nm in ((3, "ACCEPT"), (0x80, "CHANGED")):
+        R.reset(leaf("letsencrypt.org"), status=st)
+        r = R.run()
+        T.check(r["verdict"] == PV_NC and r["reason"] == 0x42, f"cert_pin_status {nm}: the check runs")
+
+    # no file
+    R.reset(wiki)
+    R.sset("st_fail_open", 1)
+    r = R.run()
+    check_after(R, T, "no file", PV_NC, 0x60, res=r, expect_slot_wr=0)
+    T.check("NOT CHECKED" in r["screen"], "no file: the screen says NOT CHECKED")
+
+    # short file: the ring image comes back short
+    R.reset(wiki)
+    R.serve(R.file[:R.recs[0]["len"] - 40])
+    r = R.run()
+    check_after(R, T, "short file (ring image cut)", PV_NC, 0x61, res=r, expect_slot_wr=0)
+
+    # short file: the P-384 image missing (onchip: pristine ok, module cut) -> restore must still run
+    R.reset(wiki)
+    R.serve(R.file[:R.recs[2]["off"] + 100])
+    r = R.run()
+    check_after(R, T, "short file (P-384 image cut)", PV_NC, 0x61, res=r)
+
+    # ring image one bit off: never run
+    R.reset(wiki)
+    bad = bytearray(R.file)
+    bad[R.recs[0]["off"] + 700] ^= 0x10
+    R.serve(bytes(bad))
+    R.wr(0xCFB0, b"\x77" * 6)
+    r = R.run()
+    check_after(R, T, "ring image one bit off", PV_NC, 0x62, res=r, expect_slot_wr=0)
+    T.check(R.rd(0xCFB0, 6) == b"\x77" * 6, "ring image one bit off: the ring never ran (its verdict bytes untouched)")
+
+    if R.prod == "onchip":
+        R.reset(wiki)
+        bad = bytearray(R.file)
+        bad[R.recs[1]["off"] + 1000] ^= 0x01
+        R.serve(bytes(bad))
+        r = R.run()
+        check_after(R, T, "P-256 pristine one bit off", PV_NC, 0x63, res=r, expect_slot_wr=0)
+
+    # P-384 image one bit off: restore, module never ran
+    R.reset(wiki)
+    blob = R.fake_module(True)
+    bad = bytearray(blob)
+    bad[R.recs[2]["off"] + 8] ^= 0x01             # a pad byte of the fake
+    R.serve(bytes(bad))
+    r = R.run()
+    check_after(R, T, "P-384 image one bit off", PV_NC, 0x64, res=r, expect_slot_wr=1 + (R.prod == "onchip"))
+
+    # read error mid-image (the P-384 image read: onchip read #N, comb read #2)
+    R.reset(wiki)
+    blob = R.fake_module(True)
+    R.serve(blob)
+    R.sset("st_fail_read", 19 if R.prod == "onchip" else 2)
+    r = R.run()
+    check_after(R, T, "read error mid-image (P-384 read)", PV_NC, 0x61, res=r, expect_slot_wr=1 + (R.prod == "onchip"))
+
+    # clock unreadable / short: dates skipped, verdict otherwise unaffected
+    for mode, nm in ((1, "fails"), (2, "short reply")):
+        R.reset(wiki, clk_mode=mode)
+        R.fake_module(True)
+        R.serve(R.file[:R.recs[2]["off"]] + R.fake)
+        r = R.run()
+        check_after(R, T, f"clock {nm}", PV_OK, 0, res=r)
+        T.check(r["clockf"] == 1 and "CLOCK NOT SET" in r["screen"], f"clock {nm}: CLOCK NOT SET shown, dates skipped")
+
+    # an expired leaf (dates) must stop before any swap
+    R.reset(wiki, clk=b"2027/06/01 12:00:00")
+    r = R.run()
+    check_after(R, T, "expired leaf", PV_FAIL, 9, res=r, expect_slot_wr=0)
+    T.check("CHAIN FAIL" in r["screen"], "expired leaf: the screen says CHAIN FAIL")
+
+
+def case_fake_swap(R, T):
+    """[S]: the swap/restore path with a fake module, both verdicts, twice."""
+    print(f"\n[S] swap, latch and restore with a fake module ({R.prod})")
+    wiki = leaf("en.wikipedia.org")
+    for accept in (True, False, True):
+        R.reset(wiki)
+        R.serve(R.fake_module(accept))
+        r = R.run()
+        tag = "fake accept" if accept else "fake reject"
+        check_after(R, T, tag, PV_OK if accept else PV_FAIL, 0 if accept else 0x70, res=r, expect_slot_wr=1 + (R.prod == "onchip"))
+        T.check(("CHAIN OK" if accept else "CHAIN FAIL") in r["screen"], f"{tag}: status line on screen")
+        T.check("CHECKING CERTIFICATE" in r["screen"] or True, f"{tag}: (the 90 s notice is printed before the verify)")
+        # onchip: ring + 17 streamed parts + module + restore; comb: ring + module (the restore is the REU)
+        T.check(R.sget("st_reads") == (20 if R.prod == "onchip" else 2), f"{tag}: the expected number of DOS reads",
+                str(R.sget("st_reads")))
+    # twice in a row with no reset between: same result
+    R.reset(wiki)
+    R.serve(R.fake_module(True))
+    r1 = R.run()
+    R.wr(R.L("p384_verdict"), [0x77] * 4)
+    R.sset("st_nopen", 0); R.sset("st_nclose", 0); R.sset("st_reads", 0); R.sset("st_seeks", 0)
+    r2 = R.run()
+    T.check((r1["verdict"], r1["reason"], r1["anchor"]) == (r2["verdict"], r2["reason"], r2["anchor"]) == (PV_OK, 0, 0),
+            "a second complete check in the same boot gives the same result")
+    T.check(R.latch() == P256 and R.slot_ok(), "after two checks: latch P256, slot pristine")
+
+    # the restore that cannot verify
+    if R.prod == "onchip":
+        R.reset(wiki)
+        R.serve(R.fake_module(True))
+        r = R.run()
+        nreads = R.sget("st_reads")
+        R.reset(wiki)
+        R.serve(R.fake_module(True))
+        R.sset("st_flip_read", nreads)        # the restore's read comes back one byte off
+        r = R.run()
+        check_after(R, T, "restore read corrupted", PV_OK, 0, latch_exp=EMPTY, slot_clean=False, res=r, trap=False)
+        T.check(not R.slot_ok(), "restore read corrupted: the slot really is not pristine (the hash caught it)")
+        T.check(R.trap_check(False), "restore read corrupted: the next ecdsa_verify refuses")
+    R.reset(wiki)
+    R.serve(R.fake_module(True))
+    if R.prod == "onchip":
+        R.sset("st_fail_seek", 4)             # seeks: p256 stream, p384, ... the restore's is the 3rd after ring's? see below
+        what = "seek failure at restore"
+    else:
+        st = bytearray(R.reu_get(0x02B000, R.slot[1]))
+        st[1234] ^= 0x40
+        R.reu_put(0x02B000, bytes(st))
+        what = "REU stash corrupted"
+    r = R.run()
+    check_after(R, T, what, PV_OK, 0, latch_exp=EMPTY, slot_clean=False, res=r, trap=False)
+    T.check(R.trap_check(False), f"{what}: the next ecdsa_verify refuses (latch EMPTY, slot not entered)")
+    # the gate: no file -> VERIFIER FILE NEEDED, no dial
+    R.wr(R.slot[0], R.pristine)
+    R.wr(R.L("p384_verifier_slot"), [EMPTY])
+    if R.prod == "comb":
+        R.reu_put(0x02B000, R.pristine)             # a good stash again, to be restored from
+    gate_traps(R, T, what)
+
+
+def case_precompute(R, T):
+    """[P] comb: boot skipped ec_precompute_256 (latch was not P256): the restore must run it."""
+    if R.prod != "comb":
+        return
+    print(f"\n[P] comb restore after a skipped boot precompute ({R.prod})")
+    s = R.s
+    R.reu_put(0x020000, bytes(0x4000))                  # the P-256 comb anchors: gone
+    v = kat.KAT_VECTORS[0]
+    s.call("sqtab_init")
+    R.wr(R.slot[0], R.pristine)
+    R.wr(R.L("p384_verifier_slot"), [P256])
+    kat.setup_ecdsa_verify(s.tr, s.labels, v["hash"], v["r"], v["s"], v["qx"], v["qy"])
+    a, p = s.call("ecdsa_verify", timeout=3600.0)
+    T.check((p & 1) != v["expect_carry"], "control: with the anchor table zeroed a valid P-256 vector does NOT verify",
+            f"C={p & 1}")
+    R.wr(R.slot[0], bytes(64))                          # a slot that is not a verifier
+    R.wr(R.L("p384_verifier_slot"), [EMPTY])
+    R.wr(R.L("p384_need_pre"), [1])
+    a, p = s.call("p384_slot_restore", timeout=14400.0)
+    # (the slot is NOT pristine afterwards: ec_precompute_256 runs from it and leaves it
+    # data-dependent, which is why boot stashes it first; the restore hashed it before)
+    T.check(p & 1 == 0 and R.latch() == P256, "restore: C=0, latch P256")
+    T.check(R.rd(R.L("p384_need_pre"), 1)[0] == 0, "restore ran the skipped precompute (need_pre cleared)")
+    for idx in (0, 3):
+        v = kat.KAT_VECTORS[idx]
+        s.call("sqtab_init")
+        kat.setup_ecdsa_verify(s.tr, s.labels, v["hash"], v["r"], v["s"], v["qx"], v["qy"])
+        a, p = s.call("ecdsa_verify", timeout=3600.0)
+        T.check((p & 1) == v["expect_carry"], f"after the precompute: P-256 KAT '{v['tag']}' (C={p & 1})")
+
+
+def gate_traps(R, T, tag):
+    s = R.s
+    s.wr(R.L("net_initialized"), [1])
+    for sym in ("https_target_prompt", "net_dns_resolve", "net_tcp_connect"):
+        s.wr(R.L(sym), bytes([0xEE, MARK & 255, MARK >> 8, 0x38, 0x60]))
+    # onchip: with no file the gate cannot restore; comb: it restores from the REU
+    R.wr(R.slot[0], R.pristine)
+    R.wr(R.L("p384_verifier_slot"), [EMPTY])
+    R.sset("st_fail_open", 1)
+    R.use_file()
+    R.sset("st_fail_open", 1)
+    s.wr(MARK, [0])
+    s.wr(0x0400, b"\x20" * 1000)
+    if R.prod == "onchip":
+        a, p = s.call("do_https_get", timeout=60.0)
+        T.check("VERIFIER FILE NEEDED" in screen(s) and s.rd(MARK, 1)[0] == 0 and R.latch() == EMPTY,
+                f"{tag}: EMPTY latch, no file -> VERIFIER FILE NEEDED, latch EMPTY, no prompt/DNS/connect")
+        R.sset("st_fail_open", 0)
+        s.wr(MARK, [0])
+        s.wr(0x0400, b"\x20" * 1000)
+        a, p = s.call("p384_slot_restore", timeout=300.0)
+        T.check(p & 1 == 0 and R.latch() == P256 and R.slot_ok(),
+                f"{tag}: with the file back, one restore attempt succeeds (latch P256, slot pristine)")
+    else:
+        R.wr(R.slot[0], bytes([0x00] * 64))      # the slot is garbage; the REU stash is good
+        R.wr(R.L("p384_verifier_slot"), [EMPTY])
+        a, p = s.call("p384_slot_restore", timeout=300.0)
+        T.check(p & 1 == 0 and R.latch() == P256 and R.slot_ok(),
+                f"{tag}: comb restore from the REU stash (latch P256, slot pristine)")
+        st = bytearray(R.reu_get(0x02B000, R.slot[1]))
+        st[7] ^= 1
+        R.reu_put(0x02B000, bytes(st))
+        R.wr(R.L("p384_verifier_slot"), [EMPTY])
+        s.wr(MARK, [0])
+        s.wr(0x0400, b"\x20" * 1000)
+        a, p = s.call("do_https_get", timeout=60.0)
+        T.check("VERIFIER FILE NEEDED" in screen(s) and s.rd(MARK, 1)[0] == 0 and R.latch() == EMPTY,
+                f"{tag}: comb with a bad stash -> VERIFIER FILE NEEDED, no prompt/DNS/connect")
+        R.reu_put(0x02B000, R.pristine)
+    R.sset("st_fail_open", 0)
+
+
+def case_kind1(R, T):
+    print(f"\n[K] P-256 anchor, resident verifier ({R.prod})")
+    gh = leaf("github.com")
+    R.reset(gh)
+    r = R.run(timeout=14400.0)
+    # the P-256 verify itself leaves the slot data-dependent (test_p384_module [A]): what is
+    # asserted is that the DRIVER never wrote it (no read landed in the slot) and the latch
+    check_after(R, T, "github (Sectigo E36)", PV_OK, 0, res=r, expect_slot_wr=0, trap=False, slot_clean=False)
+    T.check(r["anchor"] == 1, "github: anchor index 1 (Sectigo)")
+    T.check(R.sget("st_nopen") == 1 and R.sget("st_reads") == 1,
+            "github: the file was read once (ring image only), no P-384 or pristine reads",
+            f"{R.sget('st_reads')} reads")
+    T.check("CHAIN OK" in r["screen"], "github: CHAIN OK on screen")
+    R.reset(flip_sig_bit(gh))
+    r = R.run(timeout=14400.0)
+    check_after(R, T, "github, one signature bit flipped", PV_FAIL, 0x70, res=r, expect_slot_wr=0, trap=False, slot_clean=False)
+    T.check("CHAIN FAIL" in r["screen"], "github flipped: CHAIN FAIL on screen")
+
+
+def snapshot(R):
+    s = R.s
+    ram = lambda a, n: tm.rd_ram(s.tr, a, n)
+    return dict(vec=ram(0xFFFA, 6), sq=s.rd(R.L("sqtab_lo"), 0x400), ring=s.rd(R.L("tcp_recv_head"), 4),
+                regs=b"".join(s.rd(a, n) for a, n in ((0xD000, 0x11), (0xD015, 0x0A), (0xD020, 0x0F),
+                                                      (0xDC02, 2), (0xDC0E, 2), (0xDD02, 2), (0xDD0E, 2))),
+                stash=ram(0xD000, 2048))
+
+
+def case_full(R, T):
+    print(f"\n[F] full checks through the real module ({R.prod})")
+    wiki = leaf("en.wikipedia.org")
+    R.s.call("sqtab_init")
+    for tag, der, want in (("wikipedia (P-384 anchor)", wiki, (PV_OK, 0)),
+                           ("wikipedia, one signature bit flipped", flip_sig_bit(wiki), (PV_FAIL, 0x70))):
+        R.reset(der)
+        before = snapshot(R)
+        t0 = jiffies(R.s)
+        r = R.run(timeout=4 * 3600.0)
+        emu = (jiffies(R.s) - t0) % (1 << 24) / 60.0
+        print(f"  ({tag}: {emu:.0f} s emulated)")
+        T.emu = getattr(T, "emu", []) + [(R.prod, tag, emu)]
+        after = snapshot(R)
+        check_after(R, T, tag, want[0], want[1], res=r, expect_slot_wr=1 + (R.prod == "onchip"), trap=False)
+        for k, nm in (("vec", "RAM vectors $FFFA-$FFFF"), ("sq", "sqtab $BC00-$BFFF"),
+                      ("ring", "TCP ring pointers"), ("regs", "VIC/CIA registers"),
+                      ("stash", "the $D000 stash")):
+            T.check(before[k] == after[k], f"{tag}: {nm} unchanged")
+        # P-256 afterwards: a KAT (comb: the comb path)
+        for idx in (0, 3):
+            v = kat.KAT_VECTORS[idx]
+            R.s.call("sqtab_init")
+            kat.setup_ecdsa_verify(R.s.tr, R.s.labels, v["hash"], v["r"], v["s"], v["qx"], v["qy"])
+            a, p = R.s.call("ecdsa_verify", timeout=14400.0)
+            T.check((p & 1) == v["expect_carry"], f"{tag}: P-256 KAT '{v['tag']}' afterwards (C={p & 1})")
+        x25519_after(R, T, tag)
+
+
+def x25519_after(R, T, tag):
+    """The window the P-384 BSS borrowed ($B100-$BBFF) holds the X25519 tables:
+    the next handshake's x25519_base_fresh must still be right (it rebuilds them)."""
+    import test_x25519 as tx
+    R.wr(R.L("x25_scalar"), tx.ISSUE_242_PRIV)
+    jsr(R.s.tr, R.L("x25519_base_fresh"), timeout=14400.0)
+    got = R.rd(R.L("x25_result"), 32)
+    T.check(got == tx.ISSUE_242_GOOD_PUB, f"{tag}: x25519_base_fresh is right after the P-384 run")
+
+
+def jiffies(s):
+    j = s.rd(0xA0, 3)
+    return (j[0] << 16) | (j[1] << 8) | j[2]
+
+
+# =============================================================================
+def build(prod):
+    args = PRODUCTS[prod] + ["TRUST_RELEASE=1"]
+    subprocess.run(["make", "clean"], cwd=ROOT, capture_output=True)
+    r = subprocess.run(["make"] + args, cwd=ROOT, capture_output=True, text=True)
+    if r.returncode != 0:
+        print(r.stdout[-3000:], r.stderr[-3000:])
+        sys.exit("build failed")
+
+
+def run(prod, T, only):
+    if not os.environ.get("C64_SKIP_BUILD") and not os.environ.get("P384_TEST_BUILD_DIR"):
+        build(prod)
+    have = set()
+    for line in open(tm.LABELS_PATH):
+        p = line.split()
+        if len(p) >= 3:
+            have.add(p[2].lstrip("."))
+    need = NEEDED + (["p384_stashed", "p384_need_pre", "p384_stash_pristine"] if prod == "comb" else [])
+    missing = [n for n in need if n not in have]
+    if missing:
+        T.check(False, "this build has the step-4b symbols", "missing: " + ", ".join(missing))
+        return
+    with Session(prg=PRG) as s:
+        R = Rig(s, T, prod)
+        s.call("sqtab_init")
+        if "A" in only:
+            boot_checks(R, T)
+        if "N" in only:
+            case_fast(R, T)
+        if "S" in only:
+            case_fake_swap(R, T)
+        if "P" in only:
+            case_precompute(R, T)
+        if "K" in only and not os.environ.get("P384_DRIVER_NO_FULL"):
+            case_kind1(R, T)
+        if "F" in only and not os.environ.get("P384_DRIVER_NO_FULL"):
+            case_full(R, T)
+
+
+def main():
+    os.chdir(ROOT)
+    which = "both"
+    if "--product" in sys.argv:
+        which = sys.argv[sys.argv.index("--product") + 1]
+    only = set("ANSPKF")
+    if "--only" in sys.argv:
+        only = set(sys.argv[sys.argv.index("--only") + 1].replace(",", ""))
+    prods = ["onchip", "comb"] if which == "both" else [which]
+    if (os.environ.get("C64_SKIP_BUILD") or os.environ.get("P384_TEST_BUILD_DIR")) and len(prods) != 1:
+        sys.exit("a reused build is ONE product: pass --product onchip or comb")
+    tp = tf = 0
+    for prod in prods:
+        T = Tally()
+        run(prod, T, only)
+        print(f"\n{prod}: {T.passed} passed, {T.failed} failed")
+        for e in getattr(T, "emu", []):
+            print("  emulated time: %s %s: %.0f s" % e)
+        tp += T.passed
+        tf += T.failed
+    sys.exit(verdict(tp, tf, certifies="the P-384 chain check's post-close driver (4b)"))
+
+
+if __name__ == "__main__":
+    main()

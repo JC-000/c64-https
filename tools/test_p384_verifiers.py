@@ -80,10 +80,11 @@ def table(root):
     load = prg[0] | prg[1] << 8
     at = lambda sym, n: prg[lab[sym] - load + 2: lab[sym] - load + 2 + n]
     name = at("p384_vf_name", 64).split(b"\0")[0].decode()
-    sl = at("p384_vf_slot", 4)
+    sl = at("p384_vf_slot", 8)         # slot start/size, then the two entry points
     tb = at("p384_vf_table", 3 * REC)
     recs = [(tb[i * REC] | tb[i * REC + 1] << 8, tb[i * REC + 2] | tb[i * REC + 3] << 8,
              bytes(tb[i * REC + 4:(i + 1) * REC])) for i in range(3)]
+    table.entry = (sl[4] | sl[5] << 8, sl[6] | sl[7] << 8)
     return name, (sl[0] | sl[1] << 8, sl[2] | sl[3] << 8), recs, prg, lab, load
 
 
@@ -101,12 +102,19 @@ def consistent(T, root, prod, tag, ver=VER):
     T.check(bin_.exists(), f"{tag}: {name} exists")
     blob = bin_.read_bytes()
     T.check(slot == map_slot(root), f"{tag}: slot words {slot[0]:04X}/{slot[1]} == the map's")
+    rj = json.load(open(root / "build/p384/p384-ring.json"))
+    mj = json.load(open(root / "build/p384/p384-module.json"))
+    T.check(table.entry == (rj["images"]["prod"]["symbols"]["ring_phase_a"], mj["symbols"]["ecdsa_verify_384"]),
+            f"{tag}: p384_vf_entry == (ring_phase_a, ecdsa_verify_384) of the final json files",
+            f"${table.entry[0]:04X}/${table.entry[1]:04X}")
     ts = lab["p384_vf_table"]
     T.check(not (ts < slot[0] + slot[1] and ts + 3 * REC > slot[0]), f"{tag}: the table (${ts:04X}) lies outside the slot")
     ok = True
     for (off, ln, h), n in zip(recs, ("ring", "p256", "p384")):
         if n == "p256" and prod == "comb":
-            T.check((off, ln, h) == (0, 0, bytes(32)), f"{tag}: comb's P-256 record is all zero")
+            cutc = prg[slot[0] - load + 2: slot[0] - load + 2 + slot[1]]
+            T.check((off, ln, h) == (0, slot[1], bytes.fromhex(sha(cutc))),
+                    f"{tag}: comb's P-256 record is (0, slot size, SHA-256 of the PRG's slot bytes)")
             continue
         T.check(sha(blob[off:off + ln]).encode() == h.hex().encode() and off + ln <= len(blob),
                 f"{tag}: {n} record (off {off}, len {ln}) hashes to the file's slice")

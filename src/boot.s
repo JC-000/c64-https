@@ -37,7 +37,10 @@ SINK_PROBE = 1
         .export cold_target_prompt, cold_call_ui
 .endif
 .ifdef P384_CHAIN
-        .import p384_gate, p384_slot_check
+        .import p384_gate, p384_slot_check, p384_chain_check
+.ifdef USE_NISTCURVES_COMB
+        .import p384_stash_pristine, p384_note_skip
+.endif
 .endif
 .ifdef TRUST_STORE
         ; #155 phase 2 (L3): the trust policy, src/net/uci/trust_policy.s
@@ -403,8 +406,13 @@ boot_zbss_first:
         ; from it. vic_blank/vic_unblank clobber only A, which is dead
         ; across both calls, as is the A used for the border writes.
 .ifdef P384_CHAIN
+        jsr p384_stash_pristine ; the slot's pristine bytes into the REU, hashed
+                                ;  first: the precompute below makes it data-dependent
         jsr p384_slot_check     ; not the P-256 verifier in the slot: no precompute
-        bcs @no_precompute      ;  (it would run that code); do_https_get refuses
+        bcc @pre_ok             ;  (it would run that code); do_https_get refuses,
+        jsr p384_note_skip      ;  and a restore runs the precompute it skipped
+        jmp @no_precompute
+@pre_ok:
 .endif
         lda #<comb_precompute_msg
         ldy #>comb_precompute_msg
@@ -939,6 +947,9 @@ do_https_get:
 @finish:
         ; The socket is closed on every path that reaches here, so the
         ; store may be written and the operator asked (trust_post).
+.ifdef P384_CHAIN
+        jsr p384_chain_check    ; verdict + status line (src/p384_driver.s)
+.endif
         jsr trust_post
         bcs :+
         jmp @redial             ; C=0: once more, unpinned

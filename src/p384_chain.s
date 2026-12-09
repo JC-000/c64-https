@@ -21,9 +21,11 @@
 ;                  treats C=1 as its own failure: ecdsa_verify (returns the
 ;                  failure carry without entering the slot), boot (comb: no
 ;                  ec_precompute_256), p384_gate (do_https_get: no dial).
-; p384_slot_restore  THE step-4b HOOK. "One restore attempt" goes here: C=0
-;                  restored (the latch is P256 again), C=1 not restored. Today
-;                  it returns C=1.
+; p384_slot_restore  one restore attempt (src/p384_driver.s: p384_do_restore):
+;                  C=0 restored (the latch is P256 again), C=1 not restored.
+;                  The slot is rewritten from the pristine bytes (the verifier
+;                  file onchip, the REU stash on comb) and hashed against the
+;                  compiled value before the latch says P256.
 ; p384_gate        do_https_get's entry gate: C=0 go ahead; C=1 refused, with
 ;                  VERIFIER FILE NEEDED printed.
 ; p384_stash_leaf  cert_pin_check's first act (before the match/mismatch
@@ -56,6 +58,7 @@
 .export p384_stash_leaf
 
 .import p384_stash_len
+.import p384_do_restore
 .import cert_data_len_lo, cert_data_len_hi, cert_data_ptr
 .import print_string
 
@@ -78,8 +81,7 @@ p384_slot_check:
         rts
 
 p384_slot_restore:
-        sec                     ; step 4b: one restore attempt, here
-        rts
+        jmp p384_do_restore     ; one attempt (src/p384_driver.s): C=0 restored, C=1 not
 
 p384_gate:
         jsr p384_slot_check

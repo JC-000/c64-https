@@ -221,6 +221,10 @@ def latch_tests(s, T, prod):
 
     print(f"\n[G] do_https_get gate ({prod})")
     s.wr(L("net_initialized"), [1])
+    if prod == "comb":
+        # 4b: the gate's restore works from the REU stash boot made, so the gate
+        # only refuses when there is no stash (the driver suite covers the rest)
+        s.wr(L("p384_stashed"), [0])
     for sym in ("https_target_prompt", "net_dns_resolve", "net_tcp_connect"):
         plant(s, L(sym), TRAP_SEC)
     for name, val in (("EMPTY", EMPTY), ("P384", P384)):
@@ -237,9 +241,17 @@ def latch_tests(s, T, prod):
     s.call("do_https_get", timeout=60.0)
     T.check(s.rd(MARK, 1)[0] >= 1, "latch P256 (control): do_https_get reaches the target prompt")
     T.check("VERIFIER FILE NEEDED" not in screen_text(s), "latch P256 (control): nothing refused")
-    # the restore hook, today
-    a, p = s.call("p384_slot_restore")
-    T.check(p & 1 == 1, "p384_slot_restore (the 4b hook) returns 'not restored' today")
+    if prod == "comb":
+        # the restore hook, comb: no stash -> refused; stash made at boot -> restored
+        s.wr(L("p384_verifier_slot"), [EMPTY])
+        a, p = s.call("p384_slot_restore")
+        T.check(p & 1 == 1 and s.rd(L("p384_verifier_slot"), 1)[0] == EMPTY,
+                "p384_slot_restore without a stash: not restored, latch stays EMPTY")
+        s.wr(L("p384_stashed"), [1])
+        s.wr(L("ecdsa_verify_256"), bytes(64))     # the slot is garbage; the REU stash is good
+        a, p = s.call("p384_slot_restore", timeout=300.0)
+        T.check(p & 1 == 0 and s.rd(L("p384_verifier_slot"), 1)[0] == P256,
+                "p384_slot_restore with the boot stash: restored, latch P256 (hash-checked)")
 
 
 def boot_test(T, prod):
