@@ -49,8 +49,8 @@ device's storage):
  11  version 2 file                           -> FAIL VERSION
  12  32 records (2,064 B, multi-part read); replace one -> 9 write chunks
  13  (TURBO_MHZ=1 only) reset DURING trust_store_save's WRITE_DATA
- 14  directory removed                        -> load EMPTY, no folder made; the
-     first save creates the folder (CREATE_DIR) and writes
+ 14  directory removed                        -> the load creates it (CREATE_DIR) and
+     is EMPTY; the first save writes into it
 
 The torn write in phase 5 is produced with the store's own DOS layer
 (dos_open FA_WRITE|FA_CREATE_ALWAYS + one dos_write, no close), so it is
@@ -434,8 +434,9 @@ def run_phases(r: Rig):
 
 
 def phase_nopath(r: Rig):
-    """[14] the test directory itself removed: a load is EMPTY and creates
-    nothing; the first save creates the folder (CREATE_DIR) and writes."""
+    """[14] the test directory itself removed: the load makes it (CREATE_DIR
+    answered plain OK, so the volume is there) and reads an empty store; the
+    first save then writes into it."""
     print("\n[14] no directory")
     ftp = r.ftp
     ftp.delete_ours()
@@ -451,18 +452,17 @@ def phase_nopath(r: Rig):
     r.require(gone is True, f"{ftp.dir} removed (rmdir returned {gone!r})")
     c, a, st = r.load("example.com")
     r.check(c == 0 and a == ts.ST_EMPTY and st["slot_st"] == (ts.R_NOPATH,) * 2,
-            "load from a missing folder: EMPTY (both slots NOPATH)")
-    r.check(not ftp.dir_exists(), "the load created no folder")
+            "load from a missing folder: EMPTY (both slots NOPATH, CREATE_DIR plain OK)")
+    r.check(ftp.dir_exists(), f"{ftp.dir} exists now (created by the load)")
     want = ts.save(None, None, "example.com", rec("example.com"))
     ok = r.saved("example.com", rec("example.com"), 0, 1)
-    r.check(ok, "save into the missing folder; reload: VALID, slot A, generation 1")
-    r.check(ftp.dir_exists(), f"{ftp.dir} now exists (created by the program)")
+    r.check(ok, "save into the folder the load made; reload: VALID, slot A, generation 1")
     fa, fb = r.files()
     r.check(fa == want[1] and fb is None, "TRUSTED-HOSTS.A == the mirror; no TRUSTED-HOSTS.B")
     print("  second save into the now-existing folder")
     r.load("lwn.net")
     ok = r.saved("lwn.net", rec("lwn.net", SPKI_2), 1, 2)
-    r.check(ok, "second save (folder exists, no create): slot B, generation 2")
+    r.check(ok, "second save: slot B, generation 2")
 
 
 def phase_midsave(r: Rig):

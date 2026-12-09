@@ -398,8 +398,8 @@ class _NopathRig:
         self.passed, self.failed, self.notes = 0, [], {}
         self.check = store_rig.Rig.check.__get__(self)
         self.require = store_rig.Rig.require.__get__(self)
-        # the program makes the folder at its first save, not before
-        self._exists = iter([False, created])
+        # the load makes the folder
+        self._exists = iter([created])
         ftp.dir_exists = lambda: next(self._exists)
 
     def load(self, host):
@@ -440,7 +440,7 @@ def test_phase14_removes_loads_then_the_program_creates() -> None:
     seq = [c[0] for c in calls.log]
     i_rm, i_load = seq.index("rmdir"), seq.index("c64-load")
     assert i_rm < i_load, seq
-    assert "mkdir" not in seq, f"the rig made the folder; the program must: {seq}"
+    assert "mkdir" not in seq, f"the rig made the folder; the load must: {seq}"
     assert seq.index("c64-save") > i_load, seq
 
 
@@ -459,7 +459,7 @@ def test_phase14_checks_the_load_is_empty() -> None:
 
 def test_phase14_fails_if_the_folder_was_not_created() -> None:
     r, exc = _phase14(_Calls(U64E_VOLUMES), created=False)
-    assert r.failed and any("created by the program" in f for f in r.failed), r.failed
+    assert r.failed and any("created by the load" in f for f in r.failed), r.failed
 
 
 def test_closed_wait_is_a_check() -> None:
