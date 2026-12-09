@@ -35,7 +35,7 @@ RING_REASON  = $CFB1        ; RR_* (CHAIN FAIL) / RN_* (NOT CHECKED), 0 on CONTI
 RING_ANCHOR  = $CFB2        ; index of the matched anchor, $FF = none
 RING_CLOCKF  = $CFB3        ; 1 = dates were skipped (CLOCK NOT SET), else 0
 RING_DIGLEN  = $CFB4        ; 48 or 32 (0 until the hash is taken)
-RING_KIND    = $CFB5        ; 0 = P-384 / SHA-384, 1 = P-256 / SHA-256
+RING_KIND    = $CFB5        ; 0 = P-384 / SHA-384, 1 = P-256 / SHA-256 (valid once RING_ANCHOR != $FF)
 
 ; inputs
 RING_LEN     = $CFB6        ; word: stash length (0 = no stash; max 2,048)

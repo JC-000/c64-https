@@ -111,16 +111,26 @@ def der_name_of(path, which="subject"):
 
 
 def scanner_window(entry):
-    """What the resident key scanner hashes into tp_got: the 91 bytes of the
-    FIRST P-256 SubjectPublicKeyInfo prefix
-        30 59 30 13 06 07 <ecPublicKey> 06 08 <prime256v1> 03 42 00 04  Qx Qy
-    anywhere in the entry (src/cert_pin.s, src/tls_cert.s). None if there is
-    none: the extractor then refuses the leaf and sets no hash."""
-    prefix = bytes.fromhex("3059301306072a8648ce3d020106082a8648ce3d030107034200") + b"\x04"
-    i = entry.find(prefix)
-    if i < 0 or i + 91 > len(entry):
+    """What the resident key scanner hashes into tp_got (src/tls_cert.s,
+    src/cert_pin.s): it finds the FIRST adjacent pair  06 07 <ecPublicKey>
+    06 08 <prime256v1>  anywhere in the entry, scans forward for the next
+    BIT STRING tag (03), reads a short / 81 / 82 length, skips 00 04, takes
+    Qx||Qy, and the hash covers the 91 bytes ENDING at the last byte of Qy.
+    None if the scanner would refuse the entry."""
+    pat = bytes.fromhex("06072a8648ce3d020106082a8648ce3d030107")
+    i = entry.find(pat)
+    if i < 0:
         return None
-    return entry[i:i + 91]
+    k = entry.find(b"\x03", i + len(pat))
+    if k < 0 or k + 4 > len(entry):
+        return None
+    hdr = 3 if entry[k + 1] == 0x81 else 4 if entry[k + 1] == 0x82 else 2
+    if entry[k + hdr] != 0 or entry[k + hdr + 1] != 4:
+        return None
+    end = k + hdr + 2 + 64
+    if end > len(entry):
+        return None
+    return entry[end - 91:end]
 
 
 def tp_model(entry):
