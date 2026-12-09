@@ -109,6 +109,11 @@ ZEROED = [
     ("tls_rec_buf", 548),
     ("x25_scalar", 32), ("x25_result", 32),
     ("zp_save_buf", 26),
+    # tls_transcript_ctx: the saved transcript stream (session_scrub.s span).
+    # NOT listed: LIB_SHA2_SHA256_BSS and hmac_key. They ARE scrubbed, but the
+    # jmp drbg_init_entropy that ends session_scrub re-instantiates the DRBG
+    # through them, so they read fresh-entropy-derived bytes, not zero.
+    ("tls_transcript_ctx", 105),
     ("poly_prod_lo", 2),          # poly_prod_hi follows (asserted in the span)
     ("mul_dma_lo", 256), ("mul_dma_hi", 256),
 ]
