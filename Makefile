@@ -292,11 +292,12 @@ UCI_SRCS    := src/net/uci/net.s src/net/uci/uci_cmd.s src/net/uci/net_manifest.
 # Issue #155 phase 2: the TOFU trust store's on-disk I/O (UCI DOS target,
 # src/net/uci/trust_store.s + uci_dos.s). TRUST_STORE=1 links it; unset, the
 # build is byte-identical to one that has never heard of it. UCI-only: ip65
-# has no DOS target. TRUST_STORE_DIR is where TRUST.A / TRUST.B live, on
-# persistent media (never /Temp, a RAM disk). The path reaches ca65 through
+# has no DOS target. TRUST_STORE_DIR is where TRUSTED-HOSTS.A / .B live (the
+# program creates that last folder on a first save), on persistent media
+# (never /Temp, a RAM disk). The path reaches ca65 through
 # build/https_host.inc, like the other build-time strings.
 TRUST_STORE ?=
-TRUST_STORE_DIR ?= /USB1
+TRUST_STORE_DIR ?= /USB1/C64-HTTPS
 TRUST_STORE_SRCS := src/net/uci/uci_dos.s src/net/uci/trust_store.s src/net/uci/trust_policy.s
 TRUST_STORE_PATH :=
 ifeq ($(TRUST_STORE),1)
@@ -304,16 +305,16 @@ ifneq ($(BACKEND),uci)
 $(error TRUST_STORE=1 is UCI-only: the store lives on the Ultimate's DOS target, which ip65 builds cannot reach)
 endif
 ifeq ($(shell printf '%s' '$(TRUST_STORE_DIR)' | grep -Eqx '(/[A-Za-z0-9_.-]+)+' && echo ok),)
-$(error TRUST_STORE_DIR must be an absolute path of [A-Za-z0-9_.-] components, e.g. /USB1 (got '$(TRUST_STORE_DIR)'))
+$(error TRUST_STORE_DIR must be an absolute path of [A-Za-z0-9_.-] components, e.g. /USB1/C64-HTTPS (got '$(TRUST_STORE_DIR)'))
 endif
-TRUST_STORE_PATH := $(TRUST_STORE_DIR)/TRUST.
+TRUST_STORE_PATH := $(TRUST_STORE_DIR)/TRUSTED-HOSTS.
 CA65FLAGS += -D TRUST_STORE=1
 UCI_SRCS += $(TRUST_STORE_SRCS)
 else ifneq ($(filter-out 0,$(TRUST_STORE)),)
 $(error TRUST_STORE must be 1 (link the trust store) or 0/unset)
 endif
 
-# #155 phase 2 (L3): the signed trust bundle, TRUST_STORE_DIR/TRUST.P
+# #155 phase 2 (L3): the signed trust bundle, TRUST_STORE_DIR/TRUSTED-HOSTS.P
 # (src/net/uci/trust_bundle.s, format: tools/trust_bundle.py). Its P-256
 # public key and generation floor come from TRUST_BUNDLE_KEY_INC, a file
 # `tools/trust_bundle.py inc` writes. The tree's default is the TEST-ONLY
@@ -945,8 +946,8 @@ endif
 # The pin line is emitted only when a pin is set, so an unpinned build's
 # header is unchanged byte for byte.
 # Likewise the trust-store path line, emitted only under TRUST_STORE=1.
-HTTPS_TARGET_INC_BODY := printf '.define HTTPS_HOST_STR "%s"\n.define HTTPS_PATH_STR "%s"\n.define HTTPS_SNI_STR "%s"\n$(if $(HTTPS_PIN_BYTES),.define HTTPS_PIN_SPKI_BYTES %s\n)$(if $(TRUST_STORE_PATH),.define TRUST_STORE_PATH_STR "%s"\n)' \
-                    '$(HTTPS_HOST)' '$(HTTPS_PATH)' '$(HTTPS_SNI)' $(if $(HTTPS_PIN_BYTES),'$(HTTPS_PIN_BYTES)') $(if $(TRUST_STORE_PATH),'$(TRUST_STORE_PATH)')
+HTTPS_TARGET_INC_BODY := printf '.define HTTPS_HOST_STR "%s"\n.define HTTPS_PATH_STR "%s"\n.define HTTPS_SNI_STR "%s"\n$(if $(HTTPS_PIN_BYTES),.define HTTPS_PIN_SPKI_BYTES %s\n)$(if $(TRUST_STORE_PATH),.define TRUST_STORE_PATH_STR "%s"\n.define TRUST_STORE_DIR_STR "%s"\n)' \
+                    '$(HTTPS_HOST)' '$(HTTPS_PATH)' '$(HTTPS_SNI)' $(if $(HTTPS_PIN_BYTES),'$(HTTPS_PIN_BYTES)') $(if $(TRUST_STORE_PATH),'$(TRUST_STORE_PATH)' '$(TRUST_STORE_DIR)')
 
 ifeq ($(STAMP_SKIP),)
 ifeq ($(MAKE_DRY_RUN),)

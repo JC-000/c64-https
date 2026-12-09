@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Guard the trust rigs' use of the harness storage API (#155; harness #526, #527).
 
-tools/uci/rig_trust_store.py and rig_trust_policy.py keep TRUST.A / TRUST.B
+tools/uci/rig_trust_store.py and rig_trust_policy.py keep TRUSTED-HOSTS.A / TRUSTED-HOSTS.B
 on the device's removable volume. They used to do it over a private
 ``ftplib`` session, and swept ``/Temp`` with a private GC
 (``tools/uci/_temp_gc.py``). Both are now c64-test-harness's job: the
@@ -21,7 +21,7 @@ DeviceLock is held. Pinned:
 2. **Exit codes.** No writable volume (a C64U with no medium) or an
    ``Ultimate64StorageVolumeError`` is COULD NOT RUN: exit 2, the volumes
    named, no traceback, no ``Ultimate64Client`` built. A directory holding
-   anything but TRUST.A/B (listed, or TRUST.P probed by name) is exit 2
+   anything but TRUSTED-HOSTS.A/B (listed, or TRUSTED-HOSTS.P probed by name) is exit 2
    too, and is left untouched. Any other storage error (FTP unreachable,
    lock not held) is a failure, exit 1, never "unavailable".
 3. **Every storage call runs under the lock**, cleanup included; an error
@@ -43,6 +43,7 @@ from __future__ import annotations
 
 import ast
 import contextlib
+import hashlib
 import importlib.util
 import io
 import os
@@ -268,7 +269,7 @@ def test_refused_volume_never_lists() -> None:
 
 def test_only_the_dedicated_test_directory() -> None:
     for image in ("/USB1/TRUST.", "/USB1/store/TRUST.", "/USB1/a/c64https-test/TRUST.",
-                  "/USB1/c64https-test/TRUST.P"):
+                  "/USB1/c64https-test/TRUSTED-HOSTS.P"):
         _unavailable(U64E_VOLUMES, image=image)
 
 
@@ -298,12 +299,12 @@ def test_delete_is_limited_to_our_two_names() -> None:
     with calls.install(), _held():
         files.delete_ours()
         try:
-            files.delete("TRUST.P")
+            files.delete("TRUSTED-HOSTS.P")
         except ValueError:
             pass
         else:
             raise AssertionError("deleted a file that is not the rig's")
-    assert [c[1] for c in calls.log] == [f"{DIR}/TRUST.A", f"{DIR}/TRUST.B"], calls.log
+    assert [c[1] for c in calls.log] == [f"{DIR}/TRUSTED-HOSTS.A", f"{DIR}/TRUSTED-HOSTS.B"], calls.log
     assert all(c[2].get("missing_ok") for c in calls.log)
 
 
@@ -333,8 +334,8 @@ def test_a_read_error_is_not_file_absent() -> None:
 def test_foreign_entries_are_refused() -> None:
     m = _storage()
     files = m.TrustFiles("dev", DIR)
-    for calls, what in ((_Calls(U64E_VOLUMES, listing=["TRUST.A", "notes.txt"]), "notes.txt"),
-                        (_Calls(U64E_VOLUMES, files={f"{DIR}/TRUST.P": b"x"}), "TRUST.P")):
+    for calls, what in ((_Calls(U64E_VOLUMES, listing=["TRUSTED-HOSTS.A", "notes.txt"]), "notes.txt"),
+                        (_Calls(U64E_VOLUMES, files={f"{DIR}/TRUSTED-HOSTS.P": b"x"}), "TRUSTED-HOSTS.P")):
         with calls.install(), _held():
             try:
                 files.check_only_ours()
@@ -342,10 +343,10 @@ def test_foreign_entries_are_refused() -> None:
                 assert what in str(exc), str(exc)
             else:
                 raise AssertionError(f"{what} in the directory was accepted")
-    calls = _Calls(U64E_VOLUMES, listing=["TRUST.A", "TRUST.B"])
+    calls = _Calls(U64E_VOLUMES, listing=["TRUSTED-HOSTS.A", "TRUSTED-HOSTS.B"])
     with calls.install(), _held():
         files.check_only_ours()
-    assert (("get", f"{DIR}/TRUST.P")) in calls.log, "TRUST.P was not probed by name"
+    assert (("get", f"{DIR}/TRUSTED-HOSTS.P")) in calls.log, "TRUSTED-HOSTS.P was not probed by name"
 
 
 def test_hidden_leftovers_are_reported_not_forced() -> None:
@@ -392,22 +393,37 @@ def test_setup_leftovers_say_they_predate_the_run() -> None:
 class _NopathRig:
     """Just enough of rig_trust_store.Rig for phase_nopath."""
 
-    def __init__(self, store_rig, ftp, calls, reason):
+    def __init__(self, store_rig, ftp, calls, reason, created=True):
         self.ftp, self.calls, self.reason = ftp, calls, reason
         self.passed, self.failed, self.notes = 0, [], {}
         self.check = store_rig.Rig.check.__get__(self)
         self.require = store_rig.Rig.require.__get__(self)
+        # the program makes the folder at its first save, not before
+        self._exists = iter([False, created])
+        ftp.dir_exists = lambda: next(self._exists)
 
     def load(self, host):
+        import trust_store as ts  # noqa: PLC0415
         self.calls.log.append(("c64-load", host))
-        return 1, 3, {"reason": self.reason}
+        if self.reason == ts.R_NOPATH:
+            return 0, ts.ST_EMPTY, {"slot_st": (ts.R_NOPATH, ts.R_NOPATH)}
+        return 1, 3, {"slot_st": (self.reason, self.reason), "reason": self.reason}
+
+    def saved(self, host, rec, slot, gen):
+        self.calls.log.append(("c64-save", host))
+        return True
+
+    def files(self):
+        import trust_store as ts  # noqa: PLC0415
+        return ts.save(None, None, "example.com", ts.Record.for_host(
+            "example.com", hashlib.sha256(b"rig key one").digest()))[1], None
 
 
-def _phase14(calls, reason=None):
+def _phase14(calls, reason=None, created=True):
     store_rig = _load_rig("rig_trust_store.py")
     import trust_store as ts  # noqa: PLC0415
     files = _storage().TrustFiles("dev", DIR)
-    r = _NopathRig(store_rig, files, calls, ts.R_NOPATH if reason is None else reason)
+    r = _NopathRig(store_rig, files, calls, ts.R_NOPATH if reason is None else reason, created)
     exc = None
     with calls.install(), _held(), contextlib.redirect_stdout(io.StringIO()):
         try:
@@ -417,14 +433,15 @@ def _phase14(calls, reason=None):
     return r, exc
 
 
-def test_phase14_removes_loads_then_restores() -> None:
+def test_phase14_removes_loads_then_the_program_creates() -> None:
     calls = _Calls(U64E_VOLUMES)
     r, exc = _phase14(calls)
-    assert exc is None and not r.failed and r.passed >= 2, (exc, r.failed)
+    assert exc is None and not r.failed and r.passed >= 5, (exc, r.failed)
     seq = [c[0] for c in calls.log]
     i_rm, i_load = seq.index("rmdir"), seq.index("c64-load")
     assert i_rm < i_load, seq
-    assert "mkdir" in seq[i_load:], f"the directory was not put back after the load: {seq}"
+    assert "mkdir" not in seq, f"the rig made the folder; the program must: {seq}"
+    assert seq.index("c64-save") > i_load, seq
 
 
 def test_phase14_stops_when_the_directory_was_not_removed() -> None:
@@ -435,9 +452,14 @@ def test_phase14_stops_when_the_directory_was_not_removed() -> None:
     assert "c64-load" not in [c[0] for c in calls.log], calls.log
 
 
-def test_phase14_checks_the_reason() -> None:
+def test_phase14_checks_the_load_is_empty() -> None:
     r, exc = _phase14(_Calls(U64E_VOLUMES), reason=0)
-    assert r.failed and any("NOPATH" in f for f in r.failed), r.failed
+    assert r.failed and any("EMPTY" in f for f in r.failed), r.failed
+
+
+def test_phase14_fails_if_the_folder_was_not_created() -> None:
+    r, exc = _phase14(_Calls(U64E_VOLUMES), created=False)
+    assert r.failed and any("created by the program" in f for f in r.failed), r.failed
 
 
 def test_closed_wait_is_a_check() -> None:
@@ -680,7 +702,7 @@ def test_rigs_exit_2_on_volume_error() -> None:
 
 def test_rigs_exit_2_on_foreign_files_and_touch_nothing() -> None:
     def one(r):
-        calls = _Calls(U64E_VOLUMES, listing=["TRUST.A", "keep.me"])
+        calls = _Calls(U64E_VOLUMES, listing=["TRUSTED-HOSTS.A", "keep.me"])
         _assert_exit(r, calls, 2, names=("keep.me",))
         touched = [c for c in calls.log if c[0] in ("delete", "rmdir", "put", "mkdir")]
         assert not touched, f"{r}: touched a foreign directory: {touched}"
@@ -761,7 +783,7 @@ def test_store_rig_resets_before_cleanup() -> None:
 
 
 def test_rigs_clean_up_under_the_lock() -> None:
-    """Past setup, any end of the run deletes TRUST.A/B and removes the
+    """Past setup, any end of the run deletes TRUSTED-HOSTS.A/B and removes the
     directory, and every one of those calls happens before the lock is
     released."""
     def one(r):

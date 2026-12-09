@@ -29,7 +29,8 @@
 ;                       before the next lookup or save.
 ;
 ; Fail-closed (S3 §4.3): the store is usable only if one slot validates or
-; BOTH slots are FILE DOESN'T EXIST (EMPTY). One valid slot is VALID only
+; BOTH slots are FILE DOESN'T EXIST or PATH DOESN'T EXIST (EMPTY: no files,
+; or no folder yet; a load never creates it, the first save does). One valid slot is VALID only
 ; beside a slot that is absent or damaged the way a torn save damages it
 ; (FORMAT, CHECKSUM); the damaged slot is the one the next save
 ; overwrites. Everything else is FAIL: no medium, a DOS or read error on
@@ -70,9 +71,12 @@
 .export ts_read_file
 
 TS_BUF          = tcp_recv_buf
+TS_DIR_LEN      = .strlen(TRUST_STORE_DIR_STR)  ; ts_name[TS_DIR_LEN] is the '/'
+.assert .strlen(TRUST_STORE_PATH_STR) > TS_DIR_LEN, error, "TRUST_STORE_DIR_STR"
 FA_READ         = $01
 FA_WRITE_NEW    = $0A           ; FA_WRITE | FA_CREATE_ALWAYS: empties it
 
+.assert TS_SLOT_ABSENT + 1 = TS_R_NOPATH, error, "ts_scan: ABSENT, NOPATH adjacent"
 .assert TS_FILE_MAX + 1 <= TCP_RECV_MASK + 1, error, "store image > TCP ring"
 ; ts_body_len computes 8 + 64 * N with shifts; these are what it assumes.
 .assert TS_HDR_SIZE = 8 && TS_SUM_SIZE = 8 && TS_REC_SIZE = 64, error, "ts_body_len"
@@ -288,10 +292,7 @@ ts_put:
         sta ts_target
         tax
         jsr ts_set_name
-        lda #<ts_name
-        ldx #>ts_name
-        ldy #FA_WRITE_NEW
-        jsr dos_open
+        jsr ts_open_w
         bcs @write_err
         lda ts_size
         sta dos_len
@@ -390,11 +391,11 @@ ts_scan:
         bcc @take_b
 @neither:
         lda ts_slot_st          ; neither valid: EMPTY only if both absent
-        cmp #TS_SLOT_ABSENT
-        bne ts_fail
+        cmp #TS_R_NOPATH+1      ; (ABSENT, or NOPATH: no folder yet)
+        bcs ts_fail
         lda ts_slot_st+1
-        cmp #TS_SLOT_ABSENT
-        bne ts_fail
+        cmp #TS_R_NOPATH+1
+        bcs ts_fail
         lda #$00
         sta ts_gen
         sta ts_gen+1
@@ -493,7 +494,7 @@ ts_read_slot:
 ts_rts: rts
 
 ; ts_read_file — X = the file's letter - 'A' (a slot, or the trust
-; bundle's TRUST.P), A/Y = the most bytes to read. Reads the file into
+; bundle's TRUSTED-HOSTS.P), A/Y = the most bytes to read. Reads the file into
 ; TS_BUF, dos_cnt = the bytes read. Out: A = TS_SLOT_OK with Z set, or
 ; TS_SLOT_ABSENT / TS_R_NOPATH / TS_R_DOS / TS_R_IO with Z clear.
 ts_read_file:
@@ -504,7 +505,7 @@ ts_read_file:
         ldx #>ts_name
         ldy #FA_READ
         jsr dos_open
-        bcs @open_failed
+        bcs ts_open_err
         lda ts_size
         sta dos_len
         lda ts_size+1
@@ -521,7 +522,9 @@ ts_read_file:
         rts
 @io:    lda #TS_R_IO
         rts
-@open_failed:
+; ts_open_err — a dos_open just failed. A = TS_SLOT_ABSENT / TS_R_NOPATH /
+; TS_R_DOS (never zero).
+ts_open_err:
         ; "FILE DOESN'T EXIST" / "PATH DOESN'T EXIST": [0] and [5] tell
         ; them apart from each other and from every other string in
         ; FileSystem::get_error_string(). No line at all is a timeout.
@@ -542,6 +545,28 @@ ts_read_file:
         rts
 @dos:   lda #TS_R_DOS
         rts
+
+; ts_open_w — open ts_name for write, empty. If that fails, try to make the
+; folder (CREATE_DIR, the last component only) and open once more. The mkdir
+; is not conditioned on the failure's text: it costs a stick that cannot be
+; written one failed command, and "FILE EXISTS" is no failure, so the second
+; open is what decides. A missing parent (no stick) fails it too, and the
+; save reports TS_R_WRITE. Out: C as dos_open.
+ts_open_w:
+        ldy #FA_WRITE_NEW
+        jsr @go
+        bcc @ok
+        lda #$00                ; the name ends at the folder for a moment
+        sta ts_name+TS_DIR_LEN
+        ldy #$00                ; dos_open mode 0: CREATE_DIR
+        jsr @go
+        lda #'/'
+        sta ts_name+TS_DIR_LEN
+        ldy #FA_WRITE_NEW
+@go:    lda #<ts_name
+        ldx #>ts_name
+        jmp dos_open
+@ok:    rts
 
 ; ts_set_name — X = slot: name the file, ts_cur2 = 2 * slot.
 ts_set_name:

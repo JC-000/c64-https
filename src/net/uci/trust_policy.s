@@ -35,7 +35,7 @@
 ;       EMPTY  "TRUST STORE EMPTY" on every GET, then first use.
 ;       VALID  the host's record: TP_M_STORE. None: TP_M_FIRST.
 ;     An armed accept survives only if it was armed for THIS host key.
-;     Under TRUST_BUNDLE, TRUST.P is then read into the ring.
+;     Under TRUST_BUNDLE, TRUSTED-HOSTS.P is then read into the ring.
 ;
 ; trust_post (only what this attempt earned; tp_mode is cleared on exit):
 ;   * TP_M_UNPINNED: the banner again, below the result. Never records.
@@ -85,7 +85,7 @@
 
 .export trust_pre, trust_post
 
-TB_LETTER       = 'P' - 'A'     ; TRUST.P, beside the store's TRUST.A/.B
+TB_LETTER       = 'P' - 'A'     ; TRUSTED-HOSTS.P, beside the store's TRUSTED-HOSTS.A/.B
 KEY_A           = $41           ; PETSCII 'A' / 'Y', unshifted
 KEY_Y           = $59
 NDX             = $c6           ; KERNAL keyboard buffer count
@@ -229,7 +229,7 @@ trust_pre:
         jsr tp_hex4_cr
 @bundle:
 .ifdef TRUST_BUNDLE
-        ; TRUST.P into the ring, for trust_bundle. The store image the
+        ; TRUSTED-HOSTS.P into the ring, for trust_bundle. The store image the
         ; ring held is already consumed into ts_rec.
         ldx #TB_LETTER
         lda #<(TB_FILE_MAX + 1) ; one more than fits: a bigger file shows

@@ -9,7 +9,7 @@
 ; The trailer is a CHECKSUM, not a MAC: it catches torn writes and bit rot.
 ; Anyone who can write the medium can also recompute it.
 ;
-; Two slots, <prefix>A and <prefix>B (TRUST_STORE_DIR/TRUST.A, .B). Load
+; Two slots, <prefix>A and <prefix>B (TRUST_STORE_DIR/TRUSTED-HOSTS.A, .B). Load
 ; validates both and takes the valid one with the newer generation (serial
 ; arithmetic, RFC 1982 on 16 bits); save writes the OTHER slot, closes it
 ; and reads it back. Opening a file for write empties it, so a torn save
@@ -55,7 +55,7 @@ TS_ST_FAIL      = 3             ; fail closed; ts_reason says why
 ; Per-slot results (ts_slot_st) and ts_reason share one code space.
 TS_SLOT_OK      = 0
 TS_SLOT_ABSENT  = 1             ; "FILE DOESN'T EXIST"
-TS_R_NOPATH     = 2             ; "PATH DOESN'T EXIST": no medium or no dir
+TS_R_NOPATH     = 2             ; "PATH DOESN'T EXIST": no medium or no dir (both slots: EMPTY)
 TS_R_DOS        = 3             ; any other open failure, or a UCI timeout
 TS_R_IO         = 4             ; read/close failed, or the file is too big
 TS_R_FORMAT     = 5             ; bad magic, or size != 16 + 64 * N

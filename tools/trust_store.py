@@ -21,7 +21,7 @@ nothing else changed, first 16 bytes -- exactly what the 6502 does.
 
 CLI::
 
-    python3 tools/trust_store.py dump TRUST.A [TRUST.B]
+    python3 tools/trust_store.py dump TRUSTED-HOSTS.A [TRUSTED-HOSTS.B]
     python3 tools/trust_store.py key github.com
 """
 from __future__ import annotations
@@ -260,7 +260,8 @@ def select(slot_a, slot_b) -> Selection:
         other = st[pick ^ 1]
         if other not in TOLERABLE:
             return Selection(ST_FAIL, other, slot_st=st)
-    elif st == (SLOT_ABSENT, SLOT_ABSENT):
+    elif st[0] in (SLOT_ABSENT, R_NOPATH) and st[1] in (SLOT_ABSENT, R_NOPATH):
+        # no files, or no folder (nor medium) yet: the first save makes it
         return Selection(ST_EMPTY, slot=1, gen=0, records=[], slot_st=st)
     else:
         reason = st[0] if st[0] != SLOT_ABSENT else st[1]

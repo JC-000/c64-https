@@ -17,7 +17,7 @@ Build with the test store directory and the listener's port:
     U64_HOST=... python3 tools/uci/rig_trust_policy.py
 
   1  first use, EMPTY store, key K1      TRUST STORE EMPTY, NEW HOST, KEY
-                                        RECORDED; TRUST.A = the mirror's
+                                        RECORDED; TRUSTED-HOSTS.A = the mirror's
                                         TOFU record for (host, K1)
   2  same key                           KNOWN KEY; the GET completes; the
                                         store is not written
@@ -26,7 +26,7 @@ Build with the test store directory and the listener's port:
                                         completes its handshake); store
                                         unchanged
   4  K2 again; A (accept on retry)      ACCEPT ARMED
-  5  K2, 'G' again                      the GET completes; TRUST.B =
+  5  K2, 'G' again                      the GET completes; TRUSTED-HOSTS.B =
                                         ACCEPTED/K2, generation 2
   6  listener restarted with K1;        KEY CHANGED, then UNPINNED: the
      RETURN, then Y                     rig sees a second connection that
@@ -41,14 +41,14 @@ comb Wikipedia demo:
     RIG_MODE=live U64_HOST=... python3 tools/uci/rig_trust_policy.py
 
   L  TRUST STORE EMPTY, NEW HOST; the viewer opens (Q leaves it); KEY
-     RECORDED; TRUST.A holds en.wikipedia.org's record, whose first 4
+     RECORDED; TRUSTED-HOSTS.A holds en.wikipedia.org's record, whose first 4
      bytes are the ones shown on screen. The key this Mac sees for the
      host is printed beside it (informational: edges may differ).
 
 Both modes work in /<volume>/c64https-test (the image's TRUST_STORE_DIR,
 shared with rig_trust_store.py), which the rig creates if missing and in
-which it only ever writes and deletes TRUST.A / TRUST.B, refuses if it
-holds anything else (listing, plus TRUST.P by name), and removes at the
+which it only ever writes and deletes TRUSTED-HOSTS.A / TRUSTED-HOSTS.B, refuses if it
+holds anything else (listing, plus TRUSTED-HOSTS.P by name), and removes at the
 end. The volume must be in storage_writable_volumes(), and an explicit
 TRUST_STORE_DIR in the environment must match the image; a device without
 one (a C64U with no medium lists only Flash and Temp) is COULD NOT RUN,
@@ -301,7 +301,7 @@ def phases_local(run, ftp, ip, port, out, listener_box, fetch_in_flight_box):
               f"first use: the store on the device holds TOFU/K1 ({rec})")
     want = ts.save(None, None, ip, ts.Record.for_host(ip, h1))
     run.check(want[0] == 0 and ftp.get(ftp.a) == want[1],
-              "first use: TRUST.A is byte-identical to the host mirror's")
+              "first use: TRUSTED-HOSTS.A is byte-identical to the host mirror's")
     run.check(lst.conns and lst.conns[-1]["handshake"] and b"GET " in lst.conns[-1]["request"],
               "first use: the listener saw client Finished and the GET")
     snap = (ftp.get(ftp.a), ftp.get(ftp.b))
@@ -356,7 +356,7 @@ def phases_local(run, ftp, ip, port, out, listener_box, fetch_in_flight_box):
     run.check(rec is not None and rec.spki == h2 and rec.mode == ts.MODE_ACCEPTED,
               f"retry: the store holds ACCEPTED/K2 ({rec})")
     b = ftp.get(ftp.b)
-    run.check(b is not None and ts.decode(b)[0] == 2, "retry: written to TRUST.B, generation 2")
+    run.check(b is not None and ts.decode(b)[0] == 2, "retry: written to TRUSTED-HOSTS.B, generation 2")
     snap = (ftp.get(ftp.a), ftp.get(ftp.b))
 
     # 6 -- override
@@ -401,7 +401,7 @@ def phase_live(run, ftp, host, fetch_in_flight_box):
     rec = record_of(ftp, host)
     shown = s.split("KEY RECORDED ", 1)[1][:8] if s else ""
     run.check(rec is not None and rec.mode == ts.MODE_TOFU and rec.spki[:4].hex().upper() == shown,
-              f"live: TRUST.A holds TOFU for {host}, matching the screen ({shown})")
+              f"live: TRUSTED-HOSTS.A holds TOFU for {host}, matching the screen ({shown})")
     if rec is not None:
         run.notes["live_spki"] = rec.spki.hex()
         try:

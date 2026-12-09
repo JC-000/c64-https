@@ -488,7 +488,7 @@ stdout.
                                               Also the only completeness
                                               oracle: `tools/http_body_checks.py`
                                               (exit 78 = inconclusive, #210)
-  rig_trust_store.py / rig_trust_policy.py  — TRUST.A/B on `/<vol>/c64https-test`
+  rig_trust_store.py / rig_trust_policy.py  — TRUSTED-HOSTS.A/B on `/<vol>/c64https-test`
                                               via harness `storage_*`; no
                                               writable volume = exit 2
   rig_https_bad_finished.py                 — forged server Finished must abort

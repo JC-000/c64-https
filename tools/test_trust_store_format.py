@@ -190,6 +190,15 @@ def test_one_valid_slot_beside_an_open_failure_fails_closed():
         assert ts.select(good, other).state == ts.ST_VALID
 
 
+def test_no_folder_is_an_empty_store():
+    # a missing folder (or medium) reads like two missing files; the save
+    # makes the folder. A valid slot beside a NOPATH open still fails closed.
+    for st in ((None, None), (ts.R_NOPATH, ts.R_NOPATH), (None, ts.R_NOPATH)):
+        sel = ts.select(*st)
+        assert (sel.state, sel.slot, sel.gen) == (ts.ST_EMPTY, 1, 0), (st, sel)
+    ts.save(ts.R_NOPATH, ts.R_NOPATH, "a.example", rec("a.example"))
+
+
 def test_fail_closed_cases():
     corrupt = bytearray(store(1, "a.example"))
     corrupt[-1] ^= 1
@@ -198,7 +207,6 @@ def test_fail_closed_cases():
         (corrupt, corrupt): ts.R_CHECKSUM,          # checksum on both slots
         (corrupt, None): ts.R_CHECKSUM,             # S3 §4.3: only 62+62 is EMPTY
         (None, corrupt): ts.R_CHECKSUM,
-        (ts.R_NOPATH, ts.R_NOPATH): ts.R_NOPATH,    # no medium
         (None, ts.R_DOS): ts.R_DOS,                 # a DOS error other than 62
         (ts.R_IO, None): ts.R_IO,
     }
@@ -252,7 +260,7 @@ def test_save_refuses_a_full_store_and_a_failed_load():
         assert e.code == ts.R_FULL
     ts.save(full, None, "h3.example", rec("h3.example", SPKI_B))   # replace: fine
     try:
-        ts.save(ts.R_NOPATH, None, "a.example", rec("a.example"))
+        ts.save(ts.R_DOS, None, "a.example", rec("a.example"))
         raise AssertionError("saved over a FAIL store")
     except ts.StoreError as e:
         assert e.code == ts.R_NOTREADY

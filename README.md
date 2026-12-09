@@ -211,16 +211,19 @@ otherwise, and nothing here said it before:
   image stops connecting the day the server rotates its key (some do on every
   renewal: `tools/spki_pin.py --check-baseline`). On `ip65-onchip` a pin is
   the only certificate check there is. Issue #155.
-- **The released UCI images remember keys on first use, in `/USB1`.**
+- **The released UCI images remember keys on first use, in `/USB1/C64-HTTPS`.**
   `uci-onchip` and `uci-comb` are built `TRUST_STORE=1`: the first time you
-  fetch a host they record its leaf-key hash in `TRUST.A` / `TRUST.B` in
-  `/USB1` on the Ultimate, and later fetches refuse a changed key unless you
+  fetch a host they record its leaf-key hash in `TRUSTED-HOSTS.A` / `TRUSTED-HOSTS.B` in
+  `/USB1/C64-HTTPS` on the Ultimate (the image creates that folder when it
+  first saves and finds it missing), and later fetches refuse a changed key unless you
   accept it. That is trust on first use, not authentication, and a released
-  image carries no build-time pin or signed bundle (`TRUST.P`) — those need
-  your own build. If the store cannot be read — for instance there is no
-  `/USB1` volume (check the Ultimate's file browser for the name your
-  storage actually has) — the image prints `TRUST FAIL nn` (`02` = the path
-  or medium does not exist) and `CONTINUE UNPINNED? Y/N`. `Y` runs that one
+  image carries no build-time pin or signed bundle (`TRUSTED-HOSTS.P`) — those need
+  your own build. A missing folder, or no `/USB1` volume at all (check the
+  Ultimate's file browser for the name your storage actually has), reads as an
+  empty store, and the first save then fails (`TRUST SAVE FAIL 0D`) if there
+  is no volume to put the folder on. If the store cannot be read — a
+  damaged or unreadable file — the image prints `TRUST FAIL nn` and
+  `CONTINUE UNPINNED? Y/N`. `Y` runs that one
   fetch with **no key check** and a `** UNPINNED: KEY NOT CHECKED **`
   banner, and records nothing; anything else prints `NOT DIALLED` and does
   not connect. A fetch that ends in `TRUST SAVE FAIL nn` (e.g. a read-only
@@ -231,9 +234,14 @@ otherwise, and nothing here said it before:
   `tools/package/_common.sh` plus `TRUST_STORE_DIR=`, e.g. `make BACKEND=uci
   USE_NISTCURVES_ONCHIP=1 TRUST_STORE=1 PQ_HYBRID=1 TRUST_STORE_DIR=/SD` for
   `uci-onchip`, or `make BACKEND=uci USE_NISTCURVES_ONCHIP_COMB=1
-  TRUST_STORE=1 PQ_HYBRID=1 TRUST_STORE_DIR=/SD` for `uci-comb`. The directory must
-  already exist (the client never creates one) and be an absolute path of
-  `A-Za-z0-9_.-` components, at most 41 characters.
+  TRUST_STORE=1 PQ_HYBRID=1 TRUST_STORE_DIR=/SD` for `uci-comb`. The parent of the last
+  folder must already exist (the client creates only the last component), and
+  the directory is an absolute path of `A-Za-z0-9_.-` components, at most 33
+  characters.
+  **Upgrading from v0.6.x:** the store used to be `/USB1/TRUST.A` and
+  `TRUST.B`. The new images do not read those. Move them into
+  `/USB1/C64-HTTPS/` and rename them `TRUSTED-HOSTS.A` / `TRUSTED-HOSTS.B`, or
+  simply let the hosts be recorded again.
 
 What the client *does* prove is that the peer holds the private key for the
 leaf certificate it presented (the CertificateVerify signature is genuinely

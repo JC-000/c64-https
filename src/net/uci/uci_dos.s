@@ -47,29 +47,38 @@ DOS_CMD_OPEN    = $02
 DOS_CMD_CLOSE   = $03
 DOS_CMD_READ    = $04
 DOS_CMD_WRITE   = $05
+DOS_CMD_MKDIR   = $16           ; CREATE_DIR: the last component only
 DOS_WCHUNK_PAGES = 1            ; 256 B per WRITE_DATA (S1: 891 B max)
 
 .segment "TRUST_STORE_CODE"
 
 ; dos_open — A/X = zero-terminated name (< 256 B), Y = mode.
 ; Out: C=0 opened; C=1 failed (reason line in uci_status_buf) or timed out.
+;
+; Y = 0 is CREATE_DIR instead: A/X = an absolute path, whose last component
+; only is made (no mode byte is sent). C=0 created; C=1 failed or timed out:
+; "FILE EXISTS" when it was already there (a success to most callers),
+; "PATH DOESN'T EXIST" when its parent is missing.
 dos_open:
-        sta @name+1
-        stx @name+2
+        sta dos_nm+1
+        stx dos_nm+2
         tya
         pha
         lda #DOS_CMD_OPEN
-        jsr dos_hdr
-        pla
+        cpy #$00
+        bne :+
+        lda #DOS_CMD_MKDIR
+:       jsr dos_hdr
+        pla                     ; Z: no mode byte
         bcs dos_rts
+        beq @names
         jsr uci_put_byte
-        ldy #$00
-@next:
-@name:  lda $FFFF,y
+@names: ldy #$00
+dos_nm: lda $FFFF,y
         beq dos_finish
         jsr uci_put_byte
         iny
-        bne @next
+        bne dos_nm
         beq dos_finish          ; always: a 256 B name is sent truncated
 
 ; dos_close — C=0 closed; C=1 nothing to close, or timed out.
