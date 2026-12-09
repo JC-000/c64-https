@@ -59,8 +59,8 @@ Fresh clone (ip65 backend; UCI needs none of the ip65 steps):
   - **`libs/nistcurves` must be >= v0.15.0** (`CONTRACT_ZP_DEFINES`,
     knob-staleness guard, the §8.2 REU DMA settle, the #148 comb
     fail-closed fix, the §6.1 `zp_aliases*.o` split the wrapper's
-    bare-export guard is written against, and v0.15.0's sqtab member split
-    and fp_sqr scratch, which the KATs were taken against — full list in the
+    bare-export guard is written against, and v0.15.0's fp_sqr scratch,
+    which the KATs were taken against — full list in the
     `CONTRACT_DEFINES` block of `tools/integration/build_nistcurves_p256.sh`).
     A stale checkout is caught in ~0.05 s by a source probe in that same
     script (#124); `tools/check_upstream_pins.py --worktree` reports
@@ -224,7 +224,7 @@ fixed buffers in crypto BSS.
   ChaCha20-Poly1305     in-tree, permanent: `chacha20_encrypt`,
                         `poly1305_init/update/final`, `aead_encrypt/decrypt`
   SHA-256               in-tree: `sha256_init/update/final`
-  ECDSA P-256           sibling `libs/nistcurves@v0.15.0`:
+  ECDSA P-256           sibling `libs/nistcurves@v0.17.0`:
                         `ecdsa_verify_256`, `ec_scalar_mul_var` (plus the
                         `ec_base_x`, `ec_gx256` data — that is the whole
                         surface we import). Dispatcher:
@@ -235,15 +235,15 @@ fixed buffers in crypto BSS.
     range + on-curve check); c64-https does none of its own, and `Q` comes
     straight from the attacker-supplied certificate, so `ecdsa_verify.s`
     carries `.assert LIB_NISTCURVES_VERSION_MINOR >= 9`.
-  - `LIB_NISTCURVES_ABI_VERSION` is **4** from the v0.14.0 pin (unchanged
-    at v0.15.0) and
-    `src/lib_contract_asserts.s` pins it. Two hops from the 2 that stood
+  - `LIB_NISTCURVES_ABI_VERSION` is **6** from the v0.17.0 pin and
+    `src/lib_contract_asserts.s` pins it. Four hops from the 2 that stood
     at v0.11.2 — v0.13.0 gave `ec_scalar_mul` a carry return, v0.14.0
-    fixed `reu_fetch_mul_row` to take the row index in A as §8.2 always
-    said — and NEITHER reaches our call surface: we never `jsr
-    ec_scalar_mul` into the library (`ecdsa_verify.s` defines its own
-    shim) and we never call the fetch. The counter moving is the gate
-    telling you to check, not a break.
+    fixed `reu_fetch_mul_row` to take the row index in A, v0.16.0 removed
+    the bare `sqtab_lo/hi` exports, v0.17.0 moved SHA-384 out to c64-sha2 —
+    and NONE reaches our call surface (every PRG was byte-identical across
+    v0.15.0 → v0.17.0). The counter moving is the gate telling you to
+    check, not a break. Onchip builds also assert `sqtab_lo` against the
+    archive's `LIB_NISTCURVES_SHARED_SQTAB_BASE`.
   - v0.13.0 (upstream #148, reported from here) made the Lim-Lee comb
     fail closed on an unusable anchor-table slot; before it,
     `ecdsa_verify` accepted the collapsed u1·G = O case. That is a real
@@ -731,7 +731,7 @@ Model: `T(f) = D + C/f`. The REU profile has a ~42-56 s floor (row-fetch
 DMA anchored to the ~1 MHz bus, ~16 KB per `fp_mul`); onchip has none but
 ~1.9x the CPU work; comb halves the CPU work again but needs REU bank 2
 and a boot precompute. **Read the pin, not the commit** — almost every
-figure was taken at `libs/nistcurves` v0.6.0; the pin is v0.15.0 and the
+figure was taken at `libs/nistcurves` v0.6.0; the pin is v0.17.0 and the
 only re-measured points are 48 MHz UCI REU (80.8 → 82.1 → 82.4 s, n=1; the
 +1.6% is v0.7.0's public-key validation, worth paying) and comb.
 
