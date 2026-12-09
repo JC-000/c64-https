@@ -381,6 +381,14 @@ def run_product(name, report_dir, quick):
                 and snap_b[a - 2] != 0]
         log(f"  non-zero bytes overwritten inside $A000-$A1FF / $B100-$BBFF: {len(lost)}: "
             f"{fmt_ranges(ranges(lost, 0, 8))}")
+        # What lived in the overwritten non-zero bytes: nearest labels + first values.
+        lab_tab = sorted((a, n) for n, a in (
+            (m.group(2), int(m.group(1), 16)) for m in
+            (re.match(r"al\s+(?:C:)?([0-9A-Fa-f]+)\s+\.(\S+)", ln) for ln in open(LABELS_PATH)) if m))
+        for lo_, hi_ in ranges(lost, 0, 8):
+            near = [n for a, n in lab_tab if lo_ - 0x20 <= a <= hi_][:12]
+            log(f"    ${lo_:04X}-${hi_:04X} before: {snap_b[lo_ - 2:min(hi_, lo_ + 23) - 1].hex()}...  labels near: {near}")
+        report["overwritten_before_hex"] = snap_b[0xBA01 - 2:0xBA93 - 2].hex()
         # The module's tables region versus what lived there (labels):
         report.update(changed_zp=fmt_ranges(ranges(zp_mod)), changed_other=fmt_ranges(ranges(rest, 0, 8)),
                       overwritten_nonzero=fmt_ranges(ranges(lost, 0, 8)))
@@ -400,6 +408,13 @@ def run_product(name, report_dir, quick):
             c, wall, emu = p256(v)
             res.check(c == v["expect_carry"], f"P-256 after restore: {v['tag']}",
                       f"C={c}, {wall:.0f} s wall, {emu:.0f} s emulated")
+
+        win_after = rd(t, 0xBA00, 0x200)
+        win_before = snap_b[0xBA00 - 2:0xBC00 - 2]
+        redo = diff_offsets(win_before, win_after)
+        log(f"  after the P-384 run + P-256 KAT, $BA00-$BBFF differs from its pre-P-384 state in "
+            f"{len(redo)} B (i.e. the P-256 path did {'NOT ' if redo else ''}rebuild it)")
+        report["ba00_bb ff_not_restored_by_p256".replace(" ", "")] = len(redo)
 
         # ---- [E] red: no restore ------------------------------------------
         log("\n[E] red evidence: P-384 image in the slot, NO restore, P-256 verify")
