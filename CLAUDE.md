@@ -599,13 +599,17 @@ never exercised:
   - Post-ServerHello drain (see design note) so impatient peers do not RST
     during the multi-minute crypto stall.
   - Cloudflare is out of scope: ignores MFL and enforces a ~15 s deadline.
+  - A failed handshake prints `TLS HANDSHAKE FAILED`, plus `SERVER CLOSED
+    CONNECTION` when `net_tcp_state` is CLOSED (the peer closed the connection).
+    browserleaks.com closes a handshake at 45 s, so uci-onchip needs 64 MHz
+    or comb for it. Deadlines and provenance: engineering-notes.
 
 PQ_HYBRID (P5): X25519MLKEM768 handshakes complete on the U64E against a local
 OpenSSL 3.6.5 `s_server`, onchip and comb images. Live at release (2026-10-18):
 en.wikipedia.org's C64 article on both release images, browserleaks.com (HTTP 200)
-and en.wikipedia.org `/` (HTTP 301) on comb. **Wikipedia now picks X25519 (`$1D`)
-for our hello** (2026-12-05), so a Wikipedia fetch fails `REQUIRE_KEX=EC`;
-**browserleaks.com is the live 11EC target**. github.com and lwn.net do not offer
+and en.wikipedia.org `/` (HTTP 301) on comb. **Wikipedia's key-share choice has flipped both ways** (`$1D`
+2026-12-05, `$EC` 2026-12-09): don't rely on it. **browserleaks.com is the
+live 11EC target**. github.com and lwn.net do not offer
 11EC. Image hashes, make lines and timings: the P5 and C64U sections of
 engineering-notes.
 

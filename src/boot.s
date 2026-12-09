@@ -828,9 +828,20 @@ do_https_get:
         jsr tls_connect
         bcc @tls_ok
 
+        ; Always the generic line; when the socket reads CLOSED, a second
+        ; line says so. CLOSED = the peer closed the connection (FIN on UCI,
+        ; via net_poll's zero-length read; FIN or RST on ip65), e.g. a server
+        ; handshake deadline. It does not say why the handshake failed.
         lda #<tls_fail_msg
         ldy #>tls_fail_msg
         jsr print_string
+        lda net_tcp_state
+        cmp #NET_TCP_CLOSED
+        bne @tls_failed
+        lda #<tls_closed_msg
+        ldy #>tls_closed_msg
+        jsr print_string
+@tls_failed:
         jsr net_tcp_close
 .ifdef TRUST_STORE
         jmp @finish
@@ -920,6 +931,11 @@ do_https_get:
 :
 .endif
         rts
+; In LOADER proper (after the rts above), not RODATA (CRYPTO_OVERLAY under
+; comb) and not past loader_overflow.inc (ip65 NET_CODE, comb CRYPTO_HOT).
+tls_closed_msg:
+        .byte "SERVER CLOSED CONNECTION"
+        .byte $0d, 0
 .else
         .include "m3_https_get.inc"     ; src/net/uci-m3/: do_https_get
 .endif ; BACKEND_UCI_M3
