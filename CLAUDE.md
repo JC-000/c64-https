@@ -599,26 +599,17 @@ never exercised:
   - Post-ServerHello drain (see design note) so impatient peers do not RST
     during the multi-minute crypto stall.
   - Cloudflare is out of scope: ignores MFL and enforces a ~15 s deadline.
-  - **Servers close a slow handshake** (measured from a Mac: ClientHello sent,
-    never answered, time to the server's FIN): browserleaks.com 45 s, lwn.net
-    60 s, github.com 90 s, en.wikipedia.org 120 s. The uci-onchip image sends
-    its client Finished at ~49.5 s on a U64E at 48 MHz, so browserleaks.com
-    has already closed: onchip needs 64 MHz (C64 Ultimate) or the comb image
-    for it. The screen then ends `fin` and `SERVER CLOSED CONNECTION`
-    (`do_https_get` reads `net_tcp_state`: CLOSED = the peer's FIN/RST,
-    which `tls_connect` never causes itself; CONNECTED/ERROR keep
-    `TLS HANDSHAKE FAILED`, so a bad Finished or signature still reads as
-    a crypto failure). Memory then: `tls_last_state=$06`,
-    `net_last_error=$87`, `net_tcp_state=$00`. Test:
-    `tools/test_server_closed_msg.py`.
+  - A failed handshake prints `TLS HANDSHAKE FAILED`, plus `SERVER CLOSED
+    CONNECTION` when `net_tcp_state` is CLOSED (the peer's orderly close).
+    browserleaks.com closes a handshake at 45 s, so uci-onchip needs 64 MHz
+    or comb for it. Deadlines and provenance: engineering-notes.
 
 PQ_HYBRID (P5): X25519MLKEM768 handshakes complete on the U64E against a local
 OpenSSL 3.6.5 `s_server`, onchip and comb images. Live at release (2026-10-18):
 en.wikipedia.org's C64 article on both release images, browserleaks.com (HTTP 200)
-and en.wikipedia.org `/` (HTTP 301) on comb. **Wikipedia's group choice has flipped both ways** (`$1D` on 2026-12-05,
-`$EC` again on 2026-12-09, both devices): do not rely on it, and a Wikipedia
-fetch can fail `REQUIRE_KEX=EC`. **browserleaks.com is the live 11EC target**,
-with the deadline caveat below. github.com and lwn.net do not offer
+and en.wikipedia.org `/` (HTTP 301) on comb. **Wikipedia's key-share choice has flipped both ways** (`$1D`
+2026-12-05, `$EC` 2026-12-09): don't rely on it. **browserleaks.com is the
+live 11EC target**. github.com and lwn.net do not offer
 11EC. Image hashes, make lines and timings: the P5 and C64U sections of
 engineering-notes.
 

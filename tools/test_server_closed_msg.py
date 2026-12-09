@@ -1,29 +1,28 @@
 #!/usr/bin/env python3
-"""test_server_closed_msg.py - the failed-handshake message names a peer close.
+"""test_server_closed_msg.py - a failed handshake on a CLOSED socket says so.
 
 Why this exists
 ---------------
 Servers enforce a handshake deadline (browserleaks.com 45 s).  A client that
-is slower sends its Finished into a closed socket, and the screen used to end
-with the same ``TLS HANDSHAKE FAILED`` a bad Finished or signature produces.
-``do_https_get`` (src/boot.s) now looks at ``net_tcp_state`` when
-``tls_connect`` fails:
-
-  CLOSED     the peer's FIN/RST was seen (tls_connect never closes the
-             socket itself)                         -> SERVER CLOSED CONNECTION
-  otherwise  CONNECTED (a bad Finished/signature aborts with the socket
-             still up) or ERROR                     -> TLS HANDSHAKE FAILED
+is slower sends its Finished into a closed socket.  ``do_https_get``
+(src/boot.s) always prints ``TLS HANDSHAKE FAILED`` when ``tls_connect``
+fails, exactly as before, and when ``net_tcp_state`` reads CLOSED it prints
+``SERVER CLOSED CONNECTION`` as a second line.  CLOSED is the peer's orderly
+close (UCI: a zero-length read; ip65: FIN or RST); a UCI RST is ERROR.  The
+second line never replaces the first, so a handshake that a closing peer
+also failed on the crypto still shows the failure.  It then calls
+``net_tcp_close`` in every case.
 
 What this drives
 ----------------
 No network.  do_https_get runs for real with DNS and TCP connect stubbed to
-CLC/RTS, net_tcp_close stubbed, and tls_connect replaced by
-``LDA #state / STA net_tcp_state / SEC / RTS`` -- a failed handshake with the
-socket left in the chosen state.  The screen is cleared first and read after.
+CLC/RTS, ``net_tcp_close`` replaced by a call counter, and tls_connect
+replaced by ``LDA #state / STA net_tcp_state / SEC / RTS`` -- a failed
+handshake with the socket left in the chosen state.  The screen is cleared
+first and read after.
 
-Cases: CLOSED -> new message (and not the old one); CONNECTED, ERROR,
-CONNECT_FAIL -> old message (and not the new one).  Both directions are
-asserted, so a message that is always one or the other fails.
+Cases: CLOSED -> both lines, in that order; CONNECTED, ERROR, CONNECT_FAIL
+-> only the first.  net_tcp_close must have run exactly once in all four.
 
 Usage:
     python3 tools/test_server_closed_msg.py [--verbose]
@@ -69,6 +68,7 @@ SCREEN = 0x0400
 KERNAL_CLRSCR = 0xE544
 DRIVER_ADDR = 0x03C0      # 10 B; cassette buffer, as test_tls_connected_latch
 CARRY_ADDR = 0x03CA
+CLOSE_COUNT_ADDR = 0x03CB  # net_tcp_close call counter
 POISON = 0xA5
 CLC_RTS = bytes([0x18, 0x60])
 
@@ -86,13 +86,18 @@ def screen_text(t) -> str:
     return " ".join("".join(out).split())
 
 
-def run_case(t, labels, state: int) -> str:
+def run_case(t, labels, state: int) -> tuple[str, int]:
     """do_https_get with a failing tls_connect that leaves net_tcp_state."""
     p = Patcher(t)
     saved = t.read_registers()
     try:
-        for name in ("net_dns_resolve", "net_tcp_connect", "net_tcp_close"):
+        for name in ("net_dns_resolve", "net_tcp_connect"):
             p.patch(labels[name], CLC_RTS, f"{name} stub")
+        n_lo, n_hi = CLOSE_COUNT_ADDR & 0xFF, CLOSE_COUNT_ADDR >> 8
+        p.patch(labels["net_tcp_close"],
+                bytes([0xEE, n_lo, n_hi, 0x18, 0x60]),   # INC count / CLC / RTS
+                "net_tcp_close counter")
+        p.patch(CLOSE_COUNT_ADDR, b"\x00", "close counter")
         p.patch(labels["net_initialized"], b"\x01", "net_initialized")
         s_lo, s_hi = labels["net_tcp_state"] & 0xFF, labels["net_tcp_state"] >> 8
         p.patch(labels["tls_connect"],
@@ -112,7 +117,7 @@ def run_case(t, labels, state: int) -> str:
         jsr(t, DRIVER_ADDR, timeout=60.0)
         if read_bytes(t, CARRY_ADDR, 1)[0] == POISON:
             raise RuntimeError("driver never returned; inconclusive")
-        return screen_text(t)
+        return screen_text(t), read_bytes(t, CLOSE_COUNT_ADDR, 1)[0]
     finally:
         p.restore()
         t.set_registers({k: saved[k] for k in ("A", "X", "Y")})
@@ -123,20 +128,28 @@ def run_tests(transport, labels) -> tuple[int, int]:
     assert_shadow_ram_readable(transport, labels)  # positive control: $A000+ is RAM
 
     cases = [
-        ("socket CLOSED (peer FIN/RST)", NET_TCP_CLOSED, True),
-        ("socket CONNECTED (crypto failure)", NET_TCP_CONNECTED, False),
-        ("socket ERROR (wedge, not a peer close)", NET_TCP_ERROR, False),
+        ("socket CLOSED (peer's orderly close)", NET_TCP_CLOSED, True),
+        ("socket CONNECTED", NET_TCP_CONNECTED, False),
+        ("socket ERROR (wedge or UCI RST)", NET_TCP_ERROR, False),
         ("socket CONNECT_FAIL", NET_TCP_CONNECT_FAIL, False),
     ]
-    for name, state, want_new in cases:
-        scr = run_case(transport, labels, state)
-        has_new, has_old = NEW_MSG in scr, OLD_MSG in scr
-        ok = has_new == want_new and has_old == (not want_new)
+    for name, state, want_closed in cases:
+        scr, closes = run_case(transport, labels, state)
+        i_old, i_new = scr.find(OLD_MSG), scr.find(NEW_MSG)
+        checks = [
+            ("generic line always printed", i_old >= 0),
+            ("closed line printed iff CLOSED", (i_new >= 0) == want_closed),
+            ("closed line comes after the generic one",
+             (not want_closed) or i_new > i_old),
+            ("net_tcp_close called exactly once", closes == 1),
+        ]
+        ok = all(g for _, g in checks)
         print(f"\n  [{'+' if ok else '-'}] {name}")
-        print(f"        want {'NEW' if want_new else 'OLD'} message; "
-              f"new={has_new} old={has_old}")
+        for label, g in checks:
+            if not g or VERBOSE:
+                print(f"        {'ok  ' if g else 'FAIL'} {label}")
         if not ok or VERBOSE:
-            print(f"        screen: {scr[:200]}")
+            print(f"        closes={closes} screen: {scr[:200]}")
         passed, failed = (passed + 1, failed) if ok else (passed, failed + 1)
     return passed, failed
 

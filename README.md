@@ -9,10 +9,8 @@ An HTTPS client for the Commodore 64 in 6502 assembly. Implements TLS 1.3 over T
 
 > **Real-server milestone (2026-08-21/22).** The client now completes TLS 1.3
 > handshakes and HTTP GETs against real public servers on the open internet —
-> **github.com, browserleaks.com and lwn.net** all return HTTP 200 (at 48 MHz
-> the uci-onchip image is too slow for browserleaks.com, which closes a
-> handshake at 45 s: use the comb image or a 64 MHz C64 Ultimate; lwn.net
-> closes at 60 s, github.com at 90 s, en.wikipedia.org at 120 s). It also
+> **github.com, browserleaks.com and lwn.net** all return HTTP 200 (browserleaks.com closes a
+> handshake at 45 s, so uci-onchip needs a 64 MHz C64 Ultimate or the comb image). It also
 > streams the **Wikipedia article about the Commodore 64** over TLS into a
 > 16 MB REU and scrolls it on the C64's own screen. Real servers need the UCI
 > backend at turbo. The REU viewer is a separate build
