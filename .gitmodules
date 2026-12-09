@@ -10,3 +10,6 @@
 [submodule "libs/mlkem"]
 	path = libs/mlkem
 	url = https://github.com/JC-000/c64-mlkem.git
+[submodule "libs/sha2"]
+	path = libs/sha2
+	url = https://github.com/JC-000/c64-sha2

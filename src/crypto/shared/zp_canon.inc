@@ -33,16 +33,7 @@ w32_src2        = $06           ; 2 bytes ($06-$07)
 w32_dst         = $08           ; 2 bytes ($08-$09)
 .endif
 
-; --- SHA-256 accumulators ---
-.ifndef sha_temp1
-sha_temp1       = $0a           ; 4 bytes ($0A-$0D)
-.endif
-.ifndef sha_temp2
-sha_temp2       = $0e           ; 4 bytes ($0E-$11)
-.endif
-.ifndef sha256_round
-sha256_round    = $12           ; 1 byte
-.endif
+; --- $0A-$12: libs/sha2's sha2_src/sha2_len ($0A/$0C), see build_sha2.sh ---
 
 ; --- ChaCha20 state / mult66 pointers (time-shared: fe25519 and ChaCha20 never run simultaneously) ---
 .ifndef cc20_round

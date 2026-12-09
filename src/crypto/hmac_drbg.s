@@ -15,12 +15,12 @@
 ;   drbg_random_byte     - Return 1 buffered random byte in A (preserves X,Y)
 ;   drbg_fill_bytes      - Fill buffer: zp_ptr=dest, A=count
 ;
-; Uses SHA-256 primitives: sha256_init, sha256_process_block, sha256_final
+; Uses the libs/sha2 SHA-256: sha256_init/compress/update/final
 ; ZP equates (zp_ptr, zp_count) are in constants.inc
 ; Hardware addresses (sid_osc3, cia1_ta_lo) are in constants.inc
-; Data labels (hmac_key, hmac_val, hmac_opad_block, hmac_data_buf,
+; Data labels (hmac_key, hmac_val, hmac_data_buf,
 ;              hmac_data_len, hmac_result, drbg_seed, drbg_seed_len,
-;              drbg_output, drbg_buf_idx, sha256_block, sha256_hash) in data.asm
+;              drbg_output, drbg_buf_idx) in data.s
 ;
 ; The DRBG's K is drbg_k, below, and is NOT exported. hmac_key is only the
 ; key INPUT of hmac_sha256, and HKDF and the Finished MAC write it, so it
@@ -48,13 +48,15 @@
 
 ; SHA-256 primitives
 .import sha256_init
-.import sha256_process_block
+.import sha256_compress
+.import sha256_update
 .import sha256_final
+.importzp sha2_src, sha2_len
+.import sha256_digest
 
 ; Data (BSS) symbols from data.asm
 .import hmac_key
 .import hmac_val
-.import hmac_opad_block
 .import hmac_data_buf
 .import hmac_data_len
 .import hmac_result
@@ -63,10 +65,10 @@
 .import drbg_output
 .import drbg_buf_idx
 .import sha256_block
-.import sha256_hash
 
 .segment "BSS"
 drbg_k:         .res 32         ; DRBG K. Private: see the header.
+hmac_pad_byte:  .res 1          ; hmac_key_block's ipad/opad byte (no secret)
 
 ; Phase C.4 fit: hmac_drbg occupies a separate aux-code segment so the
 ; ip65 cfg can route it to NET_CODE tail while sha256 (larger) rides
@@ -90,267 +92,83 @@ drbg_hmac:
 ; hmac_sha256 - compute HMAC-SHA256
 ; Input:  hmac_key (32 bytes), hmac_data_buf (hmac_data_len bytes, max 97)
 ; Output: hmac_result (32 bytes)
-; Clobbers: sha256 working state, hmac_opad_block
+; Clobbers: the libs/sha2 stream and sha256_block. C=0 ok, C=1 = refused (result wiped)
 ; =============================================================================
 hmac_sha256:
-	; --- Build K XOR ipad block in sha256_block ---
-	; ipad = 0x36 repeated. Key is 32 bytes, pad remaining 32 with 0x36.
-	ldx #0
-@ipad_key:
-	lda hmac_key,x
-	eor #$36
-	sta sha256_block,x
-	inx
-	cpx #32
-	bne @ipad_key
-	; Fill bytes 32-63 with 0x36 (key is only 32 bytes, rest is zero XOR 0x36)
-	lda #$36
-@ipad_pad:
-	sta sha256_block,x
-	inx
-	cpx #64
-	bne @ipad_pad
-
-	; --- Also build K XOR opad block for later ---
-	ldx #0
-@opad_key:
-	lda hmac_key,x
-	eor #$5c
-	sta hmac_opad_block,x
-	inx
-	cpx #32
-	bne @opad_key
-	lda #$5c
-@opad_pad:
-	sta hmac_opad_block,x
-	inx
-	cpx #64
-	bne @opad_pad
-
+	; HMAC-SHA256 on the libs/sha2 stream (API.md §2): the key block goes in
+	; through sha256_compress, which the library allows only with nothing
+	; buffered, i.e. right after sha256_init. Both calls are, so its C=1
+	; refusal cannot happen; it is checked anyway and wipes the result.
+	;
 	; --- Inner hash: H(K XOR ipad || data) ---
+	lda #$36
+	jsr hmac_key_block
 	jsr sha256_init
-	jsr sha256_process_block        ; process ipad block (64 bytes)
-
-	; Now process hmac_data_buf with proper padding
-	; Total message length = 64 + hmac_data_len
-	; We need to: copy data to sha256_block, add 0x80, add 64-bit length
-
-	; Clear sha256_block
-	ldx #0
-	lda #0
-@clear_inner:
-	sta sha256_block,x
-	inx
-	cpx #64
-	bne @clear_inner
-
-	; Copy data bytes to sha256_block
-	ldx #0
+	jsr sha256_compress
+	bcs @refused
+	lda #<hmac_data_buf
+	sta sha2_src
+	lda #>hmac_data_buf
+	sta sha2_src+1
 	lda hmac_data_len
-	beq @inner_pad
-@copy_inner:
-	cpx hmac_data_len
-	beq @inner_pad
-	lda hmac_data_buf,x
-	sta sha256_block,x
-	inx
-	cpx #64
-	bcc @copy_inner
-	; If we get here, data_len >= 64 — process this full block
-	jsr sha256_process_block
-
-	; Clear block for remainder
-	ldx #0
+	sta sha2_len
 	lda #0
-@clear_inner2:
-	sta sha256_block,x
-	inx
-	cpx #64
-	bne @clear_inner2
-
-	; Copy remaining bytes (data_len - 64)
-	ldx #0
-	ldy #64                         ; source offset
-@copy_inner2:
-	cpy hmac_data_len
-	beq @inner_pad2
-	lda hmac_data_buf,y
-	sta sha256_block,x
-	iny
-	inx
-	jmp @copy_inner2
-
-@inner_pad2:
-	; X = number of remainder bytes copied = data_len - 64
-	; Add 0x80 padding
-	lda #$80
-	sta sha256_block,x
-
-	; Check if length fits: need x+1+8 <= 64, i.e. x <= 55
-	; data_len can be at most 97, so x = data_len - 64 <= 33. Always fits.
-
-	; Compute bit length: (64 + data_len) * 8
-	; = 512 + data_len * 8
-	; Store in big-endian 64-bit at sha256_block+56
-	; Upper bytes are 0 (already cleared)
-	lda hmac_data_len
-	sta sha256_block+63             ; low byte of data_len * 8 (before shift)
-	lda #0
-	sta sha256_block+62
-
-	; Shift left 3 (multiply by 8)
-	asl sha256_block+63
-	rol sha256_block+62
-	asl sha256_block+63
-	rol sha256_block+62
-	asl sha256_block+63
-	rol sha256_block+62
-
-	; Add 512 (= 0x0200)
-	clc
-	lda sha256_block+62
-	adc #$02
-	sta sha256_block+62
-	lda #0
-	adc sha256_block+61
-	sta sha256_block+61
-
-	jsr sha256_process_block
-	jmp @inner_done
-
-@inner_pad:
-	; X = data_len (< 64)
-	; Add 0x80 padding
-	lda #$80
-	sta sha256_block,x
-
-	; Check if length fits in this block (data_len <= 55)
-	lda hmac_data_len
-	cmp #56
-	bcs @inner_extra_block
-
-	; Compute bit length: (64 + data_len) * 8
-	lda hmac_data_len
-	sta sha256_block+63
-	lda #0
-	sta sha256_block+62
-	asl sha256_block+63
-	rol sha256_block+62
-	asl sha256_block+63
-	rol sha256_block+62
-	asl sha256_block+63
-	rol sha256_block+62
-	clc
-	lda sha256_block+62
-	adc #$02
-	sta sha256_block+62
-	lda #0
-	adc sha256_block+61
-	sta sha256_block+61
-
-	jsr sha256_process_block
-	jmp @inner_done
-
-@inner_extra_block:
-	; data_len is 56-63: process block with data+0x80, then another with length
-	jsr sha256_process_block
-
-	ldx #0
-	lda #0
-@clear_inner3:
-	sta sha256_block,x
-	inx
-	cpx #64
-	bne @clear_inner3
-
-	; Bit length at end
-	lda hmac_data_len
-	sta sha256_block+63
-	lda #0
-	sta sha256_block+62
-	asl sha256_block+63
-	rol sha256_block+62
-	asl sha256_block+63
-	rol sha256_block+62
-	asl sha256_block+63
-	rol sha256_block+62
-	clc
-	lda sha256_block+62
-	adc #$02
-	sta sha256_block+62
-	lda #0
-	adc sha256_block+61
-	sta sha256_block+61
-
-	jsr sha256_process_block
-
-@inner_done:
+	sta sha2_len+1
+	jsr sha256_update
 	jsr sha256_final
 
-	; Save inner hash to hmac_result temporarily
-	ldx #0
-@save_inner:
-	lda sha256_hash,x
-	sta hmac_result,x
-	inx
-	cpx #32
-	bne @save_inner
-
-	; --- Outer hash: H(K XOR opad || inner_hash) ---
-	; Copy opad block to sha256_block
-	ldx #0
-@copy_opad:
-	lda hmac_opad_block,x
-	sta sha256_block,x
-	inx
-	cpx #64
-	bne @copy_opad
-
+	; --- Outer hash: H(K XOR opad || inner_hash). sha256_update copies the
+	; 32 digest bytes into the block buffer before the next final writes
+	; sha256_digest, so no staging copy is needed.
+	lda #$5c
+	jsr hmac_key_block
 	jsr sha256_init
-	jsr sha256_process_block        ; process opad block
-
-	; Now hash the 32-byte inner hash with padding
-	; Total message = 64 + 32 = 96 bytes = 768 bits = 0x0300
-	; Clear block
-	ldx #0
+	jsr sha256_compress
+	bcs @refused
+	lda #<sha256_digest
+	sta sha2_src
+	lda #>sha256_digest
+	sta sha2_src+1
+	lda #32
+	sta sha2_len
 	lda #0
-@clear_outer:
-	sta sha256_block,x
-	inx
-	cpx #64
-	bne @clear_outer
-
-	; Copy inner hash (32 bytes)
-	ldx #0
-@copy_ihash:
-	lda hmac_result,x
-	sta sha256_block,x
-	inx
-	cpx #32
-	bne @copy_ihash
-
-	; Padding: 0x80 at position 32
-	lda #$80
-	sta sha256_block+32
-
-	; Length: 96 * 8 = 768 = $0300
-	lda #$03
-	sta sha256_block+62
-	lda #$00
-	sta sha256_block+63
-
-	jsr sha256_process_block
+	sta sha2_len+1
+	jsr sha256_update
 	jsr sha256_final
 
-	; Copy final hash to hmac_result
-	ldx #0
+	ldx #31
 @copy_result:
-	lda sha256_hash,x
+	lda sha256_digest,x
 	sta hmac_result,x
-	inx
-	cpx #32
-	bne @copy_result
+	dex
+	bpl @copy_result
+	clc
+	rts
 
+@refused:
+	ldx #31
+	lda #0
+@wipe:	sta hmac_result,x
+	dex
+	bpl @wipe
+	sec
+	rts
+
+; hmac_key_block - sha256_block = (hmac_key padded with zeros to 64) XOR A
+hmac_key_block:
+	sta hmac_pad_byte
+	ldx #31
+@key:	lda hmac_key,x
+	eor hmac_pad_byte
+	sta sha256_block,x
+	dex
+	bpl @key
+	lda hmac_pad_byte
+	ldx #63
+@pad:	sta sha256_block,x
+	dex
+	cpx #31
+	bne @pad
 	rts
 
 ; =============================================================================

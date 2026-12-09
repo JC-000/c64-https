@@ -146,25 +146,9 @@ tls_ecdhe_pubkey:       .res 32
 tls_server_pubkey:      .res 32
 tls_shared_secret:      .res 32
 
-; Transcript hash (running SHA-256 state)
+; Transcript hash output (the running state is tls_transcript_ctx, tls_transcript.s)
 .export tls_transcript
-.export tls_transcript_h0
-.export tls_transcript_h1
-.export tls_transcript_h2
-.export tls_transcript_h3
-.export tls_transcript_h4
-.export tls_transcript_h5
-.export tls_transcript_h6
-.export tls_transcript_h7
 tls_transcript:         .res 32
-tls_transcript_h0:      .res 4
-tls_transcript_h1:      .res 4
-tls_transcript_h2:      .res 4
-tls_transcript_h3:      .res 4
-tls_transcript_h4:      .res 4
-tls_transcript_h5:      .res 4
-tls_transcript_h6:      .res 4
-tls_transcript_h7:      .res 4
 
 ; Handshake keys (derived from ECDHE via HKDF)
 .export tls_hs_write_key
@@ -337,64 +321,10 @@ input_buffer:           .res 256
 input_length:           .res 1
 
 ; -----------------------------------------------------------------------------
-; SHA-256 working variables
-; -----------------------------------------------------------------------------
-.export sha256_h0
-.export sha256_h1
-.export sha256_h2
-.export sha256_h3
-.export sha256_h4
-.export sha256_h5
-.export sha256_h6
-.export sha256_h7
-sha256_h0:      .res 4
-sha256_h1:      .res 4
-sha256_h2:      .res 4
-sha256_h3:      .res 4
-sha256_h4:      .res 4
-sha256_h5:      .res 4
-sha256_h6:      .res 4
-sha256_h7:      .res 4
-
-.export sha_a
-.export sha_b
-.export sha_c
-.export sha_d
-.export sha_e
-.export sha_f
-.export sha_g
-.export sha_h
-sha_a:          .res 4
-sha_b:          .res 4
-sha_c:          .res 4
-sha_d:          .res 4
-sha_e:          .res 4
-sha_f:          .res 4
-sha_g:          .res 4
-sha_h:          .res 4
-
-.export sha_temp3
-.export sha_t1
-.export sha_t2
-sha_temp3:      .res 4
-sha_t1:         .res 4
-sha_t2:         .res 4
-
-.export sha256_block
-.export sha256_w
-.export sha256_hash
-.export sha256_len
-sha256_block:   .res 64
-sha256_w:       .res 256        ; message schedule (64 words * 4 bytes)
-sha256_hash:    .res 32         ; final hash output
-sha256_len:     .res 2          ; message length in bits
-
-; -----------------------------------------------------------------------------
 ; HMAC-DRBG state
 ; -----------------------------------------------------------------------------
 .export hmac_key
 .export hmac_val
-.export hmac_opad_block
 .export hmac_data_buf
 .export hmac_data_len
 .export hmac_result
@@ -403,7 +333,6 @@ sha256_len:     .res 2          ; message length in bits
 .export drbg_output
 hmac_key:       .res 32         ; HMAC key input (the DRBG K is drbg_k)
 hmac_val:       .res 32         ; DRBG V state
-hmac_opad_block: .res 64        ; Scratch: K XOR opad
 hmac_data_buf:  .res 97         ; V(32) + 0x00/0x01(1) + seed(64)
 hmac_data_len:  .res 1          ; Length of data in hmac_data_buf
 hmac_result:    .res 32         ; HMAC output

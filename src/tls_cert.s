@@ -6,8 +6,8 @@
 ; signature over the transcript hash).
 ;
 ; External dependencies:
-;   sha256.s:       sha256_init, sha256_process_block, sha256_final,
-;                   sha256_hash, sha256_block
+;   libs/sha2:      sha256_init/compress/update/final,
+;                   sha256_digest, sha256_block
 ;   ecdsa_verify.s: ecdsa_verify, ecdsa_parse_der_sig, ecdsa_curve_id,
 ;                   ecdsa_hash, ecdsa_hash_len, ecdsa_sig_r, ecdsa_sig_s,
 ;                   ecdsa_sig_len, ecdsa_pubkey_x, ecdsa_pubkey_y
@@ -49,10 +49,11 @@
         .import tls_rec_len
         .import tls_transcript
         .import sha256_init
-        .import sha256_process_block
+        .import sha256_compress, sha256_update
         .import sha256_final
         .import sha256_block
-        .import sha256_hash
+        .import sha256_digest
+        .importzp sha2_src, sha2_len
         .import ecdsa_verify
         .import ecdsa_parse_der_sig
         .import ecdsa_curve_id
@@ -661,8 +662,10 @@ tls_handle_cert_verify:
         dex
         bpl @fill_spaces
 
-        jsr sha256_process_block
-
+        jsr sha256_compress     ; stream is empty after init: cannot refuse
+        bcc :+
+        jmp @cv_error
+:
         ; --- Block 2: label (33 bytes) + separator (1 byte) + hash[0..29] ---
         ldx #0
 @copy_label:
@@ -685,47 +688,20 @@ tls_handle_cert_verify:
         cpx #30
         bne @copy_hash1
 
-        jsr sha256_process_block
-
-        ; --- Block 3: hash[30..31] + SHA-256 padding ---
-        ; Clear block
-        ldx #63
+        jsr sha256_compress     ; 64 bytes absorbed since init: still aligned
+        bcc :+
+        jmp @cv_error
+:
+        ; --- Tail: hash[30..31] (the library pads) ---
+        lda #<(tls_transcript+30)
+        sta sha2_src
+        lda #>(tls_transcript+30)
+        sta sha2_src+1
+        lda #2
+        sta sha2_len
         lda #0
-@clr_blk3:
-        sta sha256_block,x
-        dex
-        bpl @clr_blk3
-
-        ; Last 2 bytes of transcript hash
-        lda tls_transcript+30
-        sta sha256_block+0
-        lda tls_transcript+31
-        sta sha256_block+1
-
-        ; SHA-256 padding: 0x80 after data
-        lda #$80
-        sta sha256_block+2
-
-        ; Message length in bits = 130 * 8 = 1040 = $0410
-        ; Write as 64-bit big-endian at block[56..63].  The LSB of the
-        ; bit-count lives at block[63], the next byte at block[62]; all
-        ; higher bytes remain 0.  The earlier code wrote the high byte of
-        ; the 16-bit value at [61] and the low byte at [62], leaving [63]
-        ; zero — this off-by-one fed SHA-256 a bogus message length, which
-        ; produced a wrong digest (~ "buggy" offset-61 layout) and caused
-        ; ecdsa_verify to reject every valid CertificateVerify signature
-        ; the server sent.  Confirmed by reproducing the buggy digest in
-        ; pure Python and matching it bit-for-bit against the DMA-read
-        ; ecdsa_hash on the U64E.
-        lda #$04
-        sta sha256_block+62
-        lda #$10
-        sta sha256_block+63
-        ; All other length bytes are already 0
-
-        jsr sha256_process_block
-
-        ; Finalize: copy hash state to sha256_hash
+        sta sha2_len+1
+        jsr sha256_update
         jsr sha256_final
 
         lda #$25
@@ -734,7 +710,7 @@ tls_handle_cert_verify:
         ; --- Copy hash to ecdsa_hash ---
         ldx #31
 @copy_ecdsa_hash:
-        lda sha256_hash,x
+        lda sha256_digest,x
         sta ecdsa_hash,x
         dex
         bpl @copy_ecdsa_hash

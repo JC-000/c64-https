@@ -225,7 +225,19 @@ fixed buffers in crypto BSS.
                         sibling directly must call it too.
   ChaCha20-Poly1305     in-tree, permanent: `chacha20_encrypt`,
                         `poly1305_init/update/final`, `aead_encrypt/decrypt`
-  SHA-256               in-tree: `sha256_init/update/final`
+  SHA-256               sibling `libs/sha2@v0.2.0` (c64-sha2, SHA-256 member
+                        only), every 6510 build, via `build_sha2.sh`:
+                        `sha256_init/update/final/compress`, `sha256_block`,
+                        `sha256_digest`, `sha256_ctx`/`SHA256_CTX_SIZE`. ZP
+                        `sha2_src=$0A`, `sha2_len=$0C` (-D at build, verified
+                        with od65). One library stream: `tls_transcript.s`
+                        keeps the transcript as a saved ctx copy
+                        (restore/update/save; hash = restore/final, never
+                        save after a final); HMAC/DRBG/cert/pin init it
+                        freely. `libs/nistcurves` nests its own c64-sha2
+                        (v0.1.1), not linked: exactly one `sha2.a(sha256.o)`
+                        in the map. Scrub: `LIB_SHA2_SHA256_BSS` +
+                        `tls_transcript_ctx` spans.
   ECDSA P-256           sibling `libs/nistcurves@v0.17.0`:
                         `ecdsa_verify_256`, `ec_scalar_mul_var` (plus the
                         `ec_base_x`, `ec_gx256` data — that is the whole

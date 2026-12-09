@@ -37,8 +37,8 @@ STAT_AV, DATA_ACC) is test_uci_timeout_recovery.py's model. The CIA1 TOD
 runs, so a wait that never ends trips a bounded timeout, not a hang.
 
 Two concessions to Python speed, neither in the code under test: the
-uci_fence delay loop is fast-forwarded, and sha256_process_block runs as a
-Python SHA-256 compression over the same state (C64_TS_REAL_SHA=1 runs the
+uci_fence delay loop is fast-forwarded, and libs/sha2's block compression
+(its private `compress`) runs as a Python SHA-256 compression over the same state (C64_TS_REAL_SHA=1 runs the
 6502 SHA instead; slow, but it is how the hook itself was validated).
 
 WHAT IT DOES NOT PROVE
@@ -380,16 +380,17 @@ FENCE = bytes([0xE9, 0x01, 0xD0, 0xFC])     # sbc #1 / bne *-2: uci_fence
 class FastCPU(CPU):
     def __init__(self, mem, labels, real_sha):
         super().__init__(mem)
-        self.sha_block = None if real_sha else labels["sha256_process_block"]
-        self.h0 = labels["sha256_h0"]
+        self.sha_block = None if real_sha else labels["compress"]
+        self.h0 = labels["sha256_h"]       # libs/sha2 chaining value: LE words
         self.blk = labels["sha256_block"]
 
     def step(self):
         pc = self.pc
         if pc == self.sha_block:
             ram = self.mem.ram
-            ram[self.h0:self.h0 + 32] = sha256_compress(
-                bytes(ram[self.h0:self.h0 + 32]), bytes(ram[self.blk:self.blk + 64]))
+            h = b"".join(bytes(ram[self.h0 + i:self.h0 + i + 4])[::-1] for i in range(0, 32, 4))
+            h = sha256_compress(h, bytes(ram[self.blk:self.blk + 64]))
+            ram[self.h0:self.h0 + 32] = b"".join(h[i:i + 4][::-1] for i in range(0, 32, 4))
             self._op_RTS(None)
             self.steps += 1
             return

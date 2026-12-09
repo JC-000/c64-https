@@ -434,6 +434,11 @@ export X25519_SEG_LADDER  ?= LIB_X25519_CODE
 export X25519_SEG_REU     ?= LIB_X25519_CODE
 SIBLING_LIB_ARCHIVES += build/lib/x25519.a
 
+# SHA-256: the libs/sha2 sibling (c64-sha2 v0.2.0), SHA-256 member only, on
+# every build with a 6510 TLS stack (uci-m3 clears the list below). ZP
+# $0A/$0C: see tools/integration/build_sha2.sh.
+SIBLING_LIB_ARCHIVES += build/lib/sha2.a
+
 CRYPTO_SRCS_EFFECTIVE := $(CRYPTO_SRCS_ALL)
 
 # PQ_HYBRID=1 - link libs/mlkem (c64-mlkem v0.6.0 ML-KEM-768) for the
@@ -903,6 +908,9 @@ ifeq ($(STAMP_SKIP),)
 $(eval $(call SIBLING_SRC_CHECK,build/lib/x25519.src.stamp,libs/x25519,\
     tools/integration/build_x25519.sh,\
     build/lib/x25519.a build/lib/x25519.sizes.txt build/lib/x25519_staging))
+$(eval $(call SIBLING_SRC_CHECK,build/lib/sha2.src.stamp,libs/sha2,\
+    tools/integration/build_sha2.sh,\
+    build/lib/sha2.a build/lib/sha2.sizes.txt build/lib/sha2_build))
 $(eval $(call SIBLING_SRC_CHECK,build/lib/nistcurves.src.stamp,libs/nistcurves,\
     tools/integration/build_nistcurves_p256.sh,\
     build/lib/nistcurves-*))
@@ -1041,6 +1049,12 @@ build/lib/nistcurves-p256-onchip-comb.a:
 build/lib/x25519.a: tools/integration/build_x25519.sh $(FLAGS_STAMP)
 	@mkdir -p build/lib
 	bash tools/integration/build_x25519.sh
+
+# libs/sha2 SHA-256 archive, linked into every 6510 TLS build. Rebuilt when
+# the wrapper changes; SIBLING_SRC_CHECK deletes it on any libs/sha2 change.
+build/lib/sha2.a: tools/integration/build_sha2.sh $(FLAGS_STAMP)
+	@mkdir -p build/lib
+	bash tools/integration/build_sha2.sh
 
 # libs/mlkem ML-KEM-768 archive (PQ_HYBRID=1 only). Rebuilt when the wrapper
 # or the flags stamp changes; the SIBLING_SRC_CHECK above deletes it on any

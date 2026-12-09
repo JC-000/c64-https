@@ -48,6 +48,7 @@ SUITE_ORDER = (
     "entropy",
     "net",
     "sha256",
+    "tls_transcript",
     "crypto",
     "hkdf",
     "keyschedule",
@@ -164,6 +165,10 @@ def run_test_suite(name, transport, labels, seed):
         elif name == "sha256":
             from test_sha256 import run_tests as sha256_run
             passed, failed = sha256_run(transport, labels, iterations=5)
+
+        elif name == "tls_transcript":
+            from test_tls_transcript import run_tests as transcript_run
+            passed, failed = transcript_run(transport, labels, seed=seed)
 
         elif name == "crypto":
             from test_crypto import run_tests as crypto_run
