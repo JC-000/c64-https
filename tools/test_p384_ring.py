@@ -619,6 +619,14 @@ def run_product(name, quick=False):
             return res
     info = json.load(open(os.path.join(MOD_DIR, "p384-ring.json")))
     mod = json.load(open(os.path.join(MOD_DIR, "p384-module.json")))
+    prg_hash = hashlib.sha256(open(PRG_PATH, "rb").read()).hexdigest()
+    for nm, js in (("p384-ring.json", info), ("p384-module.json", mod)):
+        if js.get("prg_sha256") != prg_hash:
+            log(f"FATAL: build/p384/{nm} belongs to another PRG (json says {str(js.get('prg_sha256'))[:12]}..., "
+                f"build/c64-https.prg is {prg_hash[:12]}...). Rebuild with `make ... p384-ring`.")
+            res.check(False, f"build/p384/{nm} matches the PRG being booted")
+            return res
+    res.check(True, "build/p384 matches the PRG being booted", prg_hash[:12])
     prod, test = info["images"]["prod"], info["images"]["test"]
     ring_prod = open(os.path.join(MOD_DIR, prod["file"]), "rb").read()
     ring_test = open(os.path.join(MOD_DIR, test["file"]), "rb").read()

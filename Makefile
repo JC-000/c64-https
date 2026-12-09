@@ -544,8 +544,12 @@ LINK_DBG     := build/c64-https.dbg
 # The p384-module products describe one specific PRG (they embed its slot
 # address and pristine bytes), so they die with it: a stale set next to another
 # product's PRG would be loaded by tools/test_p384_module.py as if it matched.
+# The p384-ring outputs (and its ring-build/ work files) die with it too.
 P384_OUTPUTS := $(addprefix build/p384/,p384-module.json p384-module.inc p384-module.slot \
-                    p384-module.ring p384-module.map p384-module.lbl p256-slot.pristine)
+                    p384-module.ring p384-module.map p384-module.lbl p256-slot.pristine \
+                    p384-ring.json p384-ring.inc p384-ring.bin p384-ring-test.bin p384-ring-test.data \
+                    ring-build/build_date.txt ring-build/anchors-prod.inc ring-build/anchors-test.inc \
+                    ring-build/prod/* ring-build/test/*)
 LINK_OUTPUTS := $(PRG) $(LABELS) $(LINK_MAP) $(LINK_DBG) $(P384_OUTPUTS)
 
 .PHONY: all link run clean ip65-libs ip65-blob package package-verify package-m3-demo p384-module p384-ring

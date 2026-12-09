@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Describe the linked ring images: sizes, hashes, entry, symbols.
 
-    p384_ring_pack.py <outdir> <ring-build dir> <ring2_start> <module_bytes>
+    p384_ring_pack.py <outdir> <ring-build dir> <ring2_start> <module_bytes> <prg>
 
 Called by tools/integration/build_p384_ring.sh. Writes <outdir>/p384-ring.json
 and p384-ring.inc (the production image's length and SHA-256 as ca65 equates).
@@ -41,7 +41,8 @@ def labels(path):
 
 def main():
     out, w, ring2, modb = sys.argv[1], sys.argv[2], int(sys.argv[3]), int(sys.argv[4])
-    info = {"module_bytes": modb, "ring2_start": 0xC000 + modb, "iface": IFACE,
+    prg = sha(open(sys.argv[5], "rb").read())
+    info = {"prg_sha256": prg, "module_bytes": modb, "ring2_start": 0xC000 + modb, "iface": IFACE,
             "build_date": open(os.path.join(w, "build_date.txt")).read().strip(), "images": {}}
     for v, fn in (("prod", "p384-ring.bin"), ("test", "p384-ring-test.bin")):
         img = open(os.path.join(out, fn), "rb").read()

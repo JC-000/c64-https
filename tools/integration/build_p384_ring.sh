@@ -99,4 +99,4 @@ for v in prod test; do
     cat "$OUT/p384-module.ring" "$W/$v/ring.bin" > "$OUT/p384-ring$suffix.bin"
 done
 
-python3 "$ROOT/tools/p384_ring_pack.py" "$OUT" "$W" "$RING2_START" "$MOD_BYTES"
+python3 "$ROOT/tools/p384_ring_pack.py" "$OUT" "$W" "$RING2_START" "$MOD_BYTES" "${MAP%.map}.prg"
