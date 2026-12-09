@@ -215,14 +215,13 @@ otherwise, and nothing here said it before:
   `uci-onchip` and `uci-comb` are built `TRUST_STORE=1`: the first time you
   fetch a host they record its leaf-key hash in `TRUSTED-HOSTS.A` / `TRUSTED-HOSTS.B` in
   `/USB1/C64-HTTPS` on the Ultimate (the image creates that folder when it
-  first saves and finds it missing), and later fetches refuse a changed key unless you
+  first reads the store and finds it missing), and later fetches refuse a changed key unless you
   accept it. That is trust on first use, not authentication, and a released
   image carries no build-time pin or signed bundle (`TRUSTED-HOSTS.P`) — those need
-  your own build. A missing folder, or no `/USB1` volume at all (check the
-  Ultimate's file browser for the name your storage actually has), reads as an
-  empty store, and the first save then fails (`TRUST SAVE FAIL 0D`) if there
-  is no volume to put the folder on. If the store cannot be read — a
-  damaged or unreadable file — the image prints `TRUST FAIL nn` and
+  your own build. A missing folder on a volume that is there is created
+  and reads as an empty store. If the store cannot be read — no `/USB1`
+  volume at all (check the Ultimate's file browser for the name your storage
+  actually has), or a damaged or unreadable file — the image prints `TRUST FAIL nn` and
   `CONTINUE UNPINNED? Y/N`. `Y` runs that one
   fetch with **no key check** and a `** UNPINNED: KEY NOT CHECKED **`
   banner, and records nothing; anything else prints `NOT DIALLED` and does
