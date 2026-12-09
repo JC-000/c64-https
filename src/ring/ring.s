@@ -111,7 +111,6 @@ ring_phase_a:
         lda #0
         sta RING_CLOCKF
         sta RING_DIGLEN
-        sta RING_KIND
         sta zp_ai
         lda #$FF
         sta RING_ANCHOR
@@ -317,11 +316,10 @@ ring_phase_a:
         lda #<RING_S
         jsr getint
         jsr chk_end                     ; ...and nothing after s
-        lda #0
-        sta zp_r
-; ---------------------------------------------------------------------------
-cont:   lda #RV_CONTINUE
+        lda #RV_CONTINUE
+        sta zp_r                        ; no reason
         beq finish
+; ---------------------------------------------------------------------------
 fail:   lda #RV_FAIL
         bne finish
 nc:     lda #RV_NOTCHECKED
@@ -584,6 +582,9 @@ getint: sta zp_b
         clc
         adc zp_b
         sta zp_b
+        lda zp_b+1
+        adc #0                          ; (RING_S + 16 crosses a page)
+        sta zp_b+1
         ldy #0
 :       lda (zp_v),y
         sta (zp_b),y
