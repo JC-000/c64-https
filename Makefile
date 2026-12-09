@@ -548,7 +548,7 @@ P384_OUTPUTS := $(addprefix build/p384/,p384-module.json p384-module.inc p384-mo
                     p384-module.ring p384-module.map p384-module.lbl p256-slot.pristine)
 LINK_OUTPUTS := $(PRG) $(LABELS) $(LINK_MAP) $(LINK_DBG) $(P384_OUTPUTS)
 
-.PHONY: all link run clean ip65-libs ip65-blob package package-verify package-m3-demo p384-module
+.PHONY: all link run clean ip65-libs ip65-blob package package-verify package-m3-demo p384-module p384-ring
 
 all: $(PRG)
 
@@ -1180,6 +1180,12 @@ run: $(PRG)
 p384-module: $(PRG)
 	bash tools/integration/build_nistcurves_p384_module.sh build/c64-https.map build/p384
 	python3 tools/p384_module_pack.py $(PRG) build/c64-https.map build/p384
+
+# Chain-check ring image (phase A): src/ring/ring.s + the compact SHA-384, linked
+# behind the module's own ring bytes. Needs the p384-module outputs; writes
+# build/p384/p384-ring{,-test}.bin and p384-ring.json. No PRG byte depends on it.
+p384-ring: p384-module
+	bash tools/integration/build_p384_ring.sh build/c64-https.map build/labels.txt build/p384
 
 clean:
 	rm -rf build
