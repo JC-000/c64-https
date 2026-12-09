@@ -132,6 +132,10 @@ Targets: `make` (PRG + `build/labels.txt` + `build/c64-https.dbg`),
 `make p384-module` (uci onchip/comb only; not part of `make`) links the P-384 verifier
 at the PRG's `LIB_NISTCURVES_P256_CODE` slot into `build/p384/` (slot image, ring image,
 pristine slot, JSON); `tools/test_p384_module.py` swaps it in under VICE and checks both curves.
+`make p384-ring` (needs p384-module; no PRG byte depends on it) adds chain-check phase A, `src/ring/`: strict DER walk,
+SPKI binding to `tp_got`, anchors, dates, SHA-384, signature parse, behind the module bytes at `$C000` (`build/p384/p384-ring.json`).
+Interface `$CEC0-$CFFF` (`ring_iface.inc`); ZP `$0A-$0D` (resident sha2 slots, shared), `$40`, `$46-$73`; SHA-384 BSS in `$B100`.
+`tools/test_p384_ring.py` (VICE, both products; `P384_RING_IMAGE=` runs it against a stub image for red evidence).
 
 Variables:
   - `BACKEND=ip65|uci` — selects `cfg/c64-https-$(BACKEND).cfg`,
