@@ -56,7 +56,9 @@ Fresh clone (ip65 backend; UCI needs none of the ip65 steps):
   - To test blob provenance, **flip a byte** — never move the blob aside.
     `make` regenerates it deterministically, reproducing the baseline hash,
     which reads exactly like a live trap. That false positive has been hit.
-  - **`libs/nistcurves` must be >= v0.15.0** (`CONTRACT_ZP_DEFINES`,
+  - **`libs/nistcurves` must be v0.17.x** — the wrapper's source probe
+    refuses any other minor and `src/lib_contract_asserts.s` pins ABI 6.
+    What the floor carries (`CONTRACT_ZP_DEFINES`,
     knob-staleness guard, the §8.2 REU DMA settle, the #148 comb
     fail-closed fix, the §6.1 `zp_aliases*.o` split the wrapper's
     bare-export guard is written against, and v0.15.0's fp_sqr scratch,
