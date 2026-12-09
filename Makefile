@@ -481,6 +481,33 @@ else
 CRYPTO_SRCS_EFFECTIVE := $(filter-out src/crypto/mlkem_link.s src/crypto/pq_hybrid.s,$(CRYPTO_SRCS_EFFECTIVE))
 endif
 
+# P-384 post-session chain check (step 4a): the verifier-slot latch, the leaf
+# stash and the verifier file. Derived, not a knob: on exactly where
+# TRUST_STORE=1 and PQ_HYBRID=1 meet (PQ_HYBRID is already uci + onchip/comb),
+# i.e. the two shipped UCI products; every other profile assembles none of it
+# and its PRG is byte-identical. The PRG link then runs twice
+# (tools/integration/build_verifiers.sh), because the table of verifier-file
+# hashes it carries depends on a layout only a first link reveals.
+# VERIFIERS_VERSION names the file (VERIFIERS-<product>-<ver>.BIN) and rides
+# CA65FLAGS as three numbers, so changing it relinks. There is no version
+# string anywhere else in the tree to take it from.
+P384_CHAIN :=
+P384_DEPS :=
+ifeq ($(TRUST_STORE)$(PQ_HYBRID),11)
+P384_CHAIN := 1
+VERIFIERS_VERSION ?= 0.6.1
+ifneq ($(shell printf '%s' '$(VERIFIERS_VERSION)' | grep -Eqx '[0-9]+\.[0-9]+\.[0-9]+' && echo ok),ok)
+$(error VERIFIERS_VERSION must be X.Y.Z (got '$(VERIFIERS_VERSION)'))
+endif
+P384_VF_PRODUCT := $(if $(filter 1,$(USE_NISTCURVES_ONCHIP_COMB)),COMB,ONCHIP)
+CA65FLAGS += -D P384_CHAIN=1 -D P384_VF_V1=$(word 1,$(subst ., ,$(VERIFIERS_VERSION))) \
+    -D P384_VF_V2=$(word 2,$(subst ., ,$(VERIFIERS_VERSION))) -D P384_VF_V3=$(word 3,$(subst ., ,$(VERIFIERS_VERSION)))
+P384_DEPS := src/p384/verifiers.s $(wildcard src/ring/*) cfg/p384-module.cfg cfg/p384-ring.cfg \
+    tools/p384_verifiers.py tools/p384_module_pack.py tools/p384_ring_pack.py tools/p384_ring_anchors.py \
+    tools/integration/build_verifiers.sh tools/integration/build_nistcurves_p384_module.sh \
+    tools/integration/build_p384_ring.sh $(wildcard tools/p384_ring/anchors/* tools/p384_ring/test/*)
+endif
+
 # #155 phase 2 memory reclaims: code no shipped image reaches is assembled
 # out by default. Nothing is deleted; each knob re-arms its piece, and with
 # the knobs set the PRG is byte-identical to the pre-reclaim one on every
@@ -549,10 +576,11 @@ P384_OUTPUTS := $(addprefix build/p384/,p384-module.json p384-module.inc p384-mo
                     p384-module.ring p384-module.map p384-module.lbl p256-slot.pristine \
                     p384-ring.json p384-ring.inc p384-ring.bin p384-ring-test.bin p384-ring-test.data \
                     ring-build/build_date.txt ring-build/anchors-prod.inc ring-build/anchors-test.inc \
-                    ring-build/prod/* ring-build/test/*)
+                    ring-build/prod/* ring-build/test/* \
+                    verifiers.inc verifiers.o VERIFIERS-*.BIN pass1/* pass1/mod/*)
 LINK_OUTPUTS := $(PRG) $(LABELS) $(LINK_MAP) $(LINK_DBG) $(P384_OUTPUTS)
 
-.PHONY: all link run clean ip65-libs ip65-blob package package-verify package-m3-demo p384-module p384-ring
+.PHONY: all link run clean ip65-libs ip65-blob package package-verify package-m3-demo p384-module p384-ring verifiers
 
 all: $(PRG)
 
@@ -576,10 +604,17 @@ endif
 # prose sitting there lands in every build's stdout — and this prose contains
 # the word "overflows", which is exactly what scripts grep the build output
 # for. That cost me a full five-profile false FAIL while writing this.
-$(PRG): $(PRG_DEPS)
+$(PRG): $(PRG_DEPS) $(P384_DEPS)
 	@mkdir -p build
 	@rm -f $@ $(P384_OUTPUTS)
+ifdef P384_CHAIN
+	CA65='$(CA65)' LD65='$(LD65)' CA65FLAGS='$(CA65FLAGS)' LD65_BASE='-C $(CFG)' \
+	  LD65FLAGS='$(LD65FLAGS)' PRG='$@' LABELS='$(LABELS)' LINK_MAP='$(LINK_MAP)' LINK_DBG='$(LINK_DBG)' \
+	  OBJS='$(ALL_OBJS)' LIBS='$(SIBLING_LIB_ARCHIVES)' PRODUCT='$(P384_VF_PRODUCT)' \
+	  VERSION='$(VERIFIERS_VERSION)' STORE_DIR='$(TRUST_STORE_DIR)' bash tools/integration/build_verifiers.sh
+else
 	$(LD65) $(LD65FLAGS) -o $@ $(ALL_OBJS) $(SIBLING_LIB_ARCHIVES)
+endif
 	# Rewrite ca65 label format `al XXXXXX .name` -> VICE format `al C:XXXX .name`
 	# so the c64-test-harness Labels.from_file() reader can parse it.
 	sed -i '' 's/^al 00\([0-9a-fA-F]\{4\}\) /al C:\1 /' $(LABELS)
@@ -1190,6 +1225,17 @@ p384-module: $(PRG)
 # build/p384/p384-ring{,-test}.bin and p384-ring.json. No PRG byte depends on it.
 p384-ring: p384-module
 	bash tools/integration/build_p384_ring.sh build/c64-https.map build/labels.txt build/p384
+
+# The verifier file build/p384/VERIFIERS-<product>-<ver>.BIN is written by the
+# PRG link itself (P384_CHAIN builds); this re-reads the table back out of the
+# PRG and checks it against the file.
+verifiers: $(PRG)
+ifdef P384_CHAIN
+	python3 tools/p384_verifiers.py check --prg $(PRG) --labels $(LABELS) --map $(LINK_MAP) \
+	  --dir build/p384 --product $(P384_VF_PRODUCT) --version $(VERIFIERS_VERSION) --store-dir $(TRUST_STORE_DIR)
+else
+	$(error make verifiers needs TRUST_STORE=1 PQ_HYBRID=1 on BACKEND=uci USE_NISTCURVES_ONCHIP=1 or _COMB=1)
+endif
 
 clean:
 	rm -rf build

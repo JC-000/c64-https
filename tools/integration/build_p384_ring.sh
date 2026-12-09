@@ -71,7 +71,7 @@ d = os.environ.get("P384_BUILD_DATE")
 if not d:
     d = subprocess.run(["git", "-C", root, "log", "-1", "--format=%cd", "--date=format:%Y%m%d", "HEAD"],
                        capture_output=True, text=True).stdout.strip()
-if not (len(d) == 8 and d.isdigit()): sys.exit("ERROR: bad build date %r" % d)
+if not (len(d) == 8 and d.isdigit()): sys.exit("ERROR: no build date (%r): not a git checkout? set P384_BUILD_DATE=YYYYMMDD" % d)
 with open(os.path.join(w, "ring_build.inc"), "w") as f:
     f.write("; generated: build date %s\nBUILD_CC = %d\nBUILD_YY = %d\nBUILD_MM = %d\nBUILD_DD = %d\n" % (
         d, int(d[:2]), int(d[2:4]), int(d[4:6]), int(d[6:8])))

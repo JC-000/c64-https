@@ -129,10 +129,24 @@ Targets: `make` (PRG + `build/labels.txt` + `build/c64-https.dbg`),
 `make clean` (removes `build/` only; the blob survives), `make run`,
 `make ip65-libs`, `make ip65-blob` (build if stale; does not force), `make package`,
 `make package-verify`.
-`make p384-module` (uci onchip/comb only; not part of `make`) links the P-384 verifier
+`TRUST_STORE=1 PQ_HYBRID=1` (the two shipped UCI products) define `P384_CHAIN`: the `make` link then runs
+TWICE (`tools/integration/build_verifiers.sh`), because the PRG carries the verifier file's offsets, lengths and
+SHA-256s (`p384_vf_table`, `src/p384/verifiers.s`, in `TRUST_HOOK_CODE`, never in the slot it hashes) and the slot
+floats. Pass 1 uses a same-size placeholder under `build/p384/pass1/` (deleted on success; never the final PRG
+name); the final PRG is the only `build/c64-https.prg` and it is removed if any check fails. Writes
+`build/p384/VERIFIERS-<ONCHIP|COMB>-<VERIFIERS_VERSION>.BIN` = ring | P-256 pristine slot (onchip) | P-384 slot
+image; `make verifiers` re-checks it. `VERIFIERS_VERSION` (default 0.6.1, in the flags stamp) is the only version
+string in the tree. The ring's build date needs git or `P384_BUILD_DATE=YYYYMMDD`.
+`p384_verifier_slot` (`src/p384_chain.s`, initialised data: a reloaded PRG is P256; boot and `Q` never reset it) is
+what the slot holds; anything but P256 makes `ecdsa_verify` return C=1 without entering the slot, `do_https_get`
+print `VERIFIER FILE NEEDED` and not dial, and comb's boot skip `ec_precompute_256`. `p384_slot_restore` is the
+step-4b hook. `p384_stash_leaf` copies the leaf to `$D000` and its length to `p384_stash_len` (0 = none or over
+2,048 B; the `$C000-$CFFF` ring overwrites `RING_LEN`, so the loader copies the length there).
+`tools/test_p384_chain.py` (VICE), `tools/test_p384_verifiers.py` (build, private copy).
+`make p384-module` (uci onchip/comb only; the same steps, re-run against the final PRG) links the P-384 verifier
 at the PRG's `LIB_NISTCURVES_P256_CODE` slot into `build/p384/` (slot image, ring image,
 pristine slot, JSON); `tools/test_p384_module.py` swaps it in under VICE and checks both curves.
-`make p384-ring` (needs p384-module; no PRG byte depends on it) adds chain-check phase A, `src/ring/`: strict DER walk,
+`make p384-ring` (needs p384-module) adds chain-check phase A, `src/ring/`: strict DER walk,
 SPKI binding to `tp_got`, anchors, dates, SHA-384, signature parse, behind the module bytes at `$C000` (`build/p384/p384-ring.json`).
 Interface `$CEC0-$CFFF` (`ring_iface.inc`); ZP `$0A-$0D` (resident sha2 slots, shared), `$40`, `$46-$73`; SHA-384 BSS in `$B100`.
 `tools/test_p384_ring.py` (VICE, both products; `P384_RING_IMAGE=` runs it against a stub image for red evidence).
