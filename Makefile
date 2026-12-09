@@ -541,7 +541,12 @@ LABELS := build/labels.txt
 # describes — an absent map is honest, a stale one still parses fine.
 LINK_MAP     := build/c64-https.map
 LINK_DBG     := build/c64-https.dbg
-LINK_OUTPUTS := $(PRG) $(LABELS) $(LINK_MAP) $(LINK_DBG)
+# The p384-module products describe one specific PRG (they embed its slot
+# address and pristine bytes), so they die with it: a stale set next to another
+# product's PRG would be loaded by tools/test_p384_module.py as if it matched.
+P384_OUTPUTS := $(addprefix build/p384/,p384-module.json p384-module.inc p384-module.slot \
+                    p384-module.ring p384-module.map p384-module.lbl p256-slot.pristine)
+LINK_OUTPUTS := $(PRG) $(LABELS) $(LINK_MAP) $(LINK_DBG) $(P384_OUTPUTS)
 
 .PHONY: all link run clean ip65-libs ip65-blob package package-verify package-m3-demo p384-module
 
@@ -569,7 +574,7 @@ endif
 # for. That cost me a full five-profile false FAIL while writing this.
 $(PRG): $(PRG_DEPS)
 	@mkdir -p build
-	@rm -f $@
+	@rm -f $@ $(P384_OUTPUTS)
 	$(LD65) $(LD65FLAGS) -o $@ $(ALL_OBJS) $(SIBLING_LIB_ARCHIVES)
 	# Rewrite ca65 label format `al XXXXXX .name` -> VICE format `al C:XXXX .name`
 	# so the c64-test-harness Labels.from_file() reader can parse it.
