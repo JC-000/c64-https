@@ -440,8 +440,8 @@ def sc_first_use(env):
 
 
 def sc_first_use_new_folder(env):
-    # a stick with no C64-HTTPS folder yet: the load is an empty store, the
-    # first record makes the folder, and the next GET finds the record
+    # a stick with no C64-HTTPS folder yet: the load creates it and the store
+    # is empty; the first record is saved; the next GET finds it
     dos = Dos(dirs=(t6.VOLUME,))
     r2 = Rig(env, dos)
     r2.server_key = K1
@@ -456,13 +456,35 @@ def sc_first_use_new_folder(env):
     check(dos.files.get(A_) == want[1], f"{env.name} new folder: TRUSTED-HOSTS.A")
     scr = r2.get(HOST)
     check("TRUST: KNOWN KEY" in scr, f"{env.name} new folder: second GET:\n{scr}")
-    # no stick at all: the first GET still runs, and the save says so
-    dos = Dos(dirs=())
-    r3 = Rig(env, dos)
-    r3.server_key = K1
-    scr = r3.get(HOST)
-    check("TRUST SAVE FAIL 0D" in scr and not dos.files and not dos.dirs,
-          f"{env.name} no medium: save fail not shown or something written:\n{scr}")
+
+
+def sc_no_volume_changed_key(env):
+    # THE regression guard: no volume (the stick pulled) is not first use. A
+    # recorded host whose key changed must not be fetched unprompted.
+    dos = Dos(dirs=())                      # PATH DOESN'T EXIST for open AND mkdir
+    r = Rig(env, dos)
+    r.server_key = K2
+    scr = r.get(HOST, keys=[KEY_N])
+    check("TRUST FAIL 02" in scr and "CONTINUE UNPINNED? Y/N" in scr,
+          f"{env.name} no volume: no TRUST FAIL 02 / prompt:\n{scr}")
+    check("NOT DIALLED" in scr and "connect" not in r.events and not dos.files,
+          f"{env.name} no volume: dialled or wrote: {r.events}")
+    # mixed ABSENT + NOPATH is FAIL too, as on master
+    dos = Dos()
+    dos.open_error[B_] = "PATH DOESN'T EXIST"
+    r = Rig(env, dos)
+    r.server_key = K2
+    scr = r.get(HOST, keys=[KEY_N])
+    check("TRUST FAIL 02" in scr and "NOT DIALLED" in scr and "connect" not in r.events,
+          f"{env.name} mixed absent+nopath:\n{scr}")
+    # both NOPATH but the folder exists (mkdir: FILE EXISTS): FAIL 02
+    dos = Dos()
+    dos.open_error[A_] = dos.open_error[B_] = "PATH DOESN'T EXIST"
+    r = Rig(env, dos)
+    r.server_key = K2
+    scr = r.get(HOST, keys=[KEY_N])
+    check("TRUST FAIL 02" in scr and "connect" not in r.events,
+          f"{env.name} FILE EXISTS:\n{scr}")
 
 
 def sc_match(env):
@@ -619,13 +641,12 @@ def sc_store_fail(env):
           f"{env.name} store fail: no TRUST FAIL line:\n{scr}")
     check("NOT DIALLED" in scr and "connect" not in r.events,
           f"{env.name} store fail: dialled after N: {r.events}")
-    # both slots unreadable: Y overrides one fetch, unpinned
-    dos2 = Dos()
-    dos2.open_error[A_] = dos2.open_error[B_] = "DISK ERROR"   # both slots: R_DOS
+    # no medium: Y overrides one fetch, unpinned
+    dos2 = Dos(dirs=())
     r2 = Rig(env, dos2)
     r2.server_key = K2
     scr = r2.get(HOST, keys=[KEY_Y])
-    check("TRUST FAIL 03" in scr, f"{env.name} bad store: reason not DOS:\n{scr}")
+    check("TRUST FAIL 02" in scr, f"{env.name} no medium: reason not NOPATH:\n{scr}")
     check(scr.count("** UNPINNED: KEY NOT CHECKED **") == 2,
           f"{env.name} unpinned: the banner is not shown before and after")
     check("finished" in r2.events and "get" in r2.events,
@@ -894,7 +915,7 @@ def main():
         build(args)
         env = Env(name, args)
         _ALL_RIGS.clear()
-        scenarios = [sc_first_use, sc_first_use_new_folder, sc_match, sc_changed_refused, sc_accept_exact,
+        scenarios = [sc_first_use, sc_first_use_new_folder, sc_no_volume_changed_key, sc_match, sc_changed_refused, sc_accept_exact,
                      sc_accept_other_host, sc_near_collision, sc_type_ahead,
                      sc_name_fail, sc_store_fail, sc_changed_unpinned,
                      sc_no_trust_pre, sc_interlock, sc_bank_refuses_post,

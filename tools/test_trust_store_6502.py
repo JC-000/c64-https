@@ -149,8 +149,6 @@ class Dos:
         self.extra_bytes = 0                # misbehave: send more than asked
         self.open_error = {}                # path -> status text for a READ open
         self.stale_next_read_of = None      # path: serve its pre-write content
-        self.write_open_error = None        # status text for a WRITE open
-        self.open_error_w_once = False      # first WRITE open: PATH, folder appears
         self.junk_on_open = 0               # misbehave: data bytes on OPEN
         self.prev = {}                      # path -> content before its last W|CA
         # observations
@@ -175,13 +173,7 @@ class Dos:
             if self.handle is not None:
                 self.leaked.append(self.handle)         # fm->fopen overwrites
                 self.handle = None
-            if mode & 0x02 and self.write_open_error:
-                return b"", self.write_open_error.encode(), False
             d = name.rsplit("/", 1)[0]
-            if mode & 0x02 and self.open_error_w_once:
-                self.open_error_w_once = False          # a creator raced us:
-                self.dirs.add(d)                        #  it exists NOW
-                return b"", b"PATH DOESN'T EXIST", False
             if d not in self.dirs:
                 return b"", b"PATH DOESN'T EXIST", False
             if mode & 0x08:                             # FA_CREATE_ALWAYS
@@ -537,60 +529,47 @@ def case_default_path(env):
 
 
 def case_missing_folder(env):
-    # (d) a read from a missing folder: an empty store, and nothing is created
-    for dirs, what in ((("/USB1",), "no folder"), ((), "no medium")):
-        dos = Dos(dirs=dirs)
-        m = env.machine(dos)
-        c, a = m.load("a.example")
-        check(not c and a == ts.ST_EMPTY, f"{what}: C={c} A={a} {m.state}")
-        check(m.lookup() is None, f"{what}: lookup found something")
-        check(not any(x[0] == "mkdir" for x in dos.log) and dos.dirs == set(dirs),
-              f"{what}: a load created something: {dos.log} {dos.dirs}")
-    # (b) save into a missing folder creates it, then the save succeeds
+    # both slots PATH DOESN'T EXIST: the load issues CREATE_DIR; EMPTY only
+    # if that answers plain OK (the volume is there and we made the folder)
     dos = Dos(dirs=(VOLUME,))
     m = env.machine(dos)
-    m.load("a.example")
-    m.stage(rec("a.example").pack())
-    check(not m.save(), f"save into a missing folder failed, reason {m.state[1]}")
-    check(DIR in dos.dirs, "the folder was not created")
+    c, a = m.load("a.example")
+    check(not c and a == ts.ST_EMPTY, f"missing folder: C={c} A={a} {m.state}")
+    check(m.lookup() is None and DIR in dos.dirs, "missing folder: not created / lookup")
     check([x[1] for x in dos.log if x[0] == "mkdir"] == [DIR],
           f"mkdir calls (the folder only, once): {dos.log}")
-    want = ts.save(None, None, "a.example", rec("a.example"))
-    check((0, dos.files.get(A)) == want, "folder created: TRUSTED-HOSTS.A != mirror")
-    check(dos.handle is None and not dos.leaked, "folder create left a handle open")
-    m.load("a.example")
-    check(m.state[:4] == (ts.ST_VALID, 0, 0, 1), f"reload after the folder save: {m.state}")
-    # (c) FILE EXISTS is success: the folder is there but the first open said
-    # PATH DOESN'T EXIST (a racing creator); the retry then writes
-    dos = Dos()
-    dos.open_error_w_once = True
-    m = env.machine(dos)
-    m.load("a.example")
+    sel = ts.select(ts.R_NOPATH, ts.R_NOPATH, mkdir_ok=True)
+    check(sel.state == ts.ST_EMPTY, "mirror disagrees")
     m.stage(rec("a.example").pack())
-    check(not m.save(), f"save over FILE EXISTS failed, reason {m.state[1]}")
-    check([x[1] for x in dos.log if x[0] == "mkdir"] == [DIR]
-          and dos.log.count(("open", (A, 0x0A))) == 2, f"FILE EXISTS retry: {dos.log}")
-    check((0, dos.files.get(A)) == want, "FILE EXISTS: TRUSTED-HOSTS.A != mirror")
-    # a missing parent (no stick): the mkdir fails, one try, no retry, a refusal
+    check(not m.save(), f"first save after the load's mkdir failed, reason {m.state[1]}")
+    want = ts.save(None, None, "a.example", rec("a.example"))
+    check((0, dos.files.get(A)) == want, "folder created at load: TRUSTED-HOSTS.A != mirror")
+    check(dos.handle is None and not dos.leaked, "left a handle open")
+    m.load("a.example")
+    check(m.state[:4] == (ts.ST_VALID, 0, 0, 1), f"reload: {m.state}")
+    # no volume: the mkdir answers PATH DOESN'T EXIST -> FAIL NOPATH (master's result)
     dos = Dos(dirs=())
     m = env.machine(dos)
-    m.load("a.example")
-    m.stage(rec("a.example").pack())
-    check(m.save() and m.state[1] == ts.R_WRITE, f"no medium: {m.state}")
-    check(len([x for x in dos.log if x[0] == "mkdir"]) == 1
-          and dos.log.count(("open", (A, 0x0A))) == 2 and not dos.files
-          and not dos.dirs, f"no medium: {dos.log}")
-    # any other write-open failure: the mkdir is tried (the folder exists, so
-    # it answers FILE EXISTS), the second open fails the same way, once each
+    c, a = m.load("a.example")
+    check(c and a == ts.ST_FAIL and m.state[1] == ts.R_NOPATH and not dos.dirs,
+          f"no volume: {m.state} {dos.log}")
+    check([x[1] for x in dos.log if x[0] == "mkdir"] == [DIR], f"no volume mkdir: {dos.log}")
+    # FILE EXISTS (the folder exists, yet both opens said NOPATH): FAIL NOPATH
     dos = Dos()
-    dos.write_open_error = "DISK ERROR"
+    dos.open_error[A] = dos.open_error[B] = "PATH DOESN'T EXIST"
+    m = env.machine(dos)
+    c, a = m.load("a.example")
+    check(c and a == ts.ST_FAIL and m.state[1] == ts.R_NOPATH, f"FILE EXISTS: {m.state}")
+    check(len([x for x in dos.log if x[0] == "mkdir"]) == 1, f"FILE EXISTS: {dos.log}")
+    # a save never creates the folder: the folder deleted after a good load
+    dos = Dos()
     m = env.machine(dos)
     m.load("a.example")
     m.stage(rec("a.example").pack())
-    check(m.save() and m.state[1] == ts.R_WRITE
-          and len([x for x in dos.log if x[0] == "mkdir"]) == 1
-          and dos.log.count(("open", (A, 0x0A))) == 2
-          and dos.dirs == {VOLUME, DIR}, f"DISK ERROR on open: {dos.log}")
+    dos.dirs.discard(DIR)
+    c = m.save()
+    check(c and not any(x[0] == "mkdir" for x in dos.log) and DIR not in dos.dirs
+          and not dos.files, f"save with the folder gone: {m.state} {dos.log}")
 
 
 def case_save_roundtrip(env):
@@ -682,8 +661,21 @@ def case_fail_closed(env):
         sel = ts.select(files.get(A), files.get(B))
         check(sel.state == ts.ST_FAIL and sel.reason == reason, f"{name}: mirror disagrees")
         check(m.lookup() is None, f"{name}: lookup after FAIL")
-    # no medium / no folder reads as an empty store (case_missing_folder);
-    # a valid slot beside a NOPATH open still fails closed (below)
+    m = env.machine(Dos(dirs=()))                        # no medium: the mkdir fails too
+    c, a = m.load("a.example")
+    check(c and m.state[1] == ts.R_NOPATH, f"no path: {m.state}")
+    sel = ts.select(ts.R_NOPATH, ts.R_NOPATH)
+    check(sel.state == ts.ST_FAIL and sel.reason == ts.R_NOPATH, "no path: mirror disagrees")
+    for slots, what in (((None, ts.R_NOPATH), "absent + nopath"),
+                        ((ts.R_NOPATH, None), "nopath + absent")):    # mixed: master's FAIL
+        dos = Dos()
+        for path, st_ in zip((A, B), slots):
+            if st_ == ts.R_NOPATH:
+                dos.open_error[path] = "PATH DOESN'T EXIST"
+        m = env.machine(dos)
+        c, a = m.load("a.example")
+        check(c and a == ts.ST_FAIL and m.state[1] == ts.R_NOPATH, f"{what}: {m.state}")
+        check(not any(x[0] == "mkdir" for x in dos.log), f"{what}: mkdir tried")
     dos = Dos({A: good})
     dos.read_error_on = (A, 5)                           # stale OK, short read
     m = env.machine(dos)
@@ -869,9 +861,7 @@ def case_save_refusals(env):
     m = env.machine(Dos())
     m.load("a.example")
     check(m.save() and m.state[1] == ts.R_NOTREADY, "save with nothing staged")
-    flip = bytearray(st(3, "a.example"))
-    flip[30] ^= 1
-    m = env.machine(Dos({A: bytes(flip), B: bytes(flip)}))
+    m = env.machine(Dos(dirs=()))
     m.load("a.example")
     m.stage(rec("a.example").pack())
     check(m.save() and m.state[1] == ts.R_NOTREADY, "save after a FAIL load")

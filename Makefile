@@ -293,12 +293,15 @@ UCI_SRCS    := src/net/uci/net.s src/net/uci/uci_cmd.s src/net/uci/net_manifest.
 # src/net/uci/trust_store.s + uci_dos.s). TRUST_STORE=1 links it; unset, the
 # build is byte-identical to one that has never heard of it. UCI-only: ip65
 # has no DOS target. TRUST_STORE_DIR is where TRUSTED-HOSTS.A / .B live (the
-# program creates that last folder on a first save), on persistent media
+# program creates that last folder when a load finds none), on persistent media
 # (never /Temp, a RAM disk). The path reaches ca65 through
 # build/https_host.inc, like the other build-time strings.
 TRUST_STORE ?=
 TRUST_STORE_DIR ?= /USB1/C64-HTTPS
 TRUST_STORE_SRCS := src/net/uci/uci_dos.s src/net/uci/trust_store.s src/net/uci/trust_policy.s
+ifneq ($(filter command line environment,$(origin TRUST_STORE_PATH)),)
+$(error TRUST_STORE_PATH is derived from TRUST_STORE_DIR; do not set it)
+endif
 TRUST_STORE_PATH :=
 ifeq ($(TRUST_STORE),1)
 ifneq ($(BACKEND),uci)
