@@ -4,10 +4,31 @@
 ; session (the TCP ring is dead by then) together with the P-384 module's own
 ; 378 B (MUL_CODE + P-384 rodata), and is entered once per check:
 ;
-;   preconditions   SEI, $01 = $34 (RAM under I/O and ROMs: the stash at $D000
-;                   is readable), the resident SHA-256 present, the
-;                   input fields below filled. Nothing here touches the stack
-;                   beyond the JSR and a handful of nested calls.
+;   preconditions SEI, CLD (decimal clear: the bounds arithmetic is ADC/SBC
+;                   and the ring does not clear D itself; with D set the result
+;                   is wrong or the call fails -- tools/test_p384_ring.py [C]),
+;                   $01 = $34 (RAM under I/O and ROMs: the stash at $D000 is
+;                   readable), the resident SHA-256 present, the input fields
+;                   below filled. RAM vectors at $FFFA-$FFFF must point at an
+;                   RTI-safe handler: with $01 = $34 the KERNAL is out. That is
+;                   true only under PQ_HYBRID=1 (the ML-KEM copy at $E000 puts
+;                   RAM vectors there); on any other build SEI is the only
+;                   protection and NMI must not fire. Stack: the JSR plus a few
+;                   nested calls.
+;   caller duties   * the stash must be byte-identical to the certificate the
+;                     key scanner hashed, written after Decaps (the stash is in
+;                     $D000; nothing may re-use it before phase A);
+;                   * tp_got must be this connection's (the scanner's hash of
+;                     the same bytes), not a stored one;
+;                   * nothing may have set up the P-384 module's BSS in $B100
+;                     before phase A (the compact SHA-384 lives there), and
+;                     the loader must not buffer anything in $C000-$CFFF;
+;                   * read r / s / H / Qx||Qy ONLY on RV_CONTINUE: on any other
+;                     verdict they hold stale or partial bytes;
+;                   * kind 1 (P-256 anchor) feeds the resident ecdsa_verify_256,
+;                     which wants the LAST 32 B of r and of s, the 32 B digest
+;                     and the 64 B Qx||Qy at RING_QX: it is not the module's
+;                     struct layout.
 ;   entry           ring_phase_a   (first byte of the code that follows the
 ;                                   module's bytes; address in p384-ring.json)
 ;   postconditions  RING_VERDICT / RING_REASON set. On CONTINUE the verify
