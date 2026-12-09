@@ -88,7 +88,8 @@ LABELS = REPO / "build" / "labels.txt"
 PROFILE = shlex.split(os.environ.get(
     "C64_TS_PROFILE", "BACKEND=uci USE_NISTCURVES_ONCHIP=1 TRUST_STORE=1"))
 CERTIFIES = "the trust store's 6502 load/save logic (#155 phase 2)"
-DIR = "/USB1"
+VOLUME = "/USB1"
+DIR = "/USB1/C64-HTTPS"        # the build default (Makefile TRUST_STORE_DIR)
 
 # Opcodes the store's path uses beyond the interpreter's NMOS subset.
 cpu_mod.OPCODES.update({
@@ -126,7 +127,7 @@ class Dos:
 
     def __init__(self, files=None, dirs=None):
         self.files = dict(files or {})      # path -> bytes (durable)
-        self.dirs = set((DIR,) if dirs is None else dirs)
+        self.dirs = set((VOLUME, DIR) if dirs is None else dirs)
         self.state = ST_IDLE
         self.new_command = False
         self.error_busy = False
@@ -187,6 +188,14 @@ class Dos:
                 self.handle = [name, mode, bytearray(data), 0]
             else:
                 return b"", b"FILE DOESN'T EXIST", False
+        elif op == 0x16:                                # CREATE_DIR
+            path = c[2:].decode("latin1")               # absolute, no terminator
+            self.log.append(("mkdir", path))
+            if path in self.dirs:
+                return b"", b"FILE EXISTS", False
+            if path.rsplit("/", 1)[0] not in self.dirs:
+                return b"", b"PATH DOESN'T EXIST", False
+            self.dirs.add(path)
         elif op == 0x03:                                # CLOSE_FILE
             self.log.append(("close", self.handle[0] if self.handle else None))
             if self.handle is None:
@@ -458,7 +467,7 @@ PASSED = 0
 FAILED = []
 SPKI_1 = hashlib.sha256(b"key one").digest()
 SPKI_2 = hashlib.sha256(b"key two").digest()
-A, B = f"{DIR}/TRUST.A", f"{DIR}/TRUST.B"
+A, B = f"{DIR}/TRUSTED-HOSTS.A", f"{DIR}/TRUSTED-HOSTS.B"
 
 
 def check(cond, what):
@@ -504,6 +513,65 @@ def case_empty(env):
     check(len(closes) >= 1 and m.dos.handle is None, "empty: a handle left open")
 
 
+def case_default_path(env):
+    # the Makefile default: /USB1/C64-HTTPS/TRUSTED-HOSTS.A / .B
+    check(A == "/USB1/C64-HTTPS/TRUSTED-HOSTS.A" and B == "/USB1/C64-HTTPS/TRUSTED-HOSTS.B",
+          f"slot paths {A} {B}")
+    dos = Dos()
+    m = env.machine(dos)
+    m.load("a.example")
+    opened = [x[1][0] for x in dos.log if x[0] == "open"]
+    check(opened[:2] == [A, B], f"load opened {opened}, want the default A then B")
+    check(not any(x[0] == "mkdir" for x in dos.log), "a load made a directory")
+    m.stage(rec("a.example").pack())
+    check(not m.save() and A in dos.files, "save into the default folder")
+    check(not any(x[0] == "mkdir" for x in dos.log), "save mkdir'd a folder that exists")
+
+
+def case_missing_folder(env):
+    # both slots PATH DOESN'T EXIST: the load issues CREATE_DIR; EMPTY only
+    # if that answers plain OK (the volume is there and we made the folder)
+    dos = Dos(dirs=(VOLUME,))
+    m = env.machine(dos)
+    c, a = m.load("a.example")
+    check(not c and a == ts.ST_EMPTY, f"missing folder: C={c} A={a} {m.state}")
+    check(m.lookup() is None and DIR in dos.dirs, "missing folder: not created / lookup")
+    check([x[1] for x in dos.log if x[0] == "mkdir"] == [DIR],
+          f"mkdir calls (the folder only, once): {dos.log}")
+    sel = ts.select(ts.R_NOPATH, ts.R_NOPATH, mkdir_ok=True)
+    check(sel.state == ts.ST_EMPTY, "mirror disagrees")
+    m.stage(rec("a.example").pack())
+    check(not m.save(), f"first save after the load's mkdir failed, reason {m.state[1]}")
+    want = ts.save(None, None, "a.example", rec("a.example"))
+    check((0, dos.files.get(A)) == want, "folder created at load: TRUSTED-HOSTS.A != mirror")
+    check(dos.handle is None and not dos.leaked, "left a handle open")
+    m.load("a.example")
+    check(m.state[:4] == (ts.ST_VALID, 0, 0, 1), f"reload: {m.state}")
+    # no volume: the mkdir answers PATH DOESN'T EXIST -> FAIL NOPATH (master's result)
+    dos = Dos(dirs=())
+    m = env.machine(dos)
+    c, a = m.load("a.example")
+    check(c and a == ts.ST_FAIL and m.state[1] == ts.R_NOPATH and not dos.dirs,
+          f"no volume: {m.state} {dos.log}")
+    check([x[1] for x in dos.log if x[0] == "mkdir"] == [DIR], f"no volume mkdir: {dos.log}")
+    # FILE EXISTS (the folder exists, yet both opens said NOPATH): FAIL NOPATH
+    dos = Dos()
+    dos.open_error[A] = dos.open_error[B] = "PATH DOESN'T EXIST"
+    m = env.machine(dos)
+    c, a = m.load("a.example")
+    check(c and a == ts.ST_FAIL and m.state[1] == ts.R_NOPATH, f"FILE EXISTS: {m.state}")
+    check(len([x for x in dos.log if x[0] == "mkdir"]) == 1, f"FILE EXISTS: {dos.log}")
+    # a save never creates the folder: the folder deleted after a good load
+    dos = Dos()
+    m = env.machine(dos)
+    m.load("a.example")
+    m.stage(rec("a.example").pack())
+    dos.dirs.discard(DIR)
+    c = m.save()
+    check(c and not any(x[0] == "mkdir" for x in dos.log) and DIR not in dos.dirs
+          and not dos.files, f"save with the folder gone: {m.state} {dos.log}")
+
+
 def case_save_roundtrip(env):
     dos = Dos()
     m = env.machine(dos)
@@ -512,8 +580,8 @@ def case_save_roundtrip(env):
     c = m.save()
     check(not c, f"save into EMPTY failed, reason {m.state[1]}")
     want = ts.save(None, None, "github.com", rec("anything", SPKI_1))
-    check((0, dos.files.get(A)) == want, "save into EMPTY: TRUST.A != mirror")
-    check(B not in dos.files, "save into EMPTY touched TRUST.B")
+    check((0, dos.files.get(A)) == want, "save into EMPTY: TRUSTED-HOSTS.A != mirror")
+    check(B not in dos.files, "save into EMPTY touched TRUSTED-HOSTS.B")
     check(m.state[0] == ts.ST_NONE and m.r8("ts_found") == 0 and m.lookup() is None,
           f"after save the loaded state must be cleared: {m.state}")
     m.load("github.com")
@@ -541,7 +609,7 @@ def case_ping_pong_and_replace(env):
     m.stage(rec("b.example", SPKI_2).pack())
     check(not m.save(), "second save failed")
     want = ts.save(st(1, "a.example"), None, "b.example", rec("b.example", SPKI_2))
-    check((1, dos.files.get(B)) == want, "ping-pong: TRUST.B != mirror")
+    check((1, dos.files.get(B)) == want, "ping-pong: TRUSTED-HOSTS.B != mirror")
     check(dos.files[A] == st(1, "a.example"), "ping-pong rewrote the loaded slot")
     # replace a.example in place: goes back to A, generation 3, still 2 records
     m = env.machine(dos)
@@ -553,7 +621,7 @@ def case_ping_pong_and_replace(env):
     gen, recs = ts.decode(dos.files[A])
     check(gen == 3 and len(recs) == 2 and recs[0].spki == SPKI_2,
           f"replace: gen {gen}, {len(recs)} records")
-    check((0, dos.files[A]) == want, "replace: TRUST.A != mirror")
+    check((0, dos.files[A]) == want, "replace: TRUSTED-HOSTS.A != mirror")
 
 
 def case_newer_and_wrap(env):
@@ -593,9 +661,21 @@ def case_fail_closed(env):
         sel = ts.select(files.get(A), files.get(B))
         check(sel.state == ts.ST_FAIL and sel.reason == reason, f"{name}: mirror disagrees")
         check(m.lookup() is None, f"{name}: lookup after FAIL")
-    m = env.machine(Dos(dirs=()))                        # no medium / no dir
+    m = env.machine(Dos(dirs=()))                        # no medium: the mkdir fails too
     c, a = m.load("a.example")
     check(c and m.state[1] == ts.R_NOPATH, f"no path: {m.state}")
+    sel = ts.select(ts.R_NOPATH, ts.R_NOPATH)
+    check(sel.state == ts.ST_FAIL and sel.reason == ts.R_NOPATH, "no path: mirror disagrees")
+    for slots, what in (((None, ts.R_NOPATH), "absent + nopath"),
+                        ((ts.R_NOPATH, None), "nopath + absent")):    # mixed: master's FAIL
+        dos = Dos()
+        for path, st_ in zip((A, B), slots):
+            if st_ == ts.R_NOPATH:
+                dos.open_error[path] = "PATH DOESN'T EXIST"
+        m = env.machine(dos)
+        c, a = m.load("a.example")
+        check(c and a == ts.ST_FAIL and m.state[1] == ts.R_NOPATH, f"{what}: {m.state}")
+        check(not any(x[0] == "mkdir" for x in dos.log), f"{what}: mkdir tried")
     dos = Dos({A: good})
     dos.read_error_on = (A, 5)                           # stale OK, short read
     m = env.machine(dos)
@@ -853,7 +933,7 @@ def case_read_cap(env):
           "bytes stored past the read request")
 
 
-CASES = [case_empty, case_save_roundtrip, case_ping_pong_and_replace,
+CASES = [case_empty, case_default_path, case_missing_folder, case_save_roundtrip, case_ping_pong_and_replace,
          case_newer_and_wrap, case_fail_closed, case_torn_slot_falls_back,
          case_other_slot_open_failure_fails_closed, case_stage_and_failed_save,
          case_stale_read_back, case_junk_reply_on_open,

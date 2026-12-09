@@ -1,4 +1,4 @@
-"""The trust rigs' TRUST.A / TRUST.B files, through c64-test-harness storage (#155).
+"""The trust rigs' TRUSTED-HOSTS.A / TRUSTED-HOSTS.B files, through c64-test-harness storage (#155).
 
 rig_trust_store.py and rig_trust_policy.py read, write and delete the store
 files on the device's removable volume. They do it only through the
@@ -13,7 +13,7 @@ image's directory is somewhere the device can write. ``select_store_dir``
 does that:
 
 * the directory must be ``/<volume>/c64https-test`` -- the rigs delete
-  TRUST.A / TRUST.B there and remove the directory, so they refuse any
+  TRUSTED-HOSTS.A / TRUSTED-HOSTS.B there and remove the directory, so they refuse any
   directory a real store could live in;
 * an explicit ``TRUST_STORE_DIR`` in the environment wins, and must be the
   image's directory (otherwise the C64 writes one place and the rig reads
@@ -27,9 +27,9 @@ store" -- COULD NOT RUN, exit 2. A C64U with no medium (``['Flash',
 held, FTP unreachable, a transfer failure) is a real failure, never
 reported as a missing volume.
 
-``check_only_ours`` refuses a directory holding anything but TRUST.A /
-TRUST.B. Listings omit hidden names (a leading ``.``, or the hidden
-attribute), so TRUST.P -- which a TRUST_BUNDLE build reads -- is also
+``check_only_ours`` refuses a directory holding anything but TRUSTED-HOSTS.A /
+TRUSTED-HOSTS.B. Listings omit hidden names (a leading ``.``, or the hidden
+attribute), so TRUSTED-HOSTS.P -- which a TRUST_BUNDLE build reads -- is also
 probed by name; a hidden file is caught only when ``storage_rmdir``
 refuses the directory, and is reported, never forced.
 """
@@ -50,10 +50,10 @@ from c64_test_harness import (
 )
 
 TEST_DIR_NAME = "c64https-test"
-OURS = ("TRUST.A", "TRUST.B")
+OURS = ("TRUSTED-HOSTS.A", "TRUSTED-HOSTS.B")
 #: Read by the image when present (TRUST_BUNDLE=1), so it must not be.
-PROBED = ("TRUST.P",)
-SLOT_SUFFIX = "/TRUST."
+PROBED = ("TRUSTED-HOSTS.P",)
+SLOT_SUFFIX = "/TRUSTED-HOSTS."
 
 
 class StoreUnavailable(Exception):
@@ -88,7 +88,7 @@ def _vols(names) -> str:
 
 
 def image_dir(store_path: str) -> str:
-    """The directory of an image's slot path ``/<vol>/c64https-test/TRUST.``.
+    """The directory of an image's slot path ``/<vol>/c64https-test/TRUSTED-HOSTS.``.
 
     Raises StoreUnavailable for any other shape (no volume, not the
     dedicated test directory)."""
@@ -100,7 +100,7 @@ def image_dir(store_path: str) -> str:
     if len(parts) != 3 or parts[0] != "" or not parts[1] or parts[2] != TEST_DIR_NAME:
         raise StoreUnavailable(
             f"the image stores at {store_path!r}; the trust rigs only run against "
-            f"TRUST_STORE_DIR=/<volume>/{TEST_DIR_NAME} (they delete TRUST.A/TRUST.B there)")
+            f"TRUST_STORE_DIR=/<volume>/{TEST_DIR_NAME} (they delete TRUSTED-HOSTS.A/TRUSTED-HOSTS.B there)")
     return d
 
 
@@ -138,11 +138,11 @@ def select_store_dir(host: str, store_path: str, explicit: str | None = None) ->
 
 
 class TrustFiles:
-    """TRUST.A / TRUST.B in one test directory, via the harness storage API."""
+    """TRUSTED-HOSTS.A / TRUSTED-HOSTS.B in one test directory, via the harness storage API."""
 
     def __init__(self, host: str, directory: str) -> None:
         self.host, self.dir = host, directory
-        self.a, self.b = f"{directory}/TRUST.A", f"{directory}/TRUST.B"
+        self.a, self.b = f"{directory}/TRUSTED-HOSTS.A", f"{directory}/TRUSTED-HOSTS.B"
 
     def get(self, path: str) -> bytes | None:
         """The file's bytes, or None when it does not exist. Every other
@@ -175,7 +175,7 @@ class TrustFiles:
 
     def check_only_ours(self) -> None:
         """StoreUnavailable if the directory exists and holds anything but
-        TRUST.A / TRUST.B (visible entries, or TRUST.P by name)."""
+        TRUSTED-HOSTS.A / TRUSTED-HOSTS.B (visible entries, or TRUSTED-HOSTS.P by name)."""
         try:
             names = [e.name for e in storage_list_dir(self.host, self.dir)]
         except FileNotFoundError:
@@ -187,7 +187,14 @@ class TrustFiles:
         if foreign:
             raise StoreUnavailable(
                 f"{self.dir} holds files that are not the rig's: {foreign}; "
-                "move them away (the rig deletes TRUST.A/TRUST.B and removes the directory)")
+                "move them away (the rig deletes TRUSTED-HOSTS.A/TRUSTED-HOSTS.B and removes the directory)")
+
+    def dir_exists(self) -> bool:
+        try:
+            storage_list_dir(self.host, self.dir)
+        except FileNotFoundError:
+            return False
+        return True
 
     def ensure_dir(self) -> bool:
         """Create the test directory if missing; True if it was created."""
@@ -219,10 +226,10 @@ class TrustFiles:
 
 
 def clean_up(store: "TrustFiles | None") -> tuple[int, str]:
-    """End of run: delete TRUST.A/B and remove the directory, under the lock.
+    """End of run: delete TRUSTED-HOSTS.A/B and remove the directory, under the lock.
 
     Returns ``(0, msg)`` when done and ``(1, msg)`` otherwise: a cleanup
-    failure leaves TRUST.A/B behind, and leftovers here were written during
+    failure leaves TRUSTED-HOSTS.A/B behind, and leftovers here were written during
     the run (see StoreLeftovers) -- neither may exit 0. Leftovers are
     reported, never forced."""
     if store is None:

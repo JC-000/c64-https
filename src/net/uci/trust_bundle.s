@@ -1,7 +1,7 @@
 ; src/net/uci/trust_bundle.s — check the signed trust bundle (#155 phase 2, L3)
 ;
 ; TRUST_BUNDLE=1 (needs TRUST_STORE=1, UCI only). The bundle is a separate
-; file, TRUST_STORE_DIR/TRUST.P, in tools/trust_bundle.py's format v1:
+; file, TRUST_STORE_DIR/TRUSTED-HOSTS.P, in tools/trust_bundle.py's format v1:
 ;
 ;   header   8 B   "C6TB", version $01, generation u16 LE, N (0..32)
 ;   records  N x 64 B, the store's record layout, strictly ascending by
@@ -340,7 +340,7 @@ tb_code_end:
 .assert tb_code_end <= __P256_SCRATCH_UNION_START__ .or tb_code_start >= __P256_SCRATCH_UNION_START__ + __P256_SCRATCH_UNION_SIZE__, lderror, "trust_bundle runs inside P256_SCRATCH_UNION: ecdsa_verify would overwrite it"
 
 .segment "TRUST_POLICY_BSS"
-tb_loaded:  .res 1              ; != 0: trust_pre read TRUST.P into the ring
+tb_loaded:  .res 1              ; != 0: trust_pre read TRUSTED-HOSTS.P into the ring
 tb_noted:   .res 1              ; != 0: "NO BUNDLE" already shown this boot
 tb_verdict: .res 1              ; TB_V_*, for the bytes hashed to tb_digest
 tb_digest:  .res TP_HASH_LEN

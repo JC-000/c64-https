@@ -29,7 +29,12 @@
 ;                       before the next lookup or save.
 ;
 ; Fail-closed (S3 §4.3): the store is usable only if one slot validates or
-; BOTH slots are FILE DOESN'T EXIST (EMPTY). One valid slot is VALID only
+; BOTH slots are FILE DOESN'T EXIST (EMPTY), or both are PATH DOESN'T EXIST
+; and a CREATE_DIR of the store folder, issued right there in the load,
+; answers plain OK (EMPTY: we made it, so it is empty and the volume is
+; there). PATH DOESN'T EXIST also means "no volume", so any other answer
+; (PATH DOESN'T EXIST, FILE EXISTS, a timeout) is FAIL NOPATH, and a mixed
+; ABSENT + NOPATH is FAIL. A save never creates the folder. One valid slot is VALID only
 ; beside a slot that is absent or damaged the way a torn save damages it
 ; (FORMAT, CHECKSUM); the damaged slot is the one the next save
 ; overwrites. Everything else is FAIL: no medium, a DOS or read error on
@@ -70,6 +75,8 @@
 .export ts_read_file
 
 TS_BUF          = tcp_recv_buf
+TS_DIR_LEN      = .strlen(TRUST_STORE_DIR_STR)  ; ts_name[TS_DIR_LEN] is the '/'
+.assert .strlen(TRUST_STORE_PATH_STR) > TS_DIR_LEN && .strat(TRUST_STORE_PATH_STR, TS_DIR_LEN) = '/', error, "TRUST_STORE_PATH_STR must be TRUST_STORE_DIR_STR + '/' + name"
 FA_READ         = $01
 FA_WRITE_NEW    = $0A           ; FA_WRITE | FA_CREATE_ALWAYS: empties it
 
@@ -391,10 +398,11 @@ ts_scan:
 @neither:
         lda ts_slot_st          ; neither valid: EMPTY only if both absent
         cmp #TS_SLOT_ABSENT
-        bne ts_fail
+        bne @nopath
         lda ts_slot_st+1
         cmp #TS_SLOT_ABSENT
         bne ts_fail
+@empty:
         lda #$00
         sta ts_gen
         sta ts_gen+1
@@ -404,6 +412,19 @@ ts_scan:
         sta ts_state
         clc
         rts
+@nopath:
+        cmp #TS_R_NOPATH        ; both slots NOPATH: no folder, or no volume
+        bne @jf
+        lda ts_slot_st+1
+        cmp #TS_R_NOPATH
+        bne @np_fail            ; mixed: NOPATH, as master
+        lda ts_staged           ; a save's re-scan never creates the folder
+        bne @np_fail
+        jsr ts_mkdir            ; only a plain OK proves the volume is there
+        bcc @empty
+@np_fail:
+        lda #TS_R_NOPATH
+@jf:    jmp ts_fail
 @take_a:
         ldx #0                  ; TS_BUF holds B's attempt: read A again
         jsr ts_read_slot
@@ -493,7 +514,7 @@ ts_read_slot:
 ts_rts: rts
 
 ; ts_read_file — X = the file's letter - 'A' (a slot, or the trust
-; bundle's TRUST.P), A/Y = the most bytes to read. Reads the file into
+; bundle's TRUSTED-HOSTS.P), A/Y = the most bytes to read. Reads the file into
 ; TS_BUF, dos_cnt = the bytes read. Out: A = TS_SLOT_OK with Z set, or
 ; TS_SLOT_ABSENT / TS_R_NOPATH / TS_R_DOS / TS_R_IO with Z clear.
 ts_read_file:
@@ -504,7 +525,7 @@ ts_read_file:
         ldx #>ts_name
         ldy #FA_READ
         jsr dos_open
-        bcs @open_failed
+        bcs ts_open_err
         lda ts_size
         sta dos_len
         lda ts_size+1
@@ -521,7 +542,9 @@ ts_read_file:
         rts
 @io:    lda #TS_R_IO
         rts
-@open_failed:
+; ts_open_err — a dos_open just failed. A = TS_SLOT_ABSENT / TS_R_NOPATH /
+; TS_R_DOS (never zero).
+ts_open_err:
         ; "FILE DOESN'T EXIST" / "PATH DOESN'T EXIST": [0] and [5] tell
         ; them apart from each other and from every other string in
         ; FileSystem::get_error_string(). No line at all is a timeout.
@@ -541,6 +564,20 @@ ts_read_file:
         lda #TS_SLOT_ABSENT
         rts
 @dos:   lda #TS_R_DOS
+        rts
+
+; ts_mkdir — CREATE_DIR for the store folder: ts_name cut at the '/' before
+; the file name for the call (dos_open, mode 0). Out: C=0 only for plain
+; "00,OK" (created). C=1: "FILE EXISTS", "PATH DOESN'T EXIST", a timeout.
+ts_mkdir:
+        lda #$00
+        sta ts_name+TS_DIR_LEN
+        tay                     ; mode 0
+        lda #<ts_name
+        ldx #>ts_name
+        jsr dos_open
+        lda #'/'                ; (C is untouched)
+        sta ts_name+TS_DIR_LEN
         rts
 
 ; ts_set_name — X = slot: name the file, ts_cur2 = 2 * slot.

@@ -88,11 +88,11 @@ generation floor enter a build:
     python3 tools/trust_bundle.py inc --key ~/keys/c64-bundle.pem --floor 1 \\
         -o ~/keys/c64-bundle.inc            # public key + floor; safe to share
     python3 tools/trust_bundle.py build --key ~/keys/c64-bundle.pem \\
-        --generation 1 -o TRUST.P en.wikipedia.org github.com
+        --generation 1 -o TRUSTED-HOSTS.P en.wikipedia.org github.com
     make BACKEND=uci ... TRUST_STORE=1 TRUST_BUNDLE=1 \\
         TRUST_BUNDLE_KEY_INC=~/keys/c64-bundle.inc
 
-Copy TRUST.P to TRUST_STORE_DIR (default /USB1). Raise --floor and
+Copy TRUSTED-HOSTS.P to TRUST_STORE_DIR (default /USB1/C64-HTTPS). Raise --floor and
 --generation together whenever an older bundle must stop being accepted.
 A release (`make package`, TRUST_RELEASE=1) refuses the tree's TEST-ONLY key
 by its .inc tokens, by its IS_TEST_ONLY flag and by the assembled bytes

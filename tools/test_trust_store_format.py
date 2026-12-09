@@ -190,6 +190,18 @@ def test_one_valid_slot_beside_an_open_failure_fails_closed():
         assert ts.select(good, other).state == ts.ST_VALID
 
 
+def test_no_folder_is_empty_only_when_the_mkdir_made_it():
+    for st in ((None, None),):
+        assert ts.select(*st).state == ts.ST_EMPTY
+    both = (ts.R_NOPATH, ts.R_NOPATH)
+    assert ts.select(*both, mkdir_ok=True).state == ts.ST_EMPTY
+    sel = ts.select(*both)                       # no volume / FILE EXISTS
+    assert (sel.state, sel.reason) == (ts.ST_FAIL, ts.R_NOPATH)
+    for st in ((None, ts.R_NOPATH), (ts.R_NOPATH, None)):   # mixed: master's FAIL
+        sel = ts.select(*st, mkdir_ok=True)
+        assert (sel.state, sel.reason) == (ts.ST_FAIL, ts.R_NOPATH), (st, sel)
+
+
 def test_fail_closed_cases():
     corrupt = bytearray(store(1, "a.example"))
     corrupt[-1] ^= 1

@@ -102,12 +102,12 @@ DeviceLock, so a rig only has to build its client the default way (no
 `write_mem_query_threshold`, no `temp_hygiene=False`) inside the lock.
 
 Files on the device's volumes go through the harness's `storage_*` API,
-never a private FTP session. The two trust rigs keep TRUST.A / TRUST.B in
+never a private FTP session. The two trust rigs keep TRUSTED-HOSTS.A / TRUSTED-HOSTS.B in
 `/<volume>/c64https-test` (the image's `TRUST_STORE_DIR`) via
 `_trust_storage.py`: the volume must be in `storage_writable_volumes()`,
 and an explicit `TRUST_STORE_DIR` must match the image. A device with no
 such volume — a C64U with no medium lists only `Flash` and `Temp` — a
-directory holding anything but TRUST.A/B (listed, or TRUST.P probed by
+directory holding anything but TRUSTED-HOSTS.A/B (listed, or TRUSTED-HOSTS.P probed by
 name, since listings omit hidden names), or one that cannot be removed
 because of hidden entries (`.DS_Store`, `._*`; setup proves it removable)
 is COULD NOT RUN, exit 2, before anything on it is touched. Any other

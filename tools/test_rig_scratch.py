@@ -178,7 +178,7 @@ def _run_to_lock(modname: str, labels_text: str | None = None):
         patch("MENU_MODE", False)
         # the trust rigs: the fake PRG carries no store path to read.
         if hasattr(mod, "image_store_path"):
-            patch("image_store_path", lambda prg, L: "/USB1/c64https-test/TRUST.")
+            patch("image_store_path", lambda prg, L: "/USB1/c64https-test/TRUSTED-HOSTS.")
         if orig_bind is not None:
             patch("_try_bind", lambda ip, port: orig_bind("127.0.0.1", 0))
         try:

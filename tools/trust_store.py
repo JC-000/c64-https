@@ -21,7 +21,7 @@ nothing else changed, first 16 bytes -- exactly what the 6502 does.
 
 CLI::
 
-    python3 tools/trust_store.py dump TRUST.A [TRUST.B]
+    python3 tools/trust_store.py dump TRUSTED-HOSTS.A [TRUSTED-HOSTS.B]
     python3 tools/trust_store.py key github.com
 """
 from __future__ import annotations
@@ -245,8 +245,12 @@ class Selection:
     slot_st: tuple = (0, 0)
 
 
-def select(slot_a, slot_b) -> Selection:
-    """The 6502's ts_scan, over two slot contents (see slot_result)."""
+def select(slot_a, slot_b, mkdir_ok=False) -> Selection:
+    """The 6502's ts_scan, over two slot contents (see slot_result).
+
+    Both slots NOPATH is EMPTY only if the CREATE_DIR the scan then issues
+    answers plain OK (mkdir_ok): PATH DOESN'T EXIST also means "no volume",
+    and FILE EXISTS contradicts the opens. Otherwise it is FAIL NOPATH."""
     st = (slot_result(slot_a), slot_result(slot_b))
     slots = (slot_a, slot_b)
     if st[0] == SLOT_OK and st[1] == SLOT_OK:
@@ -260,7 +264,7 @@ def select(slot_a, slot_b) -> Selection:
         other = st[pick ^ 1]
         if other not in TOLERABLE:
             return Selection(ST_FAIL, other, slot_st=st)
-    elif st == (SLOT_ABSENT, SLOT_ABSENT):
+    elif st == (SLOT_ABSENT, SLOT_ABSENT) or (st == (R_NOPATH, R_NOPATH) and mkdir_ok):
         return Selection(ST_EMPTY, slot=1, gen=0, records=[], slot_st=st)
     else:
         reason = st[0] if st[0] != SLOT_ABSENT else st[1]

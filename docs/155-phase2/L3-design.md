@@ -58,7 +58,7 @@ Everything else runs **before `net_tcp_connect` or after `net_tcp_close`**. On c
 
 ## 2. Bundle
 
-- **File:** `$(TRUST_STORE_DIR)/TRUST.P`. It reuses `ts_set_name`'s letter slot. If the file is absent, print `NO BUNDLE` once per boot and carry on.
+- **File:** `$(TRUST_STORE_DIR)/TRUSTED-HOSTS.P`. It reuses `ts_set_name`'s letter slot. If the file is absent, print `NO BUNDLE` once per boot and carry on.
 - **Load:** read it into the TCP ring at `$C000` with the same `dos_open`/`dos_read` path L2 uses. Read at most 2,120 B + 1, so an oversize file shows. This happens before connect: the store image is already consumed into `ts_rec`, and the ring is free (`ts_guard`). **It never touches `cert_buf`**, so the comb cold code that lives there and the ip65 union are both irrelevant.
 - **Verify order** (item 10):
   1. **Structure.** Magic `C6TB`, version `$01`, N ≤ 32, size == 8+64N+64, keys strictly ascending, each record mode `$10`, flags `$01`, uses 0. Failure prints `BUNDLE BAD FORMAT`.

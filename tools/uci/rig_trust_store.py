@@ -7,7 +7,7 @@ tools/test_trust_store_6502.py covers the same logic against a model; this
 rig checks the model's assumptions and the bytes that land on the stick.
 
 Build first (the rig refuses any store path but /<volume>/c64https-test, so
-it can never touch a real TRUST.A / TRUST.B):
+it can never touch a real TRUSTED-HOSTS.A / TRUSTED-HOSTS.B):
 
     make clean && make BACKEND=uci USE_NISTCURVES_ONCHIP=1 TRUST_STORE=1 \\
         TRUST_STORE_DIR=/USB1/c64https-test
@@ -20,10 +20,10 @@ C64_INIT_WAIT (e.g. 90), the seconds the boot may take to reach the menu.
 
 Everything happens in /<volume>/c64https-test/ (the image's
 TRUST_STORE_DIR), which the rig creates if missing and in which it only
-ever writes and deletes TRUST.A / TRUST.B. The files go through
+ever writes and deletes TRUSTED-HOSTS.A / TRUSTED-HOSTS.B. The files go through
 c64-test-harness's storage API (tools/uci/_trust_storage.py), under the
 DeviceLock. The rig refuses a directory holding anything else (listing,
-plus TRUST.P by name: listings omit hidden names) and removes the
+plus TRUSTED-HOSTS.P by name: listings omit hidden names) and removes the
 directory at the end. The volume must be in storage_writable_volumes(); a
 device without one (a C64U with no medium lists only Flash and Temp) is
 COULD NOT RUN, exit 2, before the device is touched. Any other storage
@@ -35,21 +35,22 @@ traffic), so the one reset the rig issues cannot poison a lease.
 Phases (each checked against tools/trust_store.py, and read back from the
 device's storage):
   1  load, empty directory                    -> EMPTY
-  2  save github.com                          -> TRUST.A, generation 1
+  2  save github.com                          -> TRUSTED-HOSTS.A, generation 1
   3  load GitHub.COM                          -> VALID, record found
-  4  save lwn.net                             -> TRUST.B, generation 2
-  5  TORN WRITE: open TRUST.A for write, send 100 B of an image, never
-     close; reset the C64 there. TRUST.B must be untouched.
-  6  reload the PRG; load                     -> VALID from TRUST.B, the
-     torn TRUST.A reported FORMAT/CHECKSUM
-  7  save example.com                         -> repairs TRUST.A, gen 3
-  8  corrupt TRUST.B                          -> VALID from TRUST.A
+  4  save lwn.net                             -> TRUSTED-HOSTS.B, generation 2
+  5  TORN WRITE: open TRUSTED-HOSTS.A for write, send 100 B of an image, never
+     close; reset the C64 there. TRUSTED-HOSTS.B must be untouched.
+  6  reload the PRG; load                     -> VALID from TRUSTED-HOSTS.B, the
+     torn TRUSTED-HOSTS.A reported FORMAT/CHECKSUM
+  7  save example.com                         -> repairs TRUSTED-HOSTS.A, gen 3
+  8  corrupt TRUSTED-HOSTS.B                          -> VALID from TRUSTED-HOSTS.A
   9  corrupt both / one corrupt + one absent  -> FAIL CHECKSUM
  10  neither file                             -> EMPTY
  11  version 2 file                           -> FAIL VERSION
  12  32 records (2,064 B, multi-part read); replace one -> 9 write chunks
  13  (TURBO_MHZ=1 only) reset DURING trust_store_save's WRITE_DATA
- 14  directory removed                        -> FAIL NOPATH; then put back
+ 14  directory removed                        -> the load creates it (CREATE_DIR) and
+     is EMPTY; the first save writes into it
 
 The torn write in phase 5 is produced with the store's own DOS layer
 (dos_open FA_WRITE|FA_CREATE_ALWAYS + one dos_write, no close), so it is
@@ -311,7 +312,7 @@ def run_phases(r: Rig):
     ok = r.saved("github.com", rec("github.com"), 0, 1)
     fa, fb = r.files()
     r.require(ok, "saved; state cleared; reload: VALID, slot A, generation 1")
-    r.check(fa == want[1] and fb is None, "TRUST.A on the stick == the mirror; no TRUST.B")
+    r.check(fa == want[1] and fb is None, "TRUSTED-HOSTS.A on the stick == the mirror; no TRUSTED-HOSTS.B")
 
     print("\n[3] load GitHub.COM")
     c, a, st = r.load("GitHub.COM")
@@ -324,10 +325,10 @@ def run_phases(r: Rig):
     ok = r.saved("lwn.net", rec("lwn.net", SPKI_2), 1, 2)
     fa2, fb2 = r.files()
     r.check(ok, "saved; reload: slot B, generation 2")
-    r.check(fb2 == want[1] and fa2 == fa, "TRUST.B == mirror; TRUST.A untouched")
+    r.check(fb2 == want[1] and fa2 == fa, "TRUSTED-HOSTS.B == mirror; TRUSTED-HOSTS.A untouched")
 
-    print("\n[5] torn write into TRUST.A (open for write, 100 B, no close, reset)")
-    c, a, st = r.load("lwn.net")                    # TS_BUF = TRUST.B's image
+    print("\n[5] torn write into TRUSTED-HOSTS.A (open for write, 100 B, no close, reset)")
+    c, a, st = r.load("lwn.net")                    # TS_BUF = TRUSTED-HOSTS.B's image
     r.check(st["slot"] == 1, "loaded slot B (the tear targets A)")
     pre_b = fb2
     if "cold_call" in r.L:
@@ -344,39 +345,39 @@ def run_phases(r: Rig):
     torn_open = ftp.get(ftp.a)
     r.notes["torn_open_c"], r.notes["torn_write_c"] = rp, ra
     r.notes["torn_A_size_before_reset"] = None if torn_open is None else len(torn_open)
-    print(f"  dos_open C={rp} dos_write C={ra}; TRUST.A on the device before the reset: "
+    print(f"  dos_open C={rp} dos_write C={ra}; TRUSTED-HOSTS.A on the device before the reset: "
           f"{r.notes['torn_A_size_before_reset']} B")
     r.check(rp == 0 and ra == 0, "the torn open + write were accepted")
     r.client.reset()
     time.sleep(3.0)
     torn = ftp.get(ftp.a)
     r.notes["torn_A_size_after_reset"] = None if torn is None else len(torn)
-    print(f"  TRUST.A after the reset: {r.notes['torn_A_size_after_reset']} B")
-    r.check(ftp.get(ftp.b) == pre_b, "TRUST.B (the loaded slot) is byte-identical")
+    print(f"  TRUSTED-HOSTS.A after the reset: {r.notes['torn_A_size_after_reset']} B")
+    r.check(ftp.get(ftp.b) == pre_b, "TRUSTED-HOSTS.B (the loaded slot) is byte-identical")
     r.check(torn is not None and ts.slot_result(torn) != ts.SLOT_OK,
-            "TRUST.A is damaged, as DECISIONS #6 predicts")
+            "TRUSTED-HOSTS.A is damaged, as DECISIONS #6 predicts")
 
     print("\n[6] reload the PRG; load after the torn write")
     r.boot()
     c, a, st = r.load("lwn.net")
     torn_after = ftp.get(ftp.a)
     r.notes["torn_A_size_after_load"] = None if torn_after is None else len(torn_after)
-    print(f"  TRUST.A after the load's close-first: {r.notes['torn_A_size_after_load']} B")
+    print(f"  TRUSTED-HOSTS.A after the load's close-first: {r.notes['torn_A_size_after_load']} B")
     r.check(c == 0 and (st["state"], st["slot"], st["gen"]) == (ts.ST_VALID, 1, 2)
-            and st["found"] == 1, "VALID from TRUST.B, generation 2, record found")
+            and st["found"] == 1, "VALID from TRUSTED-HOSTS.B, generation 2, record found")
     r.check(st["slot_st"][0] in (ts.R_FORMAT, ts.R_CHECKSUM),
-            f"torn TRUST.A reported {ts.REASON_NAMES.get(st['slot_st'][0])}")
+            f"torn TRUSTED-HOSTS.A reported {ts.REASON_NAMES.get(st['slot_st'][0])}")
 
-    print("\n[7] save example.com repairs TRUST.A")
+    print("\n[7] save example.com repairs TRUSTED-HOSTS.A")
     fa, fb = r.files()
     want = ts.save(fa, fb, "example.com", rec("example.com"))
     r.load("example.com")
     ok = r.saved("example.com", rec("example.com"), 0, 3)
     fa, fb = r.files()
     r.check(ok, "saved; reload: slot A, generation 3")
-    r.check(fa == want[1] and fb == pre_b, "TRUST.A == mirror; TRUST.B untouched")
+    r.check(fa == want[1] and fb == pre_b, "TRUSTED-HOSTS.A == mirror; TRUSTED-HOSTS.B untouched")
 
-    print("\n[8] corrupt TRUST.B")
+    print("\n[8] corrupt TRUSTED-HOSTS.B")
     bad_b = bytearray(fb)
     bad_b[20] ^= 0x01
     ftp.put(ftp.b, bytes(bad_b))
@@ -391,13 +392,13 @@ def run_phases(r: Rig):
     c, a, st = r.load("example.com")
     r.check(c == 1 and a == ts.ST_FAIL and st["reason"] == ts.R_CHECKSUM,
             "both corrupt: FAIL CHECKSUM")
-    ftp.delete("TRUST.A")
+    ftp.delete("TRUSTED-HOSTS.A")
     c, a, st = r.load("example.com")
     r.check(c == 1 and st["reason"] == ts.R_CHECKSUM and st["slot_st"][0] == ts.SLOT_ABSENT,
             "absent + corrupt: FAIL CHECKSUM (not EMPTY)")
 
     print("\n[10] neither file")
-    ftp.delete("TRUST.B")
+    ftp.delete("TRUSTED-HOSTS.B")
     c, a, st = r.load("example.com")
     r.check(c == 0 and a == ts.ST_EMPTY, "EMPTY")
 
@@ -407,7 +408,7 @@ def run_phases(r: Rig):
     ftp.put(ftp.a, bytes(v2))
     c, a, st = r.load("example.com")
     r.check(c == 1 and st["reason"] == ts.R_VERSION, "FAIL VERSION")
-    ftp.delete("TRUST.A")
+    ftp.delete("TRUSTED-HOSTS.A")
 
     print("\n[12] 32 records: a 2,064 B image")
     full = ts.encode(40, [rec(f"h{i}.example") for i in range(32)])
@@ -419,12 +420,12 @@ def run_phases(r: Rig):
     ok = r.saved("h31.example", rec("h31.example", SPKI_2), 1, 41)
     fa, fb = r.files()
     r.check(ok and fb == want[1] and len(fb) == ts.FILE_MAX,
-            "2,064 B TRUST.B == mirror (nine write chunks)")
+            "2,064 B TRUSTED-HOSTS.B == mirror (nine write chunks)")
     r.load("new.example")
     c, st = r.save("new.example", rec("new.example"))
     r.check(c == 1 and st["reason"] == ts.R_FULL, "33rd record refused: FULL")
-    ftp.delete("TRUST.A")
-    ftp.delete("TRUST.B")
+    ftp.delete("TRUSTED-HOSTS.A")
+    ftp.delete("TRUSTED-HOSTS.B")
 
     if TURBO_MHZ == 1:
         phase_midsave(r)
@@ -433,7 +434,9 @@ def run_phases(r: Rig):
 
 
 def phase_nopath(r: Rig):
-    """[14] FAIL NOPATH: the test directory itself removed, then put back."""
+    """[14] the test directory itself removed: the load makes it (CREATE_DIR
+    answered plain OK, so the volume is there) and reads an empty store; the
+    first save then writes into it."""
     print("\n[14] no directory")
     ftp = r.ftp
     ftp.delete_ours()
@@ -447,11 +450,19 @@ def phase_nopath(r: Rig):
         r.require(False, f"phase 14: {exc}; written DURING the run")
     r.notes["nopath_rmdir"] = gone
     r.require(gone is True, f"{ftp.dir} removed (rmdir returned {gone!r})")
-    try:
-        c, a, st = r.load("example.com")
-    finally:
-        ftp.ensure_dir()
-    r.check(c == 1 and st["reason"] == ts.R_NOPATH, "FAIL NOPATH")
+    c, a, st = r.load("example.com")
+    r.check(c == 0 and a == ts.ST_EMPTY and st["slot_st"] == (ts.R_NOPATH,) * 2,
+            "load from a missing folder: EMPTY (both slots NOPATH, CREATE_DIR plain OK)")
+    r.check(ftp.dir_exists(), f"{ftp.dir} exists now (created by the load)")
+    want = ts.save(None, None, "example.com", rec("example.com"))
+    ok = r.saved("example.com", rec("example.com"), 0, 1)
+    r.check(ok, "save into the folder the load made; reload: VALID, slot A, generation 1")
+    fa, fb = r.files()
+    r.check(fa == want[1] and fb is None, "TRUSTED-HOSTS.A == the mirror; no TRUSTED-HOSTS.B")
+    print("  second save into the now-existing folder")
+    r.load("lwn.net")
+    ok = r.saved("lwn.net", rec("lwn.net", SPKI_2), 1, 2)
+    r.check(ok, "second save: slot B, generation 2")
 
 
 def phase_midsave(r: Rig):
@@ -488,15 +499,15 @@ def phase_midsave(r: Rig):
             r.notes["midsave"] = "missed"
             r.check(False, "the reset landed inside the save's write window")
         else:
-            print(f"  reset {hit:.2f} s after SYS; TRUST.B now "
+            print(f"  reset {hit:.2f} s after SYS; TRUSTED-HOSTS.B now "
                   f"{r.notes['midsave_B_size']} B")
-            r.check(fa == base, "TRUST.A (loaded) byte-identical after the reset")
+            r.check(fa == base, "TRUSTED-HOSTS.A (loaded) byte-identical after the reset")
             r.boot()
             c, a, st = r.load("d.example")
             r.check(c == 0 and (st["slot"], st["gen"]) == (0, 5) and st["found"] == 0,
                     "after the reset: VALID generation 5 from A, d.example absent")
-        ftp.delete("TRUST.A")
-        ftp.delete("TRUST.B")
+        ftp.delete("TRUSTED-HOSTS.A")
+        ftp.delete("TRUSTED-HOSTS.B")
 
 
 def main() -> int:

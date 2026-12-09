@@ -394,8 +394,8 @@ class Env:
         self.pinned = any(a.startswith("HTTPS_PIN_SPKI_SHA256=") for a in args)
 
 
-A_, B_ = f"{t6.DIR}/TRUST.A", f"{t6.DIR}/TRUST.B"
-P_ = f"{t6.DIR}/TRUST.P"
+A_, B_ = f"{t6.DIR}/TRUSTED-HOSTS.A", f"{t6.DIR}/TRUSTED-HOSTS.B"
+P_ = f"{t6.DIR}/TRUSTED-HOSTS.P"
 K1, K2, K3, KB = (None,) * 4
 HOST, OTHER = "lemon64.com", "github.com"
 KEY_A, KEY_Y, KEY_N = 0x41, 0x59, 0x4E
@@ -426,7 +426,7 @@ def sc_first_use(env):
           f"{env.name} first use: events {r2.events}")
     want = ts.save(None, None, HOST, ts.Record.for_host(HOST, spki_hash(K1)))
     check(want[0] == 0 and r2.dos.files.get(A_) == want[1],
-          f"{env.name} first use: TRUST.A is not the mirror's TOFU record")
+          f"{env.name} first use: TRUSTED-HOSTS.A is not the mirror's TOFU record")
     check(f"KEY RECORDED {spki_hash(K1)[:4].hex().upper()}" in scr,
           f"{env.name} first use: no KEY RECORDED line")
     # EMPTY is shown on every GET while the store is empty
@@ -437,6 +437,54 @@ def sc_first_use(env):
     s2 = r3.get(HOST)
     check("TRUST STORE EMPTY" in s2, f"{env.name}: EMPTY not shown on a later GET")
     return r2
+
+
+def sc_first_use_new_folder(env):
+    # a stick with no C64-HTTPS folder yet: the load creates it and the store
+    # is empty; the first record is saved; the next GET finds it
+    dos = Dos(dirs=(t6.VOLUME,))
+    r2 = Rig(env, dos)
+    r2.server_key = K1
+    scr = r2.get(HOST)
+    check("TRUST STORE EMPTY" in scr and "TRUST: NEW HOST" in scr,
+          f"{env.name} new folder: banner lines missing:\n{scr}")
+    check(f"KEY RECORDED {spki_hash(K1)[:4].hex().upper()}" in scr
+          and "SAVE FAIL" not in scr, f"{env.name} new folder: not recorded:\n{scr}")
+    check(t6.DIR in dos.dirs and [x[1] for x in dos.log if x[0] == "mkdir"] == [t6.DIR],
+          f"{env.name} new folder: mkdir log {[x for x in dos.log if x[0] == 'mkdir']}")
+    want = ts.save(None, None, HOST, ts.Record.for_host(HOST, spki_hash(K1)))
+    check(dos.files.get(A_) == want[1], f"{env.name} new folder: TRUSTED-HOSTS.A")
+    scr = r2.get(HOST)
+    check("TRUST: KNOWN KEY" in scr, f"{env.name} new folder: second GET:\n{scr}")
+
+
+def sc_no_volume_changed_key(env):
+    # THE regression guard: no volume (the stick pulled) is not first use. A
+    # recorded host whose key changed must not be fetched unprompted.
+    dos = Dos(dirs=())                      # PATH DOESN'T EXIST for open AND mkdir
+    r = Rig(env, dos)
+    r.server_key = K2
+    scr = r.get(HOST, keys=[KEY_N])
+    check("TRUST FAIL 02" in scr and "CONTINUE UNPINNED? Y/N" in scr,
+          f"{env.name} no volume: no TRUST FAIL 02 / prompt:\n{scr}")
+    check("NOT DIALLED" in scr and "connect" not in r.events and not dos.files,
+          f"{env.name} no volume: dialled or wrote: {r.events}")
+    # mixed ABSENT + NOPATH is FAIL too, as on master
+    dos = Dos()
+    dos.open_error[B_] = "PATH DOESN'T EXIST"
+    r = Rig(env, dos)
+    r.server_key = K2
+    scr = r.get(HOST, keys=[KEY_N])
+    check("TRUST FAIL 02" in scr and "NOT DIALLED" in scr and "connect" not in r.events,
+          f"{env.name} mixed absent+nopath:\n{scr}")
+    # both NOPATH but the folder exists (mkdir: FILE EXISTS): FAIL 02
+    dos = Dos()
+    dos.open_error[A_] = dos.open_error[B_] = "PATH DOESN'T EXIST"
+    r = Rig(env, dos)
+    r.server_key = K2
+    scr = r.get(HOST, keys=[KEY_N])
+    check("TRUST FAIL 02" in scr and "connect" not in r.events,
+          f"{env.name} FILE EXISTS:\n{scr}")
 
 
 def sc_match(env):
@@ -867,7 +915,7 @@ def main():
         build(args)
         env = Env(name, args)
         _ALL_RIGS.clear()
-        scenarios = [sc_first_use, sc_match, sc_changed_refused, sc_accept_exact,
+        scenarios = [sc_first_use, sc_first_use_new_folder, sc_no_volume_changed_key, sc_match, sc_changed_refused, sc_accept_exact,
                      sc_accept_other_host, sc_near_collision, sc_type_ahead,
                      sc_name_fail, sc_store_fail, sc_changed_unpinned,
                      sc_no_trust_pre, sc_interlock, sc_bank_refuses_post,
