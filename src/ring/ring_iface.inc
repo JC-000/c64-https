@@ -42,6 +42,11 @@
 ; r and s are still left-padded to 48 B (the value is the last 32), and
 ; Qx||Qy is 64 contiguous bytes at RING_QX (not split at 48).
 
+; RULE: the whole $CEC0-$CFFF block is valid ONLY after the connection is closed
+; and this image is loaded ($C000-$CFFF is the TCP rx ring while a session runs).
+; Nothing writes it during a session: the loader fills the stash length (from the
+; resident p384_stash_len), the clock fields etc. from resident state.
+
 RING_STASH   = $D000        ; the leaf's CertificateEntry, read with $01 = $34
 
 RING_R       = $CEC0

@@ -173,6 +173,19 @@ def stash_tests(s, T, prod):
         s.wr(1, [0x36])
         T.check(port == v, f"$01 = ${v:02X} on entry comes back as ${v:02X}", f"${port:02X}")
     s.wr(1, [0x36])
+    # the TCP rx ring covers $C000-$CFFF: fill all of it, the stash and its length survive
+    leaf = leaf_of(1636, 99)
+    set_leaf(s, leaf)
+    s.call("p384_stash_leaf")
+    for off in range(0, 0x1000, 0x400):
+        s.wr(0xC000 + off, bytes([0xEE]) * 0x400)
+    T.check(s.rd(0xCFB6, 2) == b"\xEE\xEE", "ring fill really covered $CFB6 (why the length is resident)")
+    T.check(s.rd(L("p384_stash_len"), 2) == bytes([1636 & 255, 1636 >> 8]), "stash length survives a full ring fill")
+    T.check(s.ram_rd(STASH, 1636) == leaf, "the $D000 stash survives a full ring fill")
+    # 'Q': session_scrub clears the length (and the poly span clears the stash)
+    s.call("session_scrub")
+    T.check(s.rd(L("p384_stash_len"), 2) == bytes([0, 0]), "session_scrub zeroes the stash length")
+    T.check(s.ram_rd(STASH, 1636) == bytes(1636), "session_scrub zeroes the stash")
     # the next handshake clears the length (cert_pin_hs_keys) and boot clears it
     s.wr(L("p384_stash_len"), [0x12, 0x03])
     s.call("trust_state_init")
