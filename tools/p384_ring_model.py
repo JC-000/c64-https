@@ -111,13 +111,16 @@ def der_name_of(path, which="subject"):
 
 
 def scanner_window(entry):
-    """What the resident key scanner hashes into tp_got: the 91 bytes ending at
-    the last byte of Qy of the FIRST id-ecPublicKey / prime256v1 pair in the
-    entry (src/cert_pin.s). None if there is none."""
-    i = entry.find(bytes.fromhex("06072a8648ce3d020106082a8648ce3d030107"))
-    if i < 4:
+    """What the resident key scanner hashes into tp_got: the 91 bytes of the
+    FIRST P-256 SubjectPublicKeyInfo prefix
+        30 59 30 13 06 07 <ecPublicKey> 06 08 <prime256v1> 03 42 00 04  Qx Qy
+    anywhere in the entry (src/cert_pin.s, src/tls_cert.s). None if there is
+    none: the extractor then refuses the leaf and sets no hash."""
+    prefix = bytes.fromhex("3059301306072a8648ce3d020106082a8648ce3d030107034200") + b"\x04"
+    i = entry.find(prefix)
+    if i < 0 or i + 91 > len(entry):
         return None
-    return entry[i - 4:i - 4 + 91]
+    return entry[i:i + 91]
 
 
 def tp_model(entry):
@@ -301,7 +304,7 @@ def ring_model(entry, tp, anchors, clock, build, stash_len=None):
         zr = "RR_SIG"
         try:
             btag, bv, be = _rd(entry, ae, ce)
-            if entry[bv] != 0 or bv >= be:
+            if bv >= be or entry[bv] != 0:
                 raise Fail("RR_SIG")
             stag, qv, qe = _rd(entry, bv + 1, be)
             if stag != 0x30 or qe != be:
