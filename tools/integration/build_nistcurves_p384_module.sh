@@ -59,6 +59,23 @@ SLOT_START=$((16#$SLOT_HEX)); SLOT_SIZE=$((16#$SIZE_HEX))
 [ "$SLOT_SIZE" -gt 0 ] || { echo "ERROR: empty slot in $MAP" >&2; exit 1; }
 printf '[p384-module] slot = $%04X, %d bytes (LIB_NISTCURVES_P256_CODE in %s)\n' "$SLOT_START" "$SLOT_SIZE" "$MAP"
 
+# --- which products may swap -------------------------------------------------
+# The module's BSS lives at $B100-$BA92 and its tables at $A000-$A1FF. Those
+# are free at the end of a session only where the PRG's own tenant of that
+# window is the ML-KEM BSS (scrubbed, dead): MLKEM_BSS_RAM at $B100, $B00 long.
+# PQ_HYBRID=1 is how a build gets it, and the Makefile refuses PQ_HYBRID on
+# anything but uci + USE_NISTCURVES_ONCHIP[_COMB] (the two shipped swap
+# products). Any other build (ip65, uci-m3, the uci REU profile, no PQ_HYBRID)
+# has live BSS there, so the map is the gate, not the product name.
+mapsym() { awk -v n="$1" '{ for (i = 1; i < NF; i++) if ($i == n && $(i+1) ~ /^[0-9A-Fa-f]{6}$/) { print toupper($(i+1)); exit } }' "$MAP"; }
+MLKEM_START=$(mapsym __MLKEM_BSS_RAM_START__)
+MLKEM_SIZE=$(mapsym __MLKEM_BSS_RAM_SIZE__)
+if [ "$MLKEM_START" != "00B100" ] || [ "$MLKEM_SIZE" != "000B00" ]; then
+    echo "ERROR: $MAP shows no MLKEM_BSS_RAM at \$B100 (size \$0B00): this build is not a uci onchip/comb PQ_HYBRID=1 product," >&2
+    echo "       so \$A000-\$A1FF and \$B100-\$BA92 are live there and the P-384 module may not be linked for it." >&2
+    exit 1
+fi
+
 # --- preflight: the pinned library, same probes as the P-256 wrapper --------
 fail() { echo "ERROR: $*" >&2; exit 1; }
 [ -f "$LIB_SRC/zp_config.s" ] || fail "libs/nistcurves is not checked out (git submodule update --init --recursive)"
