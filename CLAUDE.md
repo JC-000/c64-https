@@ -129,6 +129,9 @@ Targets: `make` (PRG + `build/labels.txt` + `build/c64-https.dbg`),
 `make clean` (removes `build/` only; the blob survives), `make run`,
 `make ip65-libs`, `make ip65-blob` (build if stale; does not force), `make package`,
 `make package-verify`.
+`make p384-module` (uci onchip/comb only; not part of `make`) links the P-384 verifier
+at the PRG's `LIB_NISTCURVES_P256_CODE` slot into `build/p384/` (slot image, ring image,
+pristine slot, JSON); `tools/test_p384_module.py` swaps it in under VICE and checks both curves.
 
 Variables:
   - `BACKEND=ip65|uci` — selects `cfg/c64-https-$(BACKEND).cfg`,

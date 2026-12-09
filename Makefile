@@ -543,7 +543,7 @@ LINK_MAP     := build/c64-https.map
 LINK_DBG     := build/c64-https.dbg
 LINK_OUTPUTS := $(PRG) $(LABELS) $(LINK_MAP) $(LINK_DBG)
 
-.PHONY: all link run clean ip65-libs ip65-blob package package-verify package-m3-demo
+.PHONY: all link run clean ip65-libs ip65-blob package package-verify package-m3-demo p384-module
 
 all: $(PRG)
 
@@ -1166,6 +1166,15 @@ $(IP65_BIN): $(IP65_BUILD)/ip65_stub.s $(IP65_BUILD)/ip65.cfg $(IP65_LIBS)
 
 run: $(PRG)
 	$(VICE) -autostart $(PRG)
+
+# P-384 verifier module for the post-session chain check: links the PRG, then
+# the module AT its LIB_NISTCURVES_P256_CODE slot, and writes the slot image,
+# the ring image, the pristine P-256 slot bytes and their hashes to
+# build/p384/. Not part of `make`; no PRG byte depends on it. Use with
+# BACKEND=uci USE_NISTCURVES_ONCHIP[_COMB]=1 TRUST_STORE=1 PQ_HYBRID=1.
+p384-module: $(PRG)
+	bash tools/integration/build_nistcurves_p384_module.sh build/c64-https.map build/p384
+	python3 tools/p384_module_pack.py $(PRG) build/c64-https.map build/p384
 
 clean:
 	rm -rf build
