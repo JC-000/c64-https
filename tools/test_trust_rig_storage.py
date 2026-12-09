@@ -67,7 +67,7 @@ from c64_test_harness import (  # noqa: E402
 
 C64U_VOLUMES = ["Flash", "Temp"]
 U64E_VOLUMES = ["Flash", "Temp", "USB1"]
-IMAGE_PATH = "/USB1/c64https-test/TRUST."
+IMAGE_PATH = "/USB1/c64https-test/TRUSTED-HOSTS."
 DIR = "/USB1/c64https-test"
 _LOCK = {"held": False}
 
@@ -216,7 +216,7 @@ def test_selects_the_images_writable_volume() -> None:
 
 
 def test_uses_the_devices_spelling_of_the_volume() -> None:
-    got, _ = _select(U64E_VOLUMES, image="/usb1/c64https-test/TRUST.")
+    got, _ = _select(U64E_VOLUMES, image="/usb1/c64https-test/TRUSTED-HOSTS.")
     assert got == DIR, got
 
 
@@ -257,7 +257,7 @@ def test_refused_volume_never_lists() -> None:
     m = _storage()
     calls = _Calls(U64E_VOLUMES)
     with calls.install(), _held():
-        for image in ("/Temp/c64https-test/TRUST.", "/flash/c64https-test/TRUST."):
+        for image in ("/Temp/c64https-test/TRUSTED-HOSTS.", "/flash/c64https-test/TRUSTED-HOSTS."):
             try:
                 m.select_store_dir("dev", image)
             except m.StoreUnavailable:
@@ -268,7 +268,7 @@ def test_refused_volume_never_lists() -> None:
 
 
 def test_only_the_dedicated_test_directory() -> None:
-    for image in ("/USB1/TRUST.", "/USB1/store/TRUST.", "/USB1/a/c64https-test/TRUST.",
+    for image in ("/USB1/TRUSTED-HOSTS.", "/USB1/store/TRUSTED-HOSTS.", "/USB1/a/c64https-test/TRUSTED-HOSTS.",
                   "/USB1/c64https-test/TRUSTED-HOSTS.P"):
         _unavailable(U64E_VOLUMES, image=image)
 

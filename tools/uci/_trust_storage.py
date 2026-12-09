@@ -53,7 +53,7 @@ TEST_DIR_NAME = "c64https-test"
 OURS = ("TRUSTED-HOSTS.A", "TRUSTED-HOSTS.B")
 #: Read by the image when present (TRUST_BUNDLE=1), so it must not be.
 PROBED = ("TRUSTED-HOSTS.P",)
-SLOT_SUFFIX = "/TRUST."
+SLOT_SUFFIX = "/TRUSTED-HOSTS."
 
 
 class StoreUnavailable(Exception):
@@ -88,7 +88,7 @@ def _vols(names) -> str:
 
 
 def image_dir(store_path: str) -> str:
-    """The directory of an image's slot path ``/<vol>/c64https-test/TRUST.``.
+    """The directory of an image's slot path ``/<vol>/c64https-test/TRUSTED-HOSTS.``.
 
     Raises StoreUnavailable for any other shape (no volume, not the
     dedicated test directory)."""

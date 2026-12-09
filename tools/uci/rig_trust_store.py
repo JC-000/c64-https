@@ -460,6 +460,7 @@ def phase_nopath(r: Rig):
     fa, fb = r.files()
     r.check(fa == want[1] and fb is None, "TRUSTED-HOSTS.A == the mirror; no TRUSTED-HOSTS.B")
     print("  second save into the now-existing folder")
+    r.load("lwn.net")
     ok = r.saved("lwn.net", rec("lwn.net", SPKI_2), 1, 2)
     r.check(ok, "second save (folder exists, no create): slot B, generation 2")
 
