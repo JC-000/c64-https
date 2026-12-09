@@ -82,7 +82,8 @@ NET_TCP_CONNECTED = 0x01
 HTTP_STATUS_POISON = bytes([0xEF, 0xBE])     # $BEEF, little-endian
 #: The last line do_https_get prints on each of its exits.
 TERMINAL = ("CONNECTION CLOSED", "TLS HANDSHAKE FAILED", "TCP CONNECT FAILED",
-            "DNS RESOLVE FAILED", "INVALID TARGET", "COLD BANK FAIL")
+            "DNS RESOLVE FAILED", "INVALID TARGET", "COLD BANK FAIL",
+            "SERVER CLOSED CONNECTION")
 #: (symbol, width) read after each fetch.
 STATE = (("tls_reached_connected", 1), ("tls_last_state", 1),
          ("tls_state", 1), ("http_status", 2), ("net_last_error", 1),

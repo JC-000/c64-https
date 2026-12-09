@@ -1423,8 +1423,8 @@ both 0x0403 + 0x0503 and the dispatcher reaches the P-384 path on
 
 A failed handshake always prints `TLS HANDSHAKE FAILED`; `do_https_get`
 adds `SERVER CLOSED CONNECTION` when `net_tcp_state` is CLOSED (UCI: a
-zero-length read, i.e. the peer's orderly close; ip65: FIN or RST; a UCI RST
-is ERROR). The second line says the socket was closed by then, not why the
+zero-length read, i.e. the peer closed the connection; ip65: FIN or RST; a
+UCI RST is ERROR). The second line says the socket was closed by then, not why the
 handshake failed: a peer can send a flight and a FIN together.
 
 Deadlines, one measurement each (2026-12-08, from a Mac: send ClientHello,
@@ -1433,12 +1433,14 @@ never answer, time to the server's FIN): browserleaks.com 45 s, lwn.net
 
 uci-onchip on a U64E at 48 MHz sends its client Finished at about 49.5 s
 (n=1), after browserleaks.com has closed; it fails there with `FIN` as the
-last marker, `tls_last_state=$06`, `net_last_error=$87`. uci-comb at 48 MHz
-and uci-onchip at 64 MHz make the window. The CLOSED reading there was taken
+last marker, `tls_last_state=$06`, `net_last_error=$87`. uci-comb on a U64E at
+48 MHz and uci-onchip on a C64 Ultimate at 64 MHz make the window (two
+fetches each, 2026-12-08/09, dev firmware 3.15a). The CLOSED reading there was taken
 after `net_tcp_close`, which always stores CLOSED, so it does not show what
 state the failure itself left.
 
-Wikipedia's key share: `$1D` on 2026-12-05, `$EC` on 2026-12-09.
+Wikipedia's key share: `$1D` on 2026-12-05; `$EC` on 2026-12-09 on both a
+U64E at 48 MHz and a C64 Ultimate at 64 MHz.
 Test: `tools/test_server_closed_msg.py`.
 
 ### Summary of recent fixes (post-PR23 branch)

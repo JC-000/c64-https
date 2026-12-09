@@ -600,7 +600,7 @@ never exercised:
     during the multi-minute crypto stall.
   - Cloudflare is out of scope: ignores MFL and enforces a ~15 s deadline.
   - A failed handshake prints `TLS HANDSHAKE FAILED`, plus `SERVER CLOSED
-    CONNECTION` when `net_tcp_state` is CLOSED (the peer's orderly close).
+    CONNECTION` when `net_tcp_state` is CLOSED (the peer closed the connection).
     browserleaks.com closes a handshake at 45 s, so uci-onchip needs 64 MHz
     or comb for it. Deadlines and provenance: engineering-notes.
 

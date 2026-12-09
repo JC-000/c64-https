@@ -7,8 +7,8 @@ Servers enforce a handshake deadline (browserleaks.com 45 s).  A client that
 is slower sends its Finished into a closed socket.  ``do_https_get``
 (src/boot.s) always prints ``TLS HANDSHAKE FAILED`` when ``tls_connect``
 fails, exactly as before, and when ``net_tcp_state`` reads CLOSED it prints
-``SERVER CLOSED CONNECTION`` as a second line.  CLOSED is the peer's orderly
-close (UCI: a zero-length read; ip65: FIN or RST); a UCI RST is ERROR.  The
+``SERVER CLOSED CONNECTION`` as a second line.  CLOSED = the peer closed the
+connection (UCI: a zero-length read, i.e. FIN; ip65: FIN or RST); a UCI RST is ERROR.  The
 second line never replaces the first, so a handshake that a closing peer
 also failed on the crypto still shows the failure.  It then calls
 ``net_tcp_close`` in every case.
@@ -128,7 +128,7 @@ def run_tests(transport, labels) -> tuple[int, int]:
     assert_shadow_ram_readable(transport, labels)  # positive control: $A000+ is RAM
 
     cases = [
-        ("socket CLOSED (peer's orderly close)", NET_TCP_CLOSED, True),
+        ("socket CLOSED (peer closed the connection)", NET_TCP_CLOSED, True),
         ("socket CONNECTED", NET_TCP_CONNECTED, False),
         ("socket ERROR (wedge or UCI RST)", NET_TCP_ERROR, False),
         ("socket CONNECT_FAIL", NET_TCP_CONNECT_FAIL, False),

@@ -829,9 +829,9 @@ do_https_get:
         bcc @tls_ok
 
         ; Always the generic line; when the socket reads CLOSED, a second
-        ; line says so. CLOSED is the peer's orderly close (UCI net_poll on
-        ; a zero-length read; ip65 on FIN or RST), e.g. a server handshake
-        ; deadline. It does not by itself say why the handshake failed.
+        ; line says so. CLOSED = the peer closed the connection (FIN on UCI,
+        ; via net_poll's zero-length read; FIN or RST on ip65), e.g. a server
+        ; handshake deadline. It does not say why the handshake failed.
         lda #<tls_fail_msg
         ldy #>tls_fail_msg
         jsr print_string
@@ -931,6 +931,11 @@ do_https_get:
 :
 .endif
         rts
+; In LOADER proper (after the rts above), not RODATA (CRYPTO_OVERLAY under
+; comb) and not past loader_overflow.inc (ip65 NET_CODE, comb CRYPTO_HOT).
+tls_closed_msg:
+        .byte "SERVER CLOSED CONNECTION"
+        .byte $0d, 0
 .else
         .include "m3_https_get.inc"     ; src/net/uci-m3/: do_https_get
 .endif ; BACKEND_UCI_M3
@@ -1515,12 +1520,6 @@ print_local_ip:
         ora #$30
         jmp chrout
 @pb_val: .byte 0
-
-; In CODE (LOADER), not RODATA: RODATA lands in CRYPTO_OVERLAY under comb,
-; where the HTTPS_BODY_TO_REU + TRUST_STORE build has 25 B free.
-tls_closed_msg:
-        .byte "SERVER CLOSED CONNECTION"
-        .byte $0d, 0
 
         .segment "RODATA"
 
