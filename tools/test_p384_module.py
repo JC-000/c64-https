@@ -58,6 +58,9 @@ MOD_DIR = os.path.join(PROJECT_ROOT, "build", "p384")
 RSP = os.path.join(PROJECT_ROOT, "libs", "nistcurves", "tools", "vectors",
                    "nist_p384_sigver.rsp")
 
+sys.path.insert(0, os.path.join(PROJECT_ROOT, "libs", "nistcurves", "tools"))
+from vectors.constants import N384, P384, A384, B384  # noqa: E402
+
 PRODUCTS = {
     "onchip": ["BACKEND=uci", "USE_NISTCURVES_ONCHIP=1", "TRUST_STORE=1", "PQ_HYBRID=1"],
     "comb": ["BACKEND=uci", "USE_NISTCURVES_ONCHIP_COMB=1", "TRUST_STORE=1", "PQ_HYBRID=1"],
@@ -125,19 +128,28 @@ def flip(b, bit=0):
     return bytes(out)
 
 
+FAST_EMU_S = 600       # a full verify is ~4,400 s emulated; the early-reject paths ~100-250 s
+
+
+def on_curve(qx, qy):
+    x, y = int.from_bytes(qx, "big"), int.from_bytes(qy, "big")
+    return (y * y - (x * x * x + A384 * x + B384)) % P384 == 0
+
+
 def p384_vectors(quick):
+    """Each vector: tag, expect (host oracle, checked against the intent), fast
+    (True = the verifier must reject on its early gate, in < FAST_EMU_S)."""
     recs = parse_rsp(RSP)
     out = []
 
-    def mk(tag, rec_or_fields, expect=None, **over):
-        f = dict(rec_or_fields)
-        d = dict(h=f["h"], r=f["r"], s=f["s"], qx=f["qx"], qy=f["qy"])
+    def mk(tag, base, expect, fast=False, **over):
+        d = dict(base)
         d.update(over)
         host = host_verdict(d["h"], d["r"], d["s"], d["qx"], d["qy"])
-        if expect is not None and host != expect:
+        if host != expect:
             raise SystemExit(f"FATAL: host oracle disagrees with expectation for {tag}: "
                              f"host C={host}, expected C={expect}")
-        return dict(tag=tag, expect=host, **d)
+        out.append(dict(tag=tag, expect=expect, fast=fast, **d))
 
     def fields(rec):
         return dict(h=hashlib.sha384(bytes.fromhex(rec["Msg"])).digest(),
@@ -150,24 +162,35 @@ def p384_vectors(quick):
         m = re.match(r"F \((\d) - (.*) changed\)", r["Result"])
         if m:
             bad.setdefault(m.group(2), r)
-    names = {"Message": "Msg", "R": "R", "S": "S", "Q": "Q"}
-    assert len(valid) >= 2 and set(bad) == set(names), (len(valid), sorted(bad))
-
-    out.append(mk("CAVP P-384/SHA-384 valid #1", fields(valid[0]), 0))
-    out.append(mk("CAVP P-384/SHA-384 invalid (F: R changed)", fields(bad["R"]), 1))
-    if not quick:
-        out.append(mk("CAVP P-384/SHA-384 valid #2", fields(valid[1]), 0))
-        out.append(mk("CAVP P-384/SHA-384 invalid (F: Message changed = wrong digest)",
-                      fields(bad["Message"]), 1))
-        out.append(mk("CAVP P-384/SHA-384 invalid (F: S changed = wrong signature)",
-                      fields(bad["S"]), 1))
-        out.append(mk("CAVP P-384/SHA-384 invalid (F: Q changed)", fields(bad["Q"]), 1))
+    assert len(valid) >= 2 and set(bad) == {"Message", "R", "S", "Q"}, (len(valid), sorted(bad))
     f0 = fields(valid[0])
-    out.append(mk("valid #1 with ONE signature bit flipped (s)", f0, 1, s=flip(f0["s"], 0)))
+    assert on_curve(f0["qx"], f0["qy"])
+    be = lambda v: v.to_bytes(48, "big")   # noqa: E731
+    zero = bytes(48)
+
+    mk("CAVP P-384/SHA-384 valid #1", f0, 0)
+    mk("CAVP P-384/SHA-384 invalid (F: R changed)", fields(bad["R"]), 1)
+    mk("valid #1 with ONE signature bit flipped (s)", f0, 1, s=flip(f0["s"], 0))
     if not quick:
-        out.append(mk("valid #1 with ONE digest bit flipped", f0, 1, h=flip(f0["h"], 0)))
-        out.append(mk("valid #1 with Qy low bit flipped (off-curve key)", f0, 1,
-                      qy=flip(f0["qy"], 0)))
+        mk("CAVP P-384/SHA-384 valid #2", fields(valid[1]), 0)
+        mk("CAVP P-384/SHA-384 invalid (F: Message changed = wrong digest)", fields(bad["Message"]), 1)
+        mk("CAVP P-384/SHA-384 invalid (F: S changed = wrong signature)", fields(bad["S"]), 1)
+        # An on-curve Q that is the wrong key: the full verify runs, then rejects.
+        wk = fields(bad["Q"])
+        assert on_curve(wk["qx"], wk["qy"])
+        mk("CAVP P-384/SHA-384 invalid (F: Q changed = wrong on-curve key, full verify)", wk, 1)
+        mk("valid #1 with ONE digest bit flipped", f0, 1, h=flip(f0["h"], 0))
+        mk("r = n-1 with the valid s (in range, wrong signature, full verify)", f0, 1, r=be(N384 - 1))
+        # Input-validation gates: each must reject EARLY (fast=True).
+        for tag, over in (("r = 0", dict(r=zero)), ("s = 0", dict(s=zero)),
+                          ("r = s = 0", dict(r=zero, s=zero)),
+                          ("r = n", dict(r=be(N384))), ("s = n", dict(s=be(N384))),
+                          ("r = 2^384-1", dict(r=be(2**384 - 1))),
+                          ("Q = (0,0)", dict(qx=zero, qy=zero))):
+            mk(tag + " (range/validity gate)", f0, 1, fast=True, **over)
+        oc = flip(f0["qy"], 0)
+        assert not on_curve(f0["qx"], oc)
+        mk("Qy low bit flipped: y^2 != x^3+ax+b (on-curve gate)", f0, 1, fast=True, qy=oc)
     return out
 
 
@@ -180,6 +203,28 @@ def rd(t, addr, n):
     while n > 0:
         c = min(n, 0x1000)
         out += read_bytes(t, addr, c)
+        addr += c
+        n -= c
+    return bytes(out)
+
+
+def rd_ram(t, addr, n):
+    """Read the RAM underneath ROM/I-O (VICE memory bank 'ram'), not the CPU view."""
+    import struct
+    from c64_test_harness.backends.vice_binary import CMD_MEM_GET
+    bank = {name.lower(): bid for bid, name in t.banks_available()}.get("ram")
+    if bank is None:
+        raise RuntimeError("VICE exposes no 'ram' memory bank")
+    out = bytearray()
+    while n > 0:
+        c = min(n, 0x1000)
+        body = struct.pack("<BHHBH", 0, addr, addr + c - 1, 0, bank)
+        resp = t._send_and_recv(CMD_MEM_GET, body)
+        ln = struct.unpack_from("<H", resp.body, 0)[0]
+        data = resp.body[2:2 + ln]
+        if len(data) != c:
+            raise RuntimeError(f"short RAM-bank read at ${addr:04X}")
+        out += data
         addr += c
         n -= c
     return bytes(out)
@@ -255,6 +300,13 @@ def run_product(name, report_dir, quick):
             res.check(False, "build + module link")
             return res
     info = json.load(open(os.path.join(MOD_DIR, "p384-module.json")))
+    prg_hash = sha(open(PRG_PATH, "rb").read())
+    if info["prg_sha256"] != prg_hash:
+        log(f"FATAL: build/p384 belongs to another PRG (json says {info['prg_sha256'][:12]}..., "
+            f"build/c64-https.prg is {prg_hash[:12]}...). Rebuild with `make ... p384-module`.")
+        res.check(False, "build/p384 matches the PRG being booted")
+        return res
+    res.check(True, "build/p384 matches the PRG being booted", prg_hash[:12])
     im = info["images"]
     slot_start, slot_size = info["slot"]["start"], info["slot"]["size"]
     slot_img = open(os.path.join(MOD_DIR, im["p384_slot"]["file"]), "rb").read()
@@ -322,6 +374,7 @@ def run_product(name, report_dir, quick):
         # ---- swap in the module ---------------------------------------
         log("\n[B] swap: P-384 slot image + ring image")
         snap_b = rd(t, 0x0002, 0xD000 - 0x0002)
+        ram_hi_before = rd_ram(t, 0xD000, 0x3000)
         wr(t, slot_start, slot_img)
         wr(t, 0xC000, ring_img)
         res.check(sha(rd(t, slot_start, len(slot_img))) == im["p384_slot"]["sha256"],
@@ -342,61 +395,67 @@ def run_product(name, report_dir, quick):
                 continue
             wall, emu = time.time() - w0, emu_seconds(j0, jiffies(t))
             timings.append((v["tag"], c, wall, emu))
-            res.check(c == v["expect"], f"P-384: {v['tag']}",
-                      f"C={c} want {v['expect']}, {wall:.0f} s wall, {emu:.0f} s emulated at 1 MHz")
+            ok = c == v["expect"]
+            note = ""
+            if v["fast"]:
+                # emulated clock is the measure; if the jiffy clock did not advance, fall back to wall time
+                quick_ret = emu < FAST_EMU_S if emu > 0 else wall < 100
+                ok = ok and quick_ret
+                note = f", early-reject path {'ok' if quick_ret else 'TOO SLOW (gate missing?)'}"
+            res.check(ok, f"P-384: {v['tag']}",
+                      f"C={c} want {v['expect']}, {wall:.0f} s wall, {emu:.0f} s emulated at 1 MHz{note}")
         report["p384_timings"] = timings
         res.check(any(v["expect"] == 0 for v in vecs) and any(v["expect"] == 1 for v in vecs),
                   "the vector set has both accepts and rejects")
 
         # ---- [C] what the P-384 run changed ------------------------------
-        log("\n[C] what the P-384 run changed (after - before, $0002-$CFFF)")
+        log("\n[C] what the P-384 run changed (after - before, whole machine)")
         snap_c = rd(t, 0x0002, 0xD000 - 0x0002)
+        hi_b, hi_c = ram_hi_before, rd_ram(t, 0xD000, 0x3000)
         dd = diff_offsets(snap_b, snap_c)
         addrs = [i + 2 for i in dd]
         zp = [a for a in addrs if a < 0x100]
         low = [a for a in addrs if 0x100 <= a < 0x0800]
         hi = [a for a in addrs if a >= 0x0800]
-
-        def in_(a, lo, hi_):
-            return lo <= a <= hi_
-        areas = [("slot (P-384 image over P-256 code)", slot_start, slot_start + slot_size - 1),
-                 ("$A000 tables", 0xA000, 0xA1FF), ("$B100-$BBFF P-384 BSS window", 0xB100, 0xBBFF),
-                 ("ring image + test struct ($C000-$CFFF)", 0xC000, 0xCFFF)]
-        rest = list(hi)
-        for label, lo, hi_ in areas:
-            mine = [a for a in hi if in_(a, lo, hi_)]
-            rest = [a for a in rest if not in_(a, lo, hi_)]
-            log(f"  {label}: {len(mine)} B changed")
-            report[f"changed_{label.split()[0]}"] = len(mine)
-        zp_mod = [a for a in zp if a not in KERNAL_ZP_NOISE]
-        zp_noise = [a for a in zp if a in KERNAL_ZP_NOISE]
-        log(f"  zero page, module's own: {fmt_ranges(ranges(zp_mod))}")
-        log(f"  zero page, KERNAL IRQ noise also seen: {fmt_ranges(ranges(zp_noise))}")
-        log(f"  $0100-$07FF (stack/page 2-3; includes this test's trampolines at $033C-$037A): "
-            f"{fmt_ranges(ranges(low, 0, 8))}")
-        log(f"  OTHER changed bytes outside every area above: {len(rest)}: "
-            f"{fmt_ranges(ranges(rest, 0, 8))}")
-        # Which parts of the $A000-$BFFF window were non-zero before (live data lost)?
-        lost = [a for a in hi if (0xA000 <= a <= 0xA1FF or 0xB100 <= a <= 0xBBFF)
-                and snap_b[a - 2] != 0]
-        log(f"  non-zero bytes overwritten inside $A000-$A1FF / $B100-$BBFF: {len(lost)}: "
-            f"{fmt_ranges(ranges(lost, 0, 8))}")
+        ZP_OK = set(range(0x22, 0x2A)) | set(range(0x39, 0x3F)) | {0xA0, 0xA1, 0xA2}
+        STRUCT = range(STRUCT_ADDR, STRUCT_ADDR + 240)
+        LOW_OK = [(0x0100, 0x01FF, "stack"), (0x033C, 0x037F, "this test's trampolines + result bytes")]
+        AREAS = [("slot", slot_start, slot_start + slot_size - 1),
+                 ("$A000 tables", 0xA000, 0xA1FF), ("P-384 BSS $B100-$BA92", 0xB100, 0xBA92),
+                 ("ring image $C000-$C179", 0xC000, 0xC000 + len(ring_img) - 1),
+                 ("test struct", STRUCT_ADDR, STRUCT_ADDR + 239)]
+        stray = [a for a in hi if not any(lo <= a <= h for _, lo, h in AREAS)]
+        for label, lo, h in AREAS:
+            log(f"  {label}: {sum(1 for a in hi if lo <= a <= h)} B changed")
+        zp_stray = [a for a in zp if a not in ZP_OK]
+        low_stray = [a for a in low if not any(lo <= a <= h for lo, h, _ in LOW_OK)]
+        log(f"  zero page changed: {fmt_ranges(ranges(zp))}")
+        log(f"  $0100-$07FF changed: {fmt_ranges(ranges(low, 0, 8))}")
+        ram_changed = [0xD000 + i for i in diff_offsets(hi_b, hi_c)]
+        res.check(not stray, "no byte changed outside the slot, $A000-$A1FF, $B100-$BA92, the ring image and the test struct",
+                  fmt_ranges(ranges(stray, 0, 8)))
+        res.check(not zp_stray, "zero page: only $22-$29, $39-$3E (module) and $A0-$A2 (jiffies) changed",
+                  fmt_ranges(ranges(zp_stray)))
+        res.check(not low_stray, "$0100-$07FF: only the stack and this test's trampolines changed",
+                  fmt_ranges(ranges(low_stray, 0, 8)))
+        res.check(not ram_changed, "RAM under I/O ($D000-$DFFF) and $E000-$FFFF unchanged (RAM bank read)",
+                  fmt_ranges(ranges(ram_changed, 0, 8)))
+        sq_changed = [a for a in hi if 0xBA93 <= a <= 0xBFFF]
+        res.check(not sq_changed, "$BA93-$BFFF (rest of mul_dma, sqtab) untouched by the P-384 run",
+                  fmt_ranges(ranges(sq_changed, 0, 8)))
         # What lived in the overwritten non-zero bytes: nearest labels + first values.
+        lost = [a for a in hi if (0xA000 <= a <= 0xA1FF or 0xB100 <= a <= 0xBA92) and snap_b[a - 2] != 0]
+        log(f"  non-zero bytes overwritten inside $A000-$A1FF / $B100-$BA92: {len(lost)}: "
+            f"{fmt_ranges(ranges(lost, 0, 8))}")
         lab_tab = sorted((a, n) for n, a in (
             (m.group(2), int(m.group(1), 16)) for m in
             (re.match(r"al\s+(?:C:)?([0-9A-Fa-f]+)\s+\.(\S+)", ln) for ln in open(LABELS_PATH)) if m))
         for lo_, hi_ in ranges(lost, 0, 8):
-            near = [n for a, n in lab_tab if lo_ - 0x20 <= a <= hi_][:12]
+            near = sorted({n for a, n in lab_tab if lo_ - 0x20 <= a <= hi_})[:8]
             log(f"    ${lo_:04X}-${hi_:04X} before: {snap_b[lo_ - 2:min(hi_, lo_ + 23) - 1].hex()}...  labels near: {near}")
-        report["overwritten_before_hex"] = snap_b[0xBA01 - 2:0xBA93 - 2].hex()
-        # The module's tables region versus what lived there (labels):
-        report.update(changed_zp=fmt_ranges(ranges(zp_mod)), changed_other=fmt_ranges(ranges(rest, 0, 8)),
-                      overwritten_nonzero=fmt_ranges(ranges(lost, 0, 8)))
-        sq_changed = [a for a in hi if 0xBC00 <= a <= 0xBFFF]
-        res.check(not sq_changed, "sqtab ($BC00-$BFFF) untouched by the P-384 run",
-                  fmt_ranges(ranges(sq_changed, 0, 8)))
-        res.check(not rest, "no byte changed outside slot / $A000 tables / $B100-$BBFF / ring",
-                  fmt_ranges(ranges(rest, 0, 8)))
+        report.update(overwritten_nonzero=fmt_ranges(ranges(lost, 0, 8)),
+                      overwritten_before_hex=snap_b[0xBA01 - 2:0xBA93 - 2].hex(),
+                      changed_zp=fmt_ranges(ranges(zp)))
 
         # ---- [D] restore the pristine bytes -----------------------------
         log("\n[D] restore pristine P-256 bytes; P-256 KAT")
@@ -410,11 +469,11 @@ def run_product(name, report_dir, quick):
                       f"C={c}, {wall:.0f} s wall, {emu:.0f} s emulated")
 
         win_after = rd(t, 0xBA00, 0x200)
-        win_before = snap_b[0xBA00 - 2:0xBC00 - 2]
-        redo = diff_offsets(win_before, win_after)
-        log(f"  after the P-384 run + P-256 KAT, $BA00-$BBFF differs from its pre-P-384 state in "
-            f"{len(redo)} B (i.e. the P-256 path did {'NOT ' if redo else ''}rebuild it)")
-        report["ba00_bb ff_not_restored_by_p256".replace(" ", "")] = len(redo)
+        redo = diff_offsets(snap_b[0xBA00 - 2:0xBC00 - 2], win_after)
+        log(f"  $BA00-$BBFF (mul_dma_lo/hi, per-call multiply-row scratch) holds different bytes after the "
+            f"P-256 KAT than before the P-384 run: {len(redo)} B. Expected: every P-256 multiply row rewrites it; "
+            f"nothing reads its old contents.")
+        report["mul_dma_scratch_bytes_different_after_kat"] = len(redo)
 
         # ---- [E] red: no restore ------------------------------------------
         log("\n[E] red evidence: P-384 image in the slot, NO restore, P-256 verify")
