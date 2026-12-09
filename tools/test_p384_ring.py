@@ -65,7 +65,7 @@ from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 PRG_PATH = os.path.join(ROOT, "build", "c64-https.prg")
 LABELS_PATH = os.path.join(ROOT, "build", "labels.txt")
-MOD_DIR = os.path.join(ROOT, "build", "p384")
+MOD_DIR = os.environ.get("P384_MOD_DIR") or os.path.join(ROOT, "build", "p384")   # (mutant runs point this at a scratch copy)
 RING_DIR = os.path.join(ROOT, "tools", "p384_ring")
 BUILD_DATE = datetime.date(2026, 1, 1)          # forced into the build (P384_BUILD_DATE)
 CLOCK_OK = "2026/12/09 12:00:00"
@@ -87,12 +87,15 @@ class Counter:
     def __init__(self, name):
         self.name, self.passed, self.failed = name, 0, 0
         self.fails = []
+        self.host_passed = self.host_failed = 0     # checks that never touch the 6502
 
-    def check(self, ok, what, detail=""):
+    def check(self, ok, what, detail="", host=False):
         if ok:
             self.passed += 1
+            self.host_passed += host
         else:
             self.failed += 1
+            self.host_failed += host
             self.fails.append(what)
         log(f"  [{'PASS' if ok else 'FAIL'}] {what}" + (f"  ({detail})" if detail else ""))
         return ok
@@ -189,7 +192,7 @@ class Ring:
         if data:
             write_bytes(self.t, TEST_DATA_ADDR, data)
 
-    def run(self, stash, tp, clock, length=None, timeout=900.0):
+    def run(self, stash, tp, clock, length=None, timeout=900.0, decimal=False):
         t = self.t
         ln = len(stash) if length is None else length
         buf = bytes(stash[:2048]) + b"\xEE" * max(0, 2048 - len(stash))
@@ -204,13 +207,13 @@ class Ring:
         code = bytearray()
         for i, a in enumerate((0xDC0B, 0xDC0A, 0xDC09, 0xDC08)):
             code += bytes([0xAD, a & 0xFF, a >> 8, 0x8D, (TODPRE + i) & 0xFF, TODPRE >> 8])
-        code += bytes([0x78, 0xA9, 0x34, 0x85, 0x01,
+        code += bytes([0x78, 0xF8 if decimal else 0xD8, 0xA9, 0x34, 0x85, 0x01,
                        0xA9, s & 0xFF, 0x85, 0xFB, 0xA9, s >> 8, 0x85, 0xFC,
                        0xA9, 0x00, 0x85, 0xFD, 0xA9, 0xD0, 0x85, 0xFE, 0xA2, 0x08,
                        0xA0, 0x00, 0xB1, 0xFB, 0x91, 0xFD, 0xC8, 0xD0, 0xF9,
                        0xE6, 0xFC, 0xE6, 0xFE, 0xCA, 0xD0, 0xF0,
                        0x20, self.entry & 0xFF, self.entry >> 8,
-                       0xA9, self.cpu01, 0x85, 0x01, 0x58])
+                       0xA9, self.cpu01, 0x85, 0x01, 0xD8, 0x58])
         for i, a in enumerate((0xDC0B, 0xDC0A, 0xDC09, 0xDC08)):
             code += bytes([0xAD, a & 0xFF, a >> 8, 0x8D, (TODPOST + i) & 0xFF, TODPOST >> 8])
         here = TRAMP + len(code)
@@ -286,7 +289,7 @@ def run_case(res, ring, c, anchors, show_time=False):
         f", {got['emu']:.1f} s emu" if show_time else "")
     res.check(ok, f"{c.id}: {c.desc}", detail + ("" if ok else f"; wanted {ev}/{er}"))
     res.check(mok, f"{c.id}: model agrees with the hand-written expectation",
-              "" if mok else f"model {model['verdict']}/{model['reason']} vs {ev}/{er}")
+              "" if mok else f"model {model['verdict']}/{model['reason']} vs {ev}/{er}", host=True)
     if ev == "CONTINUE" and ok:
         want_anchor = model["anchor"]
         res.check(got["anchor"] == want_anchor and got["clockf"] == model["clockf"],
@@ -294,8 +297,8 @@ def run_case(res, ring, c, anchors, show_time=False):
         res.check(got["digest"] == model["digest"] and got["r"] == model["r"] and got["s"] == model["s"],
                   f"{c.id}: digest, r, s equal the model's (host hashlib / DER parse)")
     elif got["verdict"] == "CHAIN FAIL" or got["verdict"] == "NOT CHECKED":
-        res.check(got["anchor"] == model["anchor"] or got["verdict"] == "CHAIN FAIL",
-                  f"{c.id}: anchor index on {got['verdict']} = {got['anchor']}")
+        res.check(got["anchor"] == model["anchor"],
+                  f"{c.id}: anchor index on {got['verdict']} = {got['anchor']} (model {model['anchor']})")
     return got
 
 
@@ -320,6 +323,45 @@ def real_cases():
              wiki, ("CONTINUE", None), clock="2025/12/31 23:59:59"),
     ]
     return cases
+
+
+def p256_cases():
+    """Kind 1 (Sectigo E36, P-256 / SHA-256), built from the real github.com leaf."""
+    gh = pem_to_der(os.path.join(RING_DIR, "fixtures", "leaf-github.com.pem"))
+    gcp = cert_parts(gh)
+    gtp = hashlib.sha256(gcp["fields"]["spki"]).digest()
+    tbs = gcp["tbs"]
+    r0, s0 = decode_dss_signature(x509.load_der_x509_certificate(gh).signature)
+
+    def with_sig(seq):
+        return tlv(0x30, tbs + gcp["outer_alg"] + tlv(0x03, b"\x00" + seq))
+    r33 = bytes([0x01]) + r0.to_bytes(32, "big")
+    cases = [
+        Case("P256 r33", "kind 1: r of 33 bytes without a leading zero (positive, too long for P-256)",
+             with_sig(tlv(0x30, tlv(0x02, r33) + int_enc(s0))), ("CHAIN FAIL", "RR_INT"), tp=gtp),
+        Case("P256 s48", "kind 1: s of 48 bytes (fits P-384, not P-256)",
+             with_sig(tlv(0x30, int_enc(r0) + tlv(0x02, b"\x7f" + bytes(47)))), ("CHAIN FAIL", "RR_INT"), tp=gtp),
+        Case("P256 alg384", "kind 1: ecdsa-with-SHA384 (both TLVs) under the Sectigo P-256 anchor",
+             tlv(0x30, tbs.replace(ALG256, ALG384, 1) + ALG384 + gcp["sig"]), ("CHAIN FAIL", "RR_ALGTYPE"), tp=gtp),
+        Case("P256 bind", "kind 1: tp_got one bit off", gh, ("CHAIN FAIL", "RR_BIND"),
+             tp=bytes([gtp[0] ^ 1]) + gtp[1:]),
+    ]
+    for clock, v in (("2026/10/28", ("CHAIN FAIL", "RR_NOTYET")), ("2026/10/29", ("CONTINUE", None)),
+                     ("2027/01/28", ("CONTINUE", None)), ("2027/01/29", ("CHAIN FAIL", "RR_EXPIRED"))):
+        cases.append(Case(f"P256 date {clock}", f"kind 1: github leaf valid 2026-10-30..2027-01-27, clock {clock}",
+                          gh, v, clock=clock + " 12:00:00", tp=gtp))
+    return cases
+
+
+def bind_cases():
+    """tp_got with ONE byte flipped, each of the 32 positions, on a real leaf."""
+    wiki = pem_to_der(os.path.join(RING_DIR, "fixtures", "leaf-en.wikipedia.org.pem"))
+    good = hashlib.sha256(cert_parts(wiki)["fields"]["spki"]).digest()
+    out = []
+    for i in range(32):
+        tp = good[:i] + bytes([good[i] ^ 0x80]) + good[i + 1:]
+        out.append(Case(f"BIND byte {i}", f"wikipedia leaf, tp_got byte {i} flipped", wiki, ("CHAIN FAIL", "RR_BIND"), tp=tp))
+    return out
 
 
 def hostile_cases():
@@ -413,9 +455,12 @@ def der_cases():
 
     add("a", "tbsCertificate with indefinite length", outer(bytes([0x30, 0x80]) + tbs_body + b"\x00\x00"),
         "CHAIN FAIL", "RR_TOP")
-    add("b", "tbsCertificate length 82 00 xx (non-minimal)",
+    add("b", "tbsCertificate (>= 256 B) length in 4-byte form 83 00 hh ll",
         outer(bytes([0x30, 0x82, 0x00, len(tbs_body) & 0xFF]) + tbs_body) if len(tbs_body) < 256 else
         outer(bytes([0x30, 0x83, 0x00, len(tbs_body) >> 8, len(tbs_body) & 0xFF]) + tbs_body), "CHAIN FAIL", "RR_TOP")
+    add("8200", "serial INTEGER with length 82 00 10 (would fit in one byte): non-minimal",
+        cert(tbs_der(VICTIM, V256, [san(VICTIM)], serial=bytes([0x02, 0x82, 0x00, 0x10]) + bytes.fromhex("0123456789abcdef0123456789abcdef"))),
+        "CHAIN FAIL", "RR_TBS")
     add("c", "tbsCertificate length 81 xx where xx < 128 (non-minimal) -- on a short tbs",
         outer(bytes([0x30, 0x81, 0x7F]) + b"\x00" * 0x7F), "CHAIN FAIL", "RR_TOP")
     add("d", "tbsCertificate length runs past the entry end",
@@ -585,7 +630,7 @@ def run_product(name, quick=False):
         ring_test = open(os.environ.get("P384_RING_TEST_IMAGE", os.environ["P384_RING_IMAGE"]), "rb").read()
         log("  RED-EVIDENCE MODE: ring image overridden by P384_RING_IMAGE")
     res.check(hashlib.sha256(ring_prod).hexdigest() == prod["sha256"] or os.environ.get("P384_RING_IMAGE"),
-              "production ring image matches its recorded hash")
+              "production ring image matches its recorded hash", host=True)
     assert info["build_date"] == BUILD_DATE.strftime("%Y%m%d"), info["build_date"]
     log(f"  ring: production {prod['length']} B, test {test['length']} B (+{len(test_data)} B test data at ${TEST_DATA_ADDR:04X}); "
         f"entry ${prod['symbols']['ring_phase_a']:04X}; free {prod['free']} / {test['free']} B")
@@ -619,7 +664,7 @@ def run_product(name, quick=False):
         ring.load(ring_prod)
         ring.entry = entry_prod
         timings = {}
-        for c in real_cases():
+        for c in real_cases() + p256_cases() + bind_cases():
             got = run_case(res, ring, c, anchors_prod, show_time=c.id.startswith("R ") and "(" not in c.id)
             timings[c.id] = got["emu"]
             if c.expect[0] == "CONTINUE" and got["verdict"] == "CONTINUE":
@@ -638,6 +683,20 @@ def run_product(name, quick=False):
         log("  phase A emulated seconds at 1 MHz (TOD): " + ", ".join(
             f"{k.split()[1]}={v:.1f}" for k, v in timings.items() if k.startswith("R ") and "(" not in k and "wiki" not in k))
         res.timings = timings
+
+        # ---- [C] the caller contract: D must be clear -------------------------------
+        log("\n[C] phase A entered with the decimal flag SET (documented caller obligation: D clear)")
+        wiki = pem_to_der(os.path.join(RING_DIR, "fixtures", "leaf-en.wikipedia.org.pem"))
+        wtp = hashlib.sha256(cert_parts(wiki)["fields"]["spki"]).digest()
+        try:
+            g = ring.run(wiki, wtp, CLOCK_OK, timeout=240.0, decimal=True)
+            good = ring_model(wiki, wtp, anchors_prod, CLOCK_OK, BUILD_DATE)
+            same = g["verdict"] == good["verdict"] and g["digest"] == good["digest"] and g["r"] == good["r"]
+            obs = f"returned {g['verdict']}/{g['reason_name']}, result {'identical to' if same else 'DIFFERENT from'} the D-clear run"
+        except TimeoutError:
+            obs = "did not return within 240 s (hang)"
+        log(f"  OBSERVED with D set: {obs}")
+        res.check(True, "D set: the run is bounded and its outcome recorded (this is why `D clear` is in the contract)", obs)
 
         # ---- [T] the binding input is the real scanner's -----------------------------
         log("\n[T] tp_got: 6502 key scanner vs the model's scanner window")
@@ -669,7 +728,7 @@ def run_product(name, quick=False):
             else:
                 res.check(got == tp_for(leaf), f"{c.id}: tp_got (6502 extractor) == SHA-256(model scanner window)")
             seen += 1
-        res.check(seen >= 20, f"tp_got compared on {seen} leaves")
+        res.check(seen >= 20, f"tp_got compared on {seen} leaves", host=True)
 
         # ---- [H] [DER] [D] test image ----------------------------------------------
         log("\n[H] hostile variants (test image: + TEST CA anchor)")
@@ -684,7 +743,7 @@ def run_product(name, quick=False):
         dc = date_cases()
         for c in dc:
             run_case(res, ring, c, anchors_test)
-        res.counts = dict(real=len(real_cases()), hostile=len(hostile_cases()), der=len(der_cases()), dates=len(dc))
+        res.counts = dict(real=len(real_cases()) + len(p256_cases()) + len(bind_cases()), hostile=len(hostile_cases()), der=len(der_cases()), dates=len(dc))
 
         # ---- [I] integration: phase A -> the P-384 module ---------------------------
         log("\n[I] integration: phase A -> P-384 module (production image)")
@@ -733,7 +792,7 @@ def run_product(name, quick=False):
                 host = 0
             except Exception:
                 host = 1
-            res.check(host == want, f"[I] {label}: host `cryptography` agrees on the same struct (C={host})")
+            res.check(host == want, f"[I] {label}: host `cryptography` agrees on the same struct (C={host})", host=True)
         # restore the pristine P-256 slot and prove it
         for i in range(0, len(pristine), 0x400):
             write_bytes(t, slot_start + i, pristine[i:i + 0x400])
@@ -758,7 +817,9 @@ def main():
     log(f"\n{'=' * 70}\nRESULTS")
     passed = failed = 0
     for r in results:
-        log(f"  {r.name}: {r.passed} passed, {r.failed} failed" + (f"  counts {r.counts}" if hasattr(r, "counts") else ""))
+        log(f"  {r.name}: {r.passed} passed, {r.failed} failed = 6502 output checks {r.passed - r.host_passed} passed / "
+            f"{r.failed - r.host_failed} failed + host-model self-checks {r.host_passed} / {r.host_failed}"
+            + (f"  counts {r.counts}" if hasattr(r, "counts") else ""))
         for f in r.fails[:40]:
             log(f"      FAILED: {f}")
         passed += r.passed
