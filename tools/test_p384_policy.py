@@ -210,7 +210,7 @@ def play(R, *, host=HOST, leaf=None, store=None, sflags=0, armed=False, module="
     s.wr(R.L("p384_body_deny"), [0])
     s.wr(R.L("p384_body_kind"), [BK_NONE])
     s.wr(R.L("http_resp_buf"), TYPED + b"\x00")
-    s.wr(R.L("http_resp_len"), [0, 0])
+    s.wr(R.L("http_resp_len"), [len(TYPED), 0])      # a stale length from an earlier fetch: the typed path must not print
     R.clear()
     R.keys(keys, typeahead)
     # ---- the dial: trust_pre, the hook, the response ----
