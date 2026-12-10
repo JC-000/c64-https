@@ -56,8 +56,8 @@ ARGS = {
 COMB_ONLY = {"cold-preset"}          # the cold bank exists on comb only
 MUTANTS = {
     "record-on-fail": (
-        "        cmp #PV_FAIL\n        beq @no\n        lda #<tp_nv_msg\n        ldy #>tp_nv_msg\n        jsr print_string\n        lda #<tp_trust_q_msg",
-        "        cmp #PV_FAIL\n        beq @yes\n        lda #<tp_nv_msg\n        ldy #>tp_nv_msg\n        jsr print_string\n        lda #<tp_trust_q_msg",
+        "        cmp #PV_FAIL\n        beq @no\n        jsr tp_nv_head\n        lda #<tp_trust_q_msg",
+        "        cmp #PV_FAIL\n        beq @yes\n        jsr tp_nv_head\n        lda #<tp_trust_q_msg",
         "F", TP),
     "body-on-fail": (
         "        inc p384_body_deny      ; denied: no record, no body\n",
@@ -182,10 +182,10 @@ def main():
                 src = root / mfile
                 text = src.read_text()
                 if text.count(old) != 1:
-                    print("mutant %s: pattern occurs %d times (skipped)" % (name, text.count(old)))
-                    if "TS_F_CHAINED" in old or "p384_chained" in old:
-                        continue                  # the downgrade rule (commit 6) is not in this tree
-                    sys.exit(2)
+                    print("mutant %s: pattern occurs %d times: PROBLEM (the mutant did not run)" % (name, text.count(old)),
+                          flush=True)
+                    bad += 1
+                    continue
                 src.write_text(text.replace(old, new))
             h = MD.build(root)
             print("%-15s PRG %s" % (name, h[:16]), flush=True)
