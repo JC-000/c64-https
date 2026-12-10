@@ -53,8 +53,8 @@ def test_verdicts():
     v = cs.verdict_of(scr("CA NOT VERIFIED 62", "TRUST THIS KEY? Y/N "))
     assert v["kind"] == "not_checked" and v["reason"] == "62"
     assert cs.verdict_of(scr("TRUST THIS KEY? Y/N ")) is None
-    # first use CHAIN FAIL: reason, then the not-recorded line, then the question
-    assert cs.verdict_of(scr("CHAIN FAIL 05", "KEY NOT RECORDED", "CONTINUE UNPINNED? Y/N "))["reason"] == "05"
+    # first use CHAIN FAIL: reason, then the not-recorded line, no question
+    assert cs.verdict_of(scr("CHAIN FAIL 05", "KEY NOT RECORDED"))["reason"] == "05"
     assert cs.verdict_of(scr("CHECKING CERTIFICATE (ABOUT 90 S)")) is None
 
 

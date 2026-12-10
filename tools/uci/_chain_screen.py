@@ -18,8 +18,8 @@ it has decided):
     ACCEPT? Y/N                              key changed (not CA-signed)
     NEW KEY IS CA-SIGNED. ACCEPT? Y/N        key changed, CHAIN OK
     PREVIOUS KEY WAS CA-VERIFIED             key changed, downgrade: no question
-    CONTINUE UNPINNED? Y/N                   after CHAIN FAIL nn + KEY NOT RECORDED
-                                             (first use), or key changed, accept refused
+    CONTINUE UNPINNED? Y/N                   key changed, accept refused (CHAIN FAIL
+                                             on first use asks nothing)
     KEY RECORDED <hash4>  /  KEY NOT RECORDED  /  ACCEPT ARMED: G, SAME HOST
 
 A prompt is OPEN when the last non-blank row ends in "Y/N" (or "A=YES"): the

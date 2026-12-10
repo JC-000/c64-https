@@ -31,8 +31,7 @@ handshake, which proves the P-256 slot was restored, and reads the
                    (letsencrypt.org at capture time) expects the NOT CHECKED prompt
                    "CA NOT VERIFIED nn" (nn = the reason, hex; recorded as p384_reason) then
                    "TRUST THIS KEY? Y/N", answered by --answer (default n). A CHAIN FAIL nn
-                   on first use prints KEY NOT RECORDED then "CONTINUE UNPINNED? Y/N"
-                   (default N); --answer-unpinned y|n answers that (default n).
+                   on first use prints KEY NOT RECORDED and asks nothing (no way through).
                    A listed host whose verdict is NOT CHECKED is INCONCLUSIVE (exit 78):
                    the issuer is fetched with openssl and reported, never called a fail.
   second-use       a first use (answered y) as setup, then the measured fetch: a stored
@@ -357,7 +356,7 @@ def expect_verdict(run, rec, host, *, label):
 
 def sc_first_use(run, store, a):
     store.delete_store_files()
-    rec = (yield spec(a.host, a.path, {"nv_trust": a.answer, "unpinned": a.answer_unpinned}, label="first use"))
+    rec = (yield spec(a.host, a.path, {"nv_trust": a.answer}, label="first use"))
     expect_verdict(run, rec, a.host, label="first use")
     ok = rec["verdict"] and rec["verdict"]["kind"] == "ok"
     if ok:
@@ -385,7 +384,7 @@ def sc_second_use(run, store, a):
 def sc_key_change(run, store, a, *, chained=False):
     fake = hashlib.sha256(b"not the server's key").digest()
     seed_record(store, a.host, fake, flags=1 if chained else 0)
-    ans = {"signed": a.answer, "nv_accept": a.answer, "unpinned": a.answer_unpinned}
+    ans = {"signed": a.answer, "nv_accept": a.answer, "unpinned": "n"}
     rec = (yield spec(a.host, a.path, ans, label="key change"))
     v = rec["verdict"]
     if chained:
@@ -446,7 +445,7 @@ def sc_key_change_local(run, store, a):
         run.client.write_mem(run.L["tls_hostname"], name)
         run.client.write_mem(run.L["tls_hostname_len"], bytes([len(name) - 1]))
 
-    ans = {"signed": a.answer, "nv_accept": a.answer, "unpinned": a.answer_unpinned}
+    ans = {"signed": a.answer, "nv_accept": a.answer, "unpinned": "n"}
     rec = (yield spec(ip, a.path, ans, label="key change (local)", patch=patch))
     th.join(timeout=5)
     rec["listener"] = {k: results.get(k) for k in ("listening", "client_hello_seen", "server_flight_sent",
@@ -461,7 +460,7 @@ def sc_key_change_local(run, store, a):
 
 def sc_no_file(run, store, a):
     store.delete_ours()
-    rec = (yield spec(a.host, a.path, {"nv_trust": "y", "unpinned": a.answer_unpinned}, label="first use, no file"))
+    rec = (yield spec(a.host, a.path, {"nv_trust": "y"}, label="first use, no file"))
     run.check(rec["verdict"] is not None and rec["verdict"]["kind"] == "not_checked",
               f"no file: the NOT CHECKED prompt (got {rec['verdict_text']!r})")
     run.check(rec["p384_reason"] == 0x60, f"no file: reason $60 (got ${rec['p384_reason']:02X})")
@@ -499,8 +498,6 @@ def main() -> int:
     ap.add_argument("--host", default=os.environ.get("TARGET_HOST", "en.wikipedia.org"))
     ap.add_argument("--path", default=os.environ.get("TARGET_PATH", "/"))
     ap.add_argument("--answer", choices=("y", "n"), default=None)
-    ap.add_argument("--answer-unpinned", choices=("y", "n"), default="n",
-                    help="answer to CONTINUE UNPINNED? Y/N (after a first-use CHAIN FAIL nn; default n)")
     a = ap.parse_args()
     if a.answer is None:
         a.answer = "n" if a.scenario == "first-use" else "y"
