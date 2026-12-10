@@ -14,7 +14,7 @@ on shipped code with a real certificate.
       (comb: USE_NISTCURVES_ONCHIP_COMB=1 instead)
 
     RUN:   U64_HOST=<device> TURBO_MHZ=48 BUILD_LINE='<the make line>' \\
-           ~/.local/share/c64-harness/venv/bin/python tools/uci/rig_chain_check.py \\
+           python3 tools/uci/rig_chain_check.py \\
            SCENARIO [--host NAME] [--answer y|n] [--path /]
 
 SCENARIOS (the verifier file of the image under test is uploaded to the test
@@ -53,6 +53,9 @@ handshake, which proves the P-256 slot was restored, and reads the
                    (default 4433, the build's). --host names the real leaf.
   no-file          the verifier file is absent: NOT CHECKED prompt on first use, then a
                    second-use fetch succeeds.
+  (VERIFIER_ALSO_AT=/USB1 also places a copy of the file there, deleted at the end:
+  a diagnostic for where the image's bare-name open looks.)
+
   bad-file         three damaged copies in turn (first byte flipped: the ring's hash;
                    last byte flipped: the P-384 slot image, after the swap; truncated to
                    half): each first use must stop at the NOT CHECKED prompt, and the
@@ -268,6 +271,7 @@ def fetch(run, store, typed_host, path, answers, *, label, patch=None):
         return "body" in t.t or now - st["settled_at"] > 5
 
     ok = walker.run(done, FETCH_TIMEOUT + CHECK_TIMEOUT)
+    tl.mark("done", time.monotonic())          # the policy finished (and any body had its few seconds)
     time.sleep(0.5)
     final = [r for r in cs.rows(run.lines()) if r.strip()]
     rec = {
@@ -409,7 +413,10 @@ def sc_key_change_local(run, store, a):
     srv.bind((ip, port))
     th = threading.Thread(target=serve_one_connection, daemon=True, args=(
         srv, str(work / "leaf.pem"), str(work / "throwaway.key")),
-        kwargs={"mode": "good", "body": "x", "timeout": patience, "result": results})
+        kwargs={"mode": "good", "body": "x", "timeout": patience, "result": results,
+                # the client offers max_fragment_length 512 (tls_rec_buf is 548 B): a real
+                # certificate is far over one record, so cut the flight like a real server does
+                "record_frame": "mfl512"})
     th.start()
     name = a.host.encode("ascii") + b"\0"
 
@@ -576,6 +583,9 @@ def main() -> int:
         # except where the scenario removes or damages it
         if a.scenario not in ("no-file", "bad-file"):
             store.put_verifier(vf_name, vf_bytes)
+            also = os.environ.get("VERIFIER_ALSO_AT")
+            if also:                                # diagnostic: where does a bare-name open look?
+                print(f"  DIAGNOSTIC copy of the verifier file at {store.put_verifier_at(also, vf_name, vf_bytes)}")
             got = store.get_verifier(vf_name)
             run.check(got is not None and hashlib.sha256(got).hexdigest() == hashlib.sha256(vf_bytes).hexdigest(),
                       f"{vf_name} uploaded, sha256 read back equals the build's")

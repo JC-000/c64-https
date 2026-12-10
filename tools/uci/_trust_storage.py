@@ -52,6 +52,13 @@ from c64_test_harness import (
 import re
 
 TEST_DIR_NAME = "c64https-test"
+#: The same test directory under a name 3 characters shorter. The uci-onchip image has
+#: no spare bytes in CRYPTO_OVERLAY: every character of TRUST_STORE_DIR is a byte
+#: there, and "/USB1/c64https-test" (19) overflows it by 3 where "/USB1/C64-HTTPS"
+#: (15) builds. Build the rig image with TRUST_STORE_DIR=/USB1/c64https-t (16, which
+#: links with none to spare) and the rigs use that directory. Both names are
+#: dedicated test directories, never the real store's.
+TEST_DIR_ALIASES = ("c64https-t",)
 OURS = ("TRUSTED-HOSTS.A", "TRUSTED-HOSTS.B")
 #: Read by the image when present (TRUST_BUNDLE=1), so it must not be.
 PROBED = ("TRUSTED-HOSTS.P",)
@@ -103,7 +110,7 @@ def image_dir(store_path: str) -> str:
                                f"{SLOT_SUFFIX!r}")
     d = store_path[: -len(SLOT_SUFFIX)]
     parts = d.split("/")
-    if len(parts) != 3 or parts[0] != "" or not parts[1] or parts[2] != TEST_DIR_NAME:
+    if len(parts) != 3 or parts[0] != "" or not parts[1] or parts[2] not in (TEST_DIR_NAME, *TEST_DIR_ALIASES):
         raise StoreUnavailable(
             f"the image stores at {store_path!r}; the trust rigs only run against "
             f"TRUST_STORE_DIR=/<volume>/{TEST_DIR_NAME} (they delete TRUSTED-HOSTS.A/TRUSTED-HOSTS.B there)")
@@ -131,7 +138,7 @@ def select_store_dir(host: str, store_path: str, explicit: str | None = None) ->
     writable = storage_writable_volumes(host)
     for v in writable:
         if v.casefold() == vol.casefold():
-            return f"/{v}/{TEST_DIR_NAME}"
+            return f"/{v}/{want.split('/')[2]}"
     volumes = storage_volumes(host)                # only to name them
     if not writable:
         raise StoreUnavailable(
@@ -151,6 +158,8 @@ class TrustFiles:
         self.a, self.b = f"{directory}/TRUSTED-HOSTS.A", f"{directory}/TRUSTED-HOSTS.B"
         #: verifier files this object uploaded (the only ones it will delete)
         self.verifiers: list[str] = []
+        #: full paths of copies placed elsewhere on purpose (put_verifier_at)
+        self.extra_verifiers: list[str] = []
 
     def get(self, path: str) -> bytes | None:
         """The file's bytes, or None when it does not exist. Every other
@@ -188,6 +197,25 @@ class TrustFiles:
             raise StoreUnavailable(f"{path}: read-back differs from what was uploaded "
                                    f"({None if back is None else len(back)} B vs {len(data)} B)")
 
+    def put_verifier_at(self, directory: str, name: str, data: bytes) -> str:
+        """DIAGNOSTIC: a copy of the verifier file in another directory of the same
+        volume (a program that opens the bare name finds it only where the DOS's
+        current directory is). The rig deletes exactly this path at the end; a
+        directory inside the real store's folder is refused."""
+        if not VERIFIER_RE.fullmatch(name):
+            raise ValueError(f"{name!r} is not a verifier file name")
+        d = directory.rstrip("/")
+        if d.casefold().endswith("/c64-https") or "/c64-https/" in d.casefold() + "/":
+            raise ValueError(f"{directory} is the real store's folder: refused")
+        if d.split("/")[1:2] != self.dir.split("/")[1:2]:
+            raise ValueError(f"{directory} is not on the test directory's volume")
+        path = f"{d}/{name}"
+        if self.get(path) is not None:
+            raise StoreUnavailable(f"{path} already exists and is not the rig's: not overwritten")
+        storage_put_file(self.host, path, bytes(data), overwrite=False)
+        self.extra_verifiers.append(path)
+        return path
+
     def get_verifier(self, name: str) -> bytes | None:
         if not VERIFIER_RE.fullmatch(name):
             raise ValueError(f"{name!r} is not a verifier file name")
@@ -204,6 +232,9 @@ class TrustFiles:
                 storage_delete_file(self.host, f"{self.dir}/{n}", missing_ok=True)
 
     def delete_verifiers(self) -> None:
+        for path in list(self.extra_verifiers):
+            storage_delete_file(self.host, path, missing_ok=True)
+            self.extra_verifiers.remove(path)
         for n in list(self.verifiers):
             storage_delete_file(self.host, f"{self.dir}/{n}", missing_ok=True)
             self.verifiers.remove(n)

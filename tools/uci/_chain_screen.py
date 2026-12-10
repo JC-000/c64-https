@@ -127,7 +127,7 @@ def contains(lines: list[str], needle: str) -> bool:
 
 # --- the timeline --------------------------------------------------------------
 EVENTS = ("g", "typed", "closed", "checking", "verdict", "prompt", "answered",
-          "recorded", "body")
+          "recorded", "body", "done")
 
 
 @dataclass
@@ -162,7 +162,7 @@ class Timeline:
         to the verdict (or, with no verdict line, to the first prompt/record)."""
         end_check = next((k for k in ("verdict", "prompt", "recorded") if k in self.t), None)
         start = "typed" if "typed" in self.t else "g"
-        last = next((k for k in ("body", "answered", "recorded", "verdict") if k in self.t), None)
+        last = next((k for k in ("body", "answered", "recorded", "verdict", "done") if k in self.t), None)
         out = {
             "handshake_get": self.span(start, "closed"),
             "check": self.span("closed", end_check) if end_check else None,
