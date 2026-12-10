@@ -60,8 +60,8 @@ MUTANTS = {
         "        cmp #PV_FAIL\n        beq @yes\n        jsr tp_nv_head\n        lda #<tp_trust_q_msg",
         "F", TP),
     "body-on-fail": (
-        "        inc p384_body_deny      ; denied: no record, no body\n",
-        "        nop\n        nop\n        nop\n",
+        "tp_first_denied:\n        inc p384_body_deny\n",
+        "tp_first_denied:\n        nop\n        nop\n        nop\n",
         "F", TP),
     "default-yes": (
         "        cmp #KEY_Y\n        beq @y\n        sec\n        rts\n@y:     clc",
