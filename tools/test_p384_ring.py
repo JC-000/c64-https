@@ -319,7 +319,7 @@ def real_cases():
         Case("R wiki +0", "clock on notAfter day", wiki, ("CONTINUE", None), clock="2027/01/02 23:59:59"),
         Case("R wiki +1", "clock one day after notAfter (zone slack)", wiki, ("CONTINUE", None), clock="2027/01/03 00:00:01"),
         Case("R wiki +2", "clock two days after notAfter", wiki, ("CHAIN FAIL", "RR_EXPIRED"), clock="2027/01/04 00:00:00"),
-        Case("R wiki skipped", "clock before the build date: dates skipped, CLOCK NOT SET",
+        Case("R wiki skipped", "clock before the build date: today = build date, CLOCK NOT SET",
              wiki, ("CONTINUE", None), clock="2025/12/31 23:59:59"),
     ]
     return cases
@@ -573,10 +573,10 @@ def date_cases():
     table("utc pivot nb 49", utc("491231000000Z"), utc("491231235959Z"), [
         ("2049/12/29", *NY), ("2049/12/30", *OK)])
     table("utc pivot nb 99", utc("990101000000Z"), utc("991231000000Z"), [("2026/12/09", *EX)])
-    # clock: skipped
-    exp = leaf(utc("250101000000Z"), utc("251230000000Z"))              # expired on every clock the build date allows
-    skip = lambda i, d, clock: cases.append(Case(f"clock {i}", d, exp, ("CONTINUE", None), clock=clock))
-    skip("before build", "clock the day before the build date: dates skipped", "2025/12/31 23:59:59")
+    # clock unusable: today = the BUILD DATE for the expiry test, notBefore untested, CLOCK NOT SET
+    exp = leaf(utc("250101000000Z"), utc("251230000000Z"))              # expired before the build date (2026-01-01)
+    skip = lambda i, d, clock: cases.append(Case(f"clock {i}", d, exp, ("CHAIN FAIL", "RR_EXPIRED"), clock=clock))
+    skip("before build", "clock the day before the build date, notAfter before the build date: FAIL", "2025/12/31 23:59:59")
     cases.append(Case("clock = build", "clock ON the build date: checked (expired -> FAIL)", exp,
                       ("CHAIN FAIL", "RR_EXPIRED"), clock="2026/01/01 00:00:00"))
     cases.append(Case("clock = build+2", "clock two days after notAfter (checked)", exp, ("CHAIN FAIL", "RR_EXPIRED"),
@@ -586,9 +586,24 @@ def date_cases():
                    ("month0", "2026/00/09 12:00:00"), ("day0", "2026/12/00 12:00:00"), ("day32", "2026/12/32 12:00:00"),
                    ("feb30", "2028/02/30 12:00:00"), ("feb29-27", "2027/02/29 12:00:00"),
                    ("spaces", "                   "), ("nuls", "\x00" * 19), ("tod-letters", "2026/12/09 1a:00:00")):
-        skip(i, f"malformed clock reply {bad!r}: dates skipped", bad.encode("latin1"))
-    cases.append(Case("clock none", "no clock at all", exp, ("CONTINUE", None), clock=None))
-    # malformed validity, clock set -> CHAIN FAIL; clock unset -> CONTINUE
+        skip(i, f"malformed clock reply {bad!r}: today = build date, expired -> FAIL", bad.encode("latin1"))
+    cases.append(Case("clock none", "no clock at all, notAfter before the build date: FAIL", exp,
+                      ("CHAIN FAIL", "RR_EXPIRED"), clock=None))
+    # no clock x notAfter / notBefore around the build date
+    slack = leaf(utc("250101000000Z"), utc("251231000000Z"))            # notAfter + 1 day = the build date: still valid
+    cases.append(Case("clock none, na = build-1", "no clock, notAfter the day before the build date (slack): OK + CLOCK NOT SET",
+                      slack, ("CONTINUE", None), clock=None))
+    ok_na = leaf(utc("250101000000Z"), utc("270101000000Z"))
+    cases.append(Case("clock none, na after build", "no clock, notAfter after the build date: OK + CLOCK NOT SET",
+                      ok_na, ("CONTINUE", None), clock=None))
+    cases.append(Case("clock early, na after build", "clock before the build date, notAfter after it: OK + CLOCK NOT SET",
+                      ok_na, ("CONTINUE", None), clock="2025/06/01 00:00:00"))
+    future_nb = leaf(utc("260601000000Z"), utc("270101000000Z"))        # notBefore after the build date
+    cases.append(Case("clock none, nb after build", "no clock, notBefore after the build date: OK (notBefore untested)",
+                      future_nb, ("CONTINUE", None), clock=None))
+    cases.append(Case("clock set, nb after clock", "clock set (2026-12-09), notBefore 2027-06: NOT YET",
+                      leaf(utc("270601000000Z"), utc("280101000000Z")), ("CHAIN FAIL", "RR_NOTYET"), clock=CLOCK_OK))
+    # malformed validity -> CHAIN FAIL, clock set or not
     good_time = utc("270101000000Z")
     for i, (nb, na) in (("len12", (utc("26010100000Z"), good_time)), ("noZ", (utc("260101000000X"), good_time)),
                         ("digit", (utc("26010100a000Z"), good_time)), ("month13", (utc("261301000000Z"), good_time)),
@@ -598,7 +613,7 @@ def date_cases():
                         ("gen14", (gen("2026010100000Z"), good_time)), ("offset", (utc("260101000000+0100"), good_time))):
         c = leaf(nb, na)
         cases.append(Case(f"validity {i}", f"malformed validity ({i}), clock set", c, ("CHAIN FAIL", "RR_DATE"), clock=CLOCK_OK))
-        cases.append(Case(f"validity {i} (no clock)", f"same, no clock: dates skipped", c, ("CONTINUE", None), clock=None))
+        cases.append(Case(f"validity {i} (no clock)", f"same, no clock: the validity is still parsed", c, ("CHAIN FAIL", "RR_DATE"), clock=None))
     return cases
 
 

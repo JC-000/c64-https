@@ -294,21 +294,21 @@ def ring_model(entry, tp, anchors, clock, build, stash_len=None):
             raise Fail("RR_ALGTYPE")
         today = parse_clock(clock)
         if today is None or today < build:
-            out["clockf"] = 1
-        else:
-            zr = "RR_DATE"
-            try:
-                nb, e1 = _time(entry, val[1], val[2])
-                na, e2 = _time(entry, e1, val[2])
-                if e2 != val[2]:
-                    raise Fail("RR_DATE")
-            except Fail as f:
-                raise Fail(f.reason or "RR_DATE")
-            one = datetime.timedelta(days=1)
-            if today > na + one:
-                raise Fail("RR_EXPIRED")
-            if today + one < nb:
-                raise Fail("RR_NOTYET")
+            out["clockf"] = 1                  # no usable clock: the BUILD DATE is today, notBefore untested
+            today = build
+        zr = "RR_DATE"
+        try:
+            nb, e1 = _time(entry, val[1], val[2])
+            na, e2 = _time(entry, e1, val[2])
+            if e2 != val[2]:
+                raise Fail("RR_DATE")
+        except Fail as f:
+            raise Fail(f.reason or "RR_DATE")
+        one = datetime.timedelta(days=1)
+        if today > na + one:
+            raise Fail("RR_EXPIRED")
+        if not out["clockf"] and today + one < nb:
+            raise Fail("RR_NOTYET")
         h = hashlib.sha384 if kind == 0 else hashlib.sha256
         out["digest"] = h(tbs).digest()
         zr = "RR_SIG"

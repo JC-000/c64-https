@@ -177,8 +177,8 @@ p384_run:
         jsr dos_close           ; a handle an earlier reset left open (C ignored)
         lda #0
         sta RING_CLKIN
-        lda #<RING_CLOCK        ; the clock never fails the check: an unreadable
-        ldx #>RING_CLOCK        ;  one only skips the dates
+        lda #<RING_CLOCK        ; the clock never fails the check: an unreadable one
+        ldx #>RING_CLOCK        ;  only drops notBefore (today = the build date)
         jsr dos_gettime
         bcs @nock
         lda dos_cnt

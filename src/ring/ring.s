@@ -14,7 +14,8 @@
 ;   4. issuer Name TLV compared exactly with each anchor's subject Name;
 ;      no match = NOT CHECKED. A match fixes the anchor type, and the
 ;      algorithm TLV must be that type's own                        RR_ALGTYPE
-;   5. dates, if the clock is set and not before the build date    RR_EXPIRED/NOTYET
+;   5. dates: expiry always (no usable clock: today = the build date), notBefore
+;      only with a usable clock                                 RR_EXPIRED/NOTYET
 ;   6. hash of the tbs TLV (SHA-384, or SHA-256 for a P-256 anchor); the
 ;      signature parsed as two canonical INTEGERs into r and s     RR_SIG/INT
 ; Nothing past the SPKI inside the tbs is parsed: it is signed content.
@@ -292,11 +293,7 @@ ring_phase_a:
         sta zp_p+1
         ldx #$03
         jsr rdexp                       ; signatureValue (read again)
-        jsr setp_v
-        lda zp_e
-        sta zp_lim
-        lda zp_e+1
-        sta zp_lim+1
+        jsr setpl_v
         ldy #0
         lda (zp_p),y                    ; unused-bits byte
         jne_fail
@@ -306,11 +303,7 @@ ring_phase_a:
 :       ldx #$30
         jsr rdexp                       ; Ecdsa-Sig-Value
         jsr chk_end                     ; ...fills the BIT STRING exactly
-        jsr setp_v
-        lda zp_e
-        sta zp_lim
-        lda zp_e+1
-        sta zp_lim+1
+        jsr setpl_v
         lda #<RING_R
         jsr getint
         lda #<RING_S
@@ -443,6 +436,12 @@ setp_e: lda zp_e
         sta zp_p+1
         rts
 
+; setpl_v: the cursor = the value start AND the limit = the value end (the
+; last TLV read becomes the whole world); setp_v alone moves only the cursor.
+setpl_v: lda zp_e
+        sta zp_lim
+        lda zp_e+1
+        sta zp_lim+1
 setp_v: lda zp_v
         sta zp_p
         lda zp_v+1
@@ -609,15 +608,20 @@ sub16_ve:                               ; zp_n = e - v, A = high byte
 ; +0 today, +4 notBefore, +8 notAfter, +12 build date. Day granularity, one
 ; day of slack either way (the clock is local time): expired iff today >
 ; next_day(notAfter); not yet valid iff next_day(today) < notBefore.
+; No usable clock (none, a malformed reply, or one earlier than the build
+; date): RING_CLOCKF = 1, "today" for the expiry test is the BUILD DATE (a
+; certificate that expired before this image was made is still refused), and
+; notBefore is not tested.
 dates:  lda RING_CLKIN
-        beq @skip
+        beq @nc
         jsr parse_clock
-        bcs @skip                       ; malformed reply
+        bcs @nc                         ; malformed reply
         ldx #0
         ldy #12
         jsr cmp4
-        bcc @skip                       ; clock earlier than the build date
-        setr RR_DATE
+        bcs @go
+@nc:    inc RING_CLOCKF                 ; (0 from ring_phase_a)
+@go:    setr RR_DATE
         lda rec_iss+2
         sta zp_p
         lda rec_iss+3
@@ -628,11 +632,7 @@ dates:  lda RING_CLKIN
         sta zp_lim+1
         ldx #$30
         jsr rdexp                       ; Validity
-        jsr setp_v
-        lda zp_e
-        sta zp_lim
-        lda zp_e+1
-        sta zp_lim+1
+        jsr setpl_v
         ldx #4
         jsr ptime
         ldx #8
@@ -641,24 +641,25 @@ dates:  lda RING_CLKIN
         ldx #8
         jsr nextday
         ldx #0
-        ldy #8
+        lda RING_CLOCKF
+        beq :+
+        ldx #12                         ; no clock: the build date is today
+:       ldy #8
         jsr cmp4
         bcc @ok1
         beq @ok1
         setr RR_EXPIRED
         jmp fail
-@ok1:   ldx #0
-        jsr nextday
+@ok1:   lda RING_CLOCKF
+        bne @ok2                        ; no clock: notBefore stays untested
         ldx #0
-        ldy #4
+        jsr nextday
+        ldy #4                          ; (nextday leaves X = 0)
         jsr cmp4
         bcs @ok2
         setr RR_NOTYET
         jmp fail
 @ok2:   rts
-@skip:  lda #1
-        sta RING_CLOCKF
-        rts
 
 ; cmp4: big-endian compare of the records at RING_DT+X and RING_DT+Y.
 ; C = 1 if X-record >= Y-record, Z = 1 if equal.
