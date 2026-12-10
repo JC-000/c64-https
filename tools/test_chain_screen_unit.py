@@ -126,3 +126,29 @@ if __name__ == "__main__":
             n += 1
             print(f"  ok  {name}")
     print(f"{n} passed")
+
+
+def test_retry_reads_recovers_and_gives_up():
+    class C:
+        def __init__(self, fails):
+            self.fails, self.calls = fails, 0
+
+        def read_mem(self, a, n):
+            self.calls += 1
+            if self.calls <= self.fails:
+                raise TimeoutError("20 s")
+            return b"ok"
+
+    logs, naps = [], []
+    c = C(4)
+    cs.ReadRetries.count = 0
+    cs.retry_reads(c, sleep=naps.append, log=logs.append)
+    assert c.read_mem(0, 1) == b"ok" and cs.ReadRetries.count == 4 and len(logs) == 4 and naps == [2.0] * 4
+    c2 = C(5)
+    cs.retry_reads(c2, sleep=lambda s: None, log=lambda m: None)
+    try:
+        c2.read_mem(0, 1)
+        raise AssertionError("should have raised")
+    except TimeoutError:
+        pass
+    assert c2.calls == 5

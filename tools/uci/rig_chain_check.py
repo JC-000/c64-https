@@ -583,6 +583,7 @@ def main() -> int:
             return 1
         print(f"store {store.dir} on {HOST}")
         client = Ultimate64Client(host=HOST, timeout=20.0)
+        cs.retry_reads(client)          # a transient REST timeout in a multi-hour wait must not end the run
         info = client.get_info()
         print(f"device /v1/info: {json.dumps(info)}")
         enable_uci(client)
@@ -672,6 +673,8 @@ def main() -> int:
                 nudge=lambda: client.send_text("Q", finish_with_return=False))
         if run is not None:
             run.notes["latch_end"] = run.r8("p384_verifier_slot")
+            run.notes["read_retries"] = cs.ReadRetries.count
+            print(f"read retries (transient REST read failures survived): {cs.ReadRetries.count}")
             (out / "result.json").write_text(json.dumps(
                 {"passed": run.passed, "failed": run.failed, "inconclusive": run.inconclusive,
                  "notes": run.notes, "fetches": run.fetches}, indent=1, default=str))

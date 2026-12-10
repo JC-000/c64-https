@@ -242,3 +242,34 @@ class ChainWalker:
                 return True
             self.sleep(self.poll)
         return False
+
+
+# --- transient REST read failures --------------------------------------------------
+
+class ReadRetries:
+    """How many reads had to be retried (a long wait polls for hours at 1 MHz)."""
+    count = 0
+
+
+def retry_reads(client, *, tries: int = 5, pause: float = 2.0, sleep=None, log=print):
+    """Make client.read_mem retry a failed read: `pause` seconds apart, each retry
+    logged, and the last error raised only after `tries` consecutive failures.
+    Any success resets the run of failures. Returns the ReadRetries counter."""
+    import time as _time
+    sleep = sleep or _time.sleep
+    inner = client.read_mem
+
+    def read_mem(*a, **kw):
+        for n in range(1, tries + 1):
+            try:
+                return inner(*a, **kw)
+            except Exception as exc:                      # noqa: BLE001 - any REST failure
+                if n == tries:
+                    log(f"read_mem failed {tries} times in a row: {exc!r}")
+                    raise
+                ReadRetries.count += 1
+                log(f"  retry: read_mem {n}/{tries} failed ({exc!r}); pause {pause:g}s")
+                sleep(pause)
+
+    client.read_mem = read_mem
+    return ReadRetries
