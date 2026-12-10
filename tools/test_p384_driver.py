@@ -625,6 +625,7 @@ def case_fake_swap(R, T):
     r1 = R.run()
     R.wr(R.L("p384_verdict"), [0x77] * 4)
     R.sset("st_nopen", 0); R.sset("st_nclose", 0); R.sset("st_reads", 0); R.sset("st_seeks", 0)
+    R.stage(wiki)                     # (the first check consumed the stash: a second check needs a second one)
     r2 = R.run()
     T.check((r1["verdict"], r1["reason"], r1["anchor"]) == (r2["verdict"], r2["reason"], r2["anchor"]) == (PV_OK, 0, 0),
             "a second complete check in the same boot gives the same result")

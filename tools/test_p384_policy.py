@@ -400,13 +400,15 @@ def case_changed(R, T):
                 T.check(o.armed == 0 and has(o, "CONTINUE UNPINNED? Y/N"), f"{tag}: default N: not armed")
             post(R, T, tag, o)
     # CHAIN FAIL: no accept option
-    o = play(R, store="other", module="fail", keys=[Y, N], body=False)
+    o = play(R, store="other", module="fail", keys=[N], body=False)
     T.check(o.verdict == PV_FAIL and has(o, "CHAIN FAIL 70") and "ACCEPT?" not in o.screen and "ACCEPT ON RETRY" not in o.screen,
             "CHANGED + CHAIN FAIL: no accept question", o.screen)
+    o2 = play(R, store="other", module="fail", keys=[Y], body=False, dns_fail=True)      # Y = continue unpinned
+    T.check(o2.armed == 0 and "ACCEPT" not in o2.screen, "CHANGED + CHAIN FAIL: Y answers CONTINUE UNPINNED?, never an accept; nothing armed")
     T.check(o.armed == 0 and o.keys_used == 1 and has(o, "CONTINUE UNPINNED? Y/N"),
-            "CHANGED + CHAIN FAIL: a Y typed at the next question (CONTINUE UNPINNED? ...) is not an accept; nothing armed")
+            "CHANGED + CHAIN FAIL: only CONTINUE UNPINNED? is asked; a Y typed at the next question (CONTINUE UNPINNED? ...) is not an accept; nothing armed")
     # name mismatch (the leaf is for another host)
-    o = play(R, store="other", host="bank.example", keys=[Y, N], body=False)
+    o = play(R, store="other", host="bank.example", keys=[N], body=False)
     T.check(o.verdict == PV_NC and o.reason == 0x66 and has(o, "CERTIFICATE NOT FOR THIS HOST") and "ACCEPT?" not in o.screen,
             "CHANGED + wrong name: 'CERTIFICATE NOT FOR THIS HOST', no accept question", o.screen)
     T.check(o.armed == 0 and o.nbin == 0, "CHANGED + wrong name: nothing armed, the verifier file never opened")
