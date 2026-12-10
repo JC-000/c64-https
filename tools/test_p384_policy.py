@@ -325,14 +325,27 @@ def case_first(R, T):
         post(R, T, tag, o)
 
     # --- CHAIN FAIL ---
-    o = play(R, module="fail")
+    o = play(R, module="fail", keys=[N])
     T.check(o.verdict == PV_FAIL and has(o, "CHAIN FAIL 70") and "CHAIN OK" not in o.screen,
             "CHAIN FAIL: the screen says CHAIN FAIL 70", o.screen)
     T.check(o.written == 0 and o.rec is None and o.sa is None and o.sb is None, "CHAIN FAIL: nothing recorded (no store write)")
     T.check(not o.body and o.deny == 1, "CHAIN FAIL: the body never appears")
-    T.check(o.keys_used == 0 and "TRUST THIS KEY" not in o.screen and has(o, "KEY NOT RECORDED"),
-            "CHAIN FAIL: no question, 'KEY NOT RECORDED'")
+    T.check(o.keys_used == 1 and "TRUST THIS KEY" not in o.screen and has(o, "KEY NOT RECORDED", "CONTINUE UNPINNED? Y/N"),
+            "CHAIN FAIL: no trust question; 'KEY NOT RECORDED', then 'CONTINUE UNPINNED? Y/N' (answered N)", o.screen)
+    T.check("** UNPINNED" not in o.screen, "CHAIN FAIL, N: no unpinned redial")
     post(R, T, "CHAIN FAIL", o)
+    for kname, key in (("RETURN", RET), ("other key", OTHER)):
+        o = play(R, module="fail", keys=[key])
+        T.check(o.keys_used == 1 and "** UNPINNED" not in o.screen and o.written == 0 and not o.body and o.deny == 1,
+                f"CHAIN FAIL, {kname}: default N: no redial, nothing recorded, no body", o.screen)
+    # Y: one fetch without the check. Nothing recorded; the first dial's body never shown; the
+    # redial arm runs (its DNS fails here: nothing dialled, so no verdict is left behind).
+    o = play(R, module="fail", keys=[Y], dns_fail=True)
+    T.check(o.verdict == PV_NONE and has(o, "CHAIN FAIL 70", "** UNPINNED") and o.keys_used == 1,
+            "CHAIN FAIL, Y: the unpinned redial arm ran (banner on the screen); the stale CHAIN FAIL verdict is gone", o.screen)
+    T.check(o.written == 0 and o.rec is None and o.sa is None and o.sb is None and not o.body and o.armed == 0,
+            "CHAIN FAIL, Y: nothing recorded, the first dial's body is never shown, nothing armed")
+    post(R, T, "CHAIN FAIL, Y", o)
 
     # --- NOT CHECKED, every cause x every key ---
     causes = (("issuer not pinned", dict(leaf=D.leaf("letsencrypt.org"), host="letsencrypt.org", module=None), 0x42),
@@ -358,7 +371,7 @@ def case_first(R, T):
                         f"{tag}: default N: nothing recorded, no body")
             post(R, T, tag, o)
     # a leftover verdict does not leak into the next dial: a FAIL, then an OK on the same boot
-    o = play(R, module="fail")
+    o = play(R, module="fail", keys=[N])
     o2 = play(R)
     T.check(o.verdict == PV_FAIL and o2.verdict == PV_OK and o2.rec is not None and o2.body,
             "a CHAIN FAIL, then a redial that is OK: the second does not inherit the first's verdict, and records")
@@ -374,7 +387,7 @@ def case_match(R, T):
     T.check("CHAIN" not in o.screen and "CA NOT VERIFIED" not in o.screen, "stored match: no chain text on the screen", o.screen)
     T.check(has(o, "TRUST: KNOWN KEY"), "stored match: 'TRUST: KNOWN KEY' (unchanged from master)")
     post(R, T, "stored match", o)
-    o = play(R, module="fail")                         # FAIL first ...
+    o = play(R, module="fail", keys=[N])               # FAIL first ...
     o2 = play(R, store="match", module="fail")         # ... then a match: no leftover FAIL
     T.check(o.verdict == PV_FAIL and o2.verdict == PV_NONE and o2.body and "CHAIN FAIL" not in o2.screen,
             "a CHAIN FAIL, then a stored match: no verdict inherited, body shown")
@@ -537,10 +550,10 @@ def case_errors(R, T):
     o = play(R, body=False)                                    # handshake completed, request failed: no response
     T.check(o.verdict == PV_OK and o.rec is not None and not o.typed and not o.body,
             "handshake completed, no response: the key is recorded, the typed path is not printed as a body", o.screen)
-    o = play(R, body=False, module="fail")
+    o = play(R, body=False, module="fail", keys=[N])
     T.check(not o.typed and not o.body, "CHAIN FAIL with no response: nothing printed as a body")
     # the border colour the screen had before the check is the one after it
-    for tag, kw in (("CHAIN OK", {}), ("CHAIN FAIL", dict(module="fail"))):
+    for tag, kw in (("CHAIN OK", {}), ("CHAIN FAIL", dict(module="fail", keys=[N]))):
         o = play(R, **kw)
         T.check(o.border == 0x02, f"{tag}: the border is back to the colour it had before the check ($02, not the constant)",
                 f"${o.border:02X}")
