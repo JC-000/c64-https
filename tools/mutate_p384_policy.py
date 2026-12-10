@@ -139,7 +139,7 @@ def main():
                 base_hash = h
             else:
                 assert h != base_hash, "the mutant built the control's bytes (stale link?)"
-            only = "FMCAE" if name == "control" else MUTANTS[name][2]
+            only = "FMCADE" if name == "control" else MUTANTS[name][2]
             if name != "control" and only == "D" and "D" not in open(REPO / "tools/test_p384_policy.py").read():
                 continue
             rc, fails, out = suite(root, only, product)
