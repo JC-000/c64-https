@@ -28,8 +28,13 @@ scripted keys the policy consumed, and the latch.
                      consumed stash; the per-dial reset; UNPINNED is never checked
   [E] error exits    no response -> the typed path is never printed as a body;
                      the border colour is the one the screen had before the check
+  [X] combined       (slow, ~13 min of warp per verify) the REAL P-384 module and the real
+                     ring on the real wikipedia leaf -> the real policy: CHAIN OK LETSENCRYPT
+                     YE2, recorded with the CA-verified flag; one signature bit flipped ->
+                     CHAIN FAIL 70, nothing recorded. Part of the default set (the mutant
+                     runs name their letters and never pay for it)
 
-Usage:  python3 tools/test_p384_policy.py [--product onchip|comb|both] [--only F,M,C,A,D,R,E]
+Usage:  python3 tools/test_p384_policy.py [--product onchip|comb|both] [--only F,M,C,A,D,R,E,X]
 Env:    C64_SKIP_BUILD=1 reuses build/ (one product); P384_TEST_BUILD_DIR points at
         another build dir (mutant runs, tools/mutate_p384_policy.py).
 """
@@ -156,7 +161,7 @@ class Out:
 
 def play(R, *, host=HOST, leaf=None, store=None, sflags=0, armed=False, module="ok", clk=0, file="good", stash=True,
          keys=(), connected=None, body=True, hook=True, status_hint=None, unpinned=False, dns_fail=False, typeahead=False,
-         cold_refuse=False):
+         cold_refuse=False, slow=False):
     """One dial's tail. store: None (absent) / 'match' / 'other' (a record for `host`);
     module: 'ok' / 'fail' (the fake P-384 module's verdict); file: good / missing / badring;
     connected: tls_reached_connected (default: 1 unless the store holds another key).
@@ -238,7 +243,7 @@ def play(R, *, host=HOST, leaf=None, store=None, sflags=0, armed=False, module="
     t0 = text(s)
     s.wr(R.L("p384_verdict"), [0x77, 0x77, 0x77, 0x77])    # nothing may survive from an earlier case
     try:
-        a, p = s.call("https_finish", timeout=D.FAST_TIMEOUT)
+        a, p = s.call("https_finish", timeout=4 * 3600.0 if slow else D.FAST_TIMEOUT)
     except Exception as e:                                  # noqa: BLE001
         R.T.check(False, f"WATCHDOG: https_finish returned ({type(e).__name__})", "a key the script did not supply?")
         raise D.Abort()
@@ -611,6 +616,23 @@ def case_errors(R, T):
                 "cold bank refusal: nothing is recorded")
 
 
+def case_combined(R, T):
+    print(f"\n[X] first use through the real P-384 module and the real policy ({R.prod})")
+    o = play(R, module=None, keys=[N], slow=True)
+    T.check(o.status == 2 and o.verdict == PV_OK and o.reason == 0 and has(o, "CHAIN OK LETSENCRYPT YE2"),
+            "real wikipedia leaf: the real module says CHAIN OK LETSENCRYPT YE2", f"{o.status}/{o.verdict}/{o.reason:02X}: {o.screen}")
+    T.check(o.keys_used == 0 and "Y/N" not in o.screen, "no question asked")
+    T.check(o.rec is not None and o.rec.spki == o.want_got and o.rec.mode == TS.MODE_TOFU and o.rec.flags == CHAINED,
+            "the key is recorded (TOFU) WITH the CA-verified flag")
+    T.check(o.body and o.deny == 0, "the body is shown")
+    post(R, T, "combined CHAIN OK", o)
+    o = play(R, module=None, leaf=D.flip_sig_bit(D.leaf(HOST)), keys=[N], slow=True)
+    T.check(o.verdict == PV_FAIL and has(o, "CHAIN FAIL 70") and "CHAIN OK" not in o.screen,
+            "one signature bit flipped: the real module says CHAIN FAIL 70", f"{o.verdict}/{o.reason:02X}: {o.screen}")
+    T.check(o.written == 0 and o.rec is None and not o.body and o.deny == 1, "...nothing recorded, no body")
+    post(R, T, "combined CHAIN FAIL", o)
+
+
 # =============================================================================
 def run(prod, T, only):
     if not os.environ.get("C64_SKIP_BUILD") and not os.environ.get("P384_TEST_BUILD_DIR"):
@@ -643,6 +665,8 @@ def run(prod, T, only):
                 case_redial(R, T)
             if "E" in only:
                 case_errors(R, T)
+            if "X" in only:
+                case_combined(R, T)
         except D.Abort:
             print("  (the VICE session is unusable after a call that never returned; this product's run ends here)")
 
@@ -652,7 +676,7 @@ def main():
     which = "both"
     if "--product" in sys.argv:
         which = sys.argv[sys.argv.index("--product") + 1]
-    only = set("FMCADRE")
+    only = set("FMCADREX")
     if "--only" in sys.argv:
         only = set(sys.argv[sys.argv.index("--only") + 1].replace(",", ""))
     prods = ["onchip", "comb"] if which == "both" else [which]
