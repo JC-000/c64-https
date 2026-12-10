@@ -41,9 +41,7 @@
 ;   * TP_M_UNPINNED: the banner again, below the result. Never records.
 ;   * handshake completed (tls_reached_connected: server Finished verified,
 ;     the name check passed, client Finished sent) with
-;       TP_ST_FIRST   (P384_CHAIN: the check's verdict decides first; CHAIN FAIL
-;                     records nothing and asks "CONTINUE UNPINNED? Y/N")
-;                     record tp_got as TOFU — unless the bundle pin
+;       TP_ST_FIRST   record tp_got as TOFU — unless the bundle pin
 ;                     disagreed (tp_bwarn): then "RECORD KEY? A=YES" (Q3)
 ;                     and, on A, record it as ACCEPTED;
 ;       TP_ST_ACCEPT  record tp_got as ACCEPTED (it equals the armed hash);
@@ -306,9 +304,11 @@ trust_post:
 .ifdef P384_CHAIN
         jsr tp_chain_gate       ; the check's verdict decides whether to record
         bcc @allowed
-        jsr tp_first_denied     ; no record, no body; CHAIN FAIL may continue unpinned
-        bcs @done
-        rts                     ; C=0: redial, unpinned
+        inc p384_body_deny      ; denied: no record, no body
+        lda #<tp_notrec_msg
+        ldy #>tp_notrec_msg
+        jsr print_string
+        jmp @done
 @allowed:
 .endif
 .ifdef TRUST_BUNDLE
@@ -432,24 +432,6 @@ tp_chain_gate:
         clc
         rts
 @no:    sec
-        rts
-
-; tp_first_denied — first use, the check said no (CHAIN FAIL, or N to NOT CHECKED):
-; the body stays withheld and nothing is recorded. After a CHAIN FAIL the
-; operator is not left at a dead end (a wrong clock, or a certificate this strict
-; parser refuses, would make the host unreachable): "CONTINUE UNPINNED? Y/N",
-; default N. Out: C=0 redial unpinned (tp_mode set; nothing recorded; the
-; withheld body of THIS dial is never shown, the redial's is); C=1 done.
-tp_first_denied:
-        inc p384_body_deny
-        lda #<tp_notrec_msg
-        ldy #>tp_notrec_msg
-        jsr print_string
-        lda p384_verdict
-        cmp #PV_FAIL
-        bne @n
-        jmp tp_ask_unpinned
-@n:     sec
         rts
 
 ; tp_chain_offer — KEY CHANGED: print the outcome and, where one is allowed,

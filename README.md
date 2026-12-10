@@ -266,15 +266,13 @@ otherwise, and nothing here said it before:
     malformed, `70` the CA's signature did not verify (a certificate that is not
     this CA's, or a damaged one), `06` the certificate does not carry the key the
     handshake used. The rest (`01`-`05`, `07`, `0B`, `0C`) mean the certificate
-    is not well-formed DER of the shape the check accepts. After a first-use
-    `CHAIN FAIL` the client asks `CONTINUE UNPINNED? Y/N` (default `N`): `Y`
-    fetches once without any key check, with the `** UNPINNED: KEY NOT CHECKED **`
-    banner, and records nothing; the response of the failed attempt is never
-    shown, only the new fetch's. That is the way through a wrong Ultimate clock
-    (`09`/`0A`: or set the clock and fetch again) and a legitimate certificate
-    this strict parser refuses; it gives up the key check for that fetch, so use
-    it only on a network you trust. A key *change* that fails the check asks the
-    same question.
+    is not well-formed DER of the shape the check accepts. **A first use with
+    `CHAIN FAIL` has no way through by design:** nothing is recorded, nothing is
+    shown, and no question is asked. Fix the clock (`09`/`0A`) and fetch again.
+    A legitimate certificate this strict parser rejects makes that host
+    unreachable on first use until the parser changes. (A key *change* that
+    fails still offers `CONTINUE UNPINNED? Y/N`, which fetches once without
+    any key check and records nothing.)
   - `CA NOT VERIFIED <nn>` followed by `TRUST THIS KEY? Y/N`: the issuer is not
     one of the two anchors (`42`), the verifier file is missing (`60`),
     unreadable (`61`) or does not match the image (`62`, `65`, `67`), or the
