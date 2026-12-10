@@ -6,8 +6,10 @@ trust_post), types the target, answers the policy's questions, and records
 when each stage appeared on the screen, so the check's wall time is measured
 on shipped code with a real certificate.
 
-    BUILD (the image's store directory must be the test directory, and its
-    verifier file is read from there):
+    BUILD (the image's store directory must be the test directory; the image opens
+    its verifier file by the FULL path TRUST_STORE_DIR/VERIFIERS-<PRODUCT>-<ver>.BIN,
+    and this rig uploads the file to exactly that directory under exactly that name,
+    refusing to run if the path compiled into the PRG is anywhere else):
 
       make clean && make BACKEND=uci USE_NISTCURVES_ONCHIP=1 TRUST_STORE=1 PQ_HYBRID=1 \\
           TRUST_STORE_DIR=/USB1/c64https-test P384_BUILD_DATE=<YYYYMMDD> [HTTPS_PORT=4433]
@@ -27,14 +29,18 @@ handshake, which proves the P-256 slot was restored, and reads the
                    lwn.net, browserleaks.com (P-384 anchor: slot swap) and CHAIN OK
                    SECTIGO E36 for github.com (P-256 anchor: no swap). Any other host
                    (letsencrypt.org at capture time) expects the NOT CHECKED prompt
-                   CA NOT VERIFIED. TRUST THIS KEY? Y/N, answered by --answer (default n).
+                   "CA NOT VERIFIED nn" (nn = the reason, hex; recorded as p384_reason) then
+                   "TRUST THIS KEY? Y/N", answered by --answer (default n). A CHAIN FAIL nn
+                   on first use prints KEY NOT RECORDED then "CONTINUE UNPINNED? Y/N"
+                   (default N); --answer-unpinned y|n answers that (default n).
                    A listed host whose verdict is NOT CHECKED is INCONCLUSIVE (exit 78):
                    the issuer is fetched with openssl and reported, never called a fail.
   second-use       a first use (answered y) as setup, then the measured fetch: a stored
                    key matches, no check, no prompt, body shown.
   key-change       a store record for the host with another key is seeded, then a real
                    fetch: the verdict is in the accept prompt (CHAIN OK -> NEW KEY IS
-                   CA-SIGNED. ACCEPT? Y/N); --answer (default y) answers it; Y arms the
+                   CA-SIGNED. ACCEPT? Y/N; NOT CHECKED -> "CA NOT VERIFIED nn" then
+                   "ACCEPT? Y/N"); --answer (default y) answers it; Y arms the
                    accept, the next fetch records it (CA-verified), the one after matches.
   key-change-downgrade  the seeded record is CA-verified: an unchecked key change offers
                    no accept (PREVIOUS KEY WAS CA-VERIFIED); run with the file removed.
@@ -53,8 +59,9 @@ handshake, which proves the P-256 slot was restored, and reads the
                    (default 4433, the build's). --host names the real leaf.
   no-file          the verifier file is absent: NOT CHECKED prompt on first use, then a
                    second-use fetch succeeds.
-  (VERIFIER_ALSO_AT=/USB1 also places a copy of the file there, deleted at the end:
-  a diagnostic for where the image's bare-name open looks.)
+  (VERIFIER_ALSO_AT=<dir> also places a copy of the file in another directory of the
+  volume, deleted at the end: a diagnostic only. The image opens the full path, so the
+  copy is never read.)
 
   bad-file         three damaged copies in turn (first byte flipped: the ring's hash;
                    last byte flipped: the P-384 slot image, after the swap; truncated to
@@ -336,7 +343,7 @@ def expect_verdict(run, rec, host, *, label):
 
 def sc_first_use(run, store, a):
     store.delete_ours()
-    rec = (yield spec(a.host, a.path, {"nv_trust": a.answer}, label="first use"))
+    rec = (yield spec(a.host, a.path, {"nv_trust": a.answer, "unpinned": a.answer_unpinned}, label="first use"))
     expect_verdict(run, rec, a.host, label="first use")
     ok = rec["verdict"] and rec["verdict"]["kind"] == "ok"
     if ok:
@@ -364,7 +371,7 @@ def sc_second_use(run, store, a):
 def sc_key_change(run, store, a, *, chained=False):
     fake = hashlib.sha256(b"not the server's key").digest()
     seed_record(store, a.host, fake, flags=1 if chained else 0)
-    ans = {"signed": a.answer, "nv_accept": a.answer, "unpinned": "n"}
+    ans = {"signed": a.answer, "nv_accept": a.answer, "unpinned": a.answer_unpinned}
     rec = (yield spec(a.host, a.path, ans, label="key change"))
     v = rec["verdict"]
     if chained:
@@ -424,7 +431,7 @@ def sc_key_change_local(run, store, a):
         run.client.write_mem(run.L["tls_hostname"], name)
         run.client.write_mem(run.L["tls_hostname_len"], bytes([len(name) - 1]))
 
-    ans = {"signed": a.answer, "nv_accept": a.answer, "unpinned": "n"}
+    ans = {"signed": a.answer, "nv_accept": a.answer, "unpinned": a.answer_unpinned}
     rec = (yield spec(ip, a.path, ans, label="key change (local)", patch=patch))
     th.join(timeout=5)
     rec["listener"] = {k: results.get(k) for k in ("listening", "client_hello_seen", "server_flight_sent",
@@ -439,10 +446,12 @@ def sc_key_change_local(run, store, a):
 
 def sc_no_file(run, store, a):
     store.delete_ours()
-    rec = (yield spec(a.host, a.path, {"nv_trust": "y"}, label="first use, no file"))
+    rec = (yield spec(a.host, a.path, {"nv_trust": "y", "unpinned": a.answer_unpinned}, label="first use, no file"))
     run.check(rec["verdict"] is not None and rec["verdict"]["kind"] == "not_checked",
               f"no file: the NOT CHECKED prompt (got {rec['verdict_text']!r})")
     run.check(rec["p384_reason"] == 0x60, f"no file: reason $60 (got ${rec['p384_reason']:02X})")
+    run.check(rec["verdict"] is not None and rec["verdict"].get("reason") == "60",
+              f"no file: the screen says CA NOT VERIFIED 60 (got {rec['verdict']})")
     rec2 = (yield spec(a.host, a.path, {}, label="second use"))
     run.check(rec2["tls_reached_connected"] == 1 or "CONNECTION CLOSED" in " ".join(rec2["final_screen"]),
               "no file: a second-use fetch completes")
@@ -462,6 +471,8 @@ def sc_bad_file(run, store, a, good: bytes, name: str):
         run.check(rec["p384_reason"] == want,
                   f"bad file ({what}): reason ${want:02X} (got ${rec['p384_reason']:02X}, "
                   f"{PR_NAMES.get(rec['p384_reason'], '?')})")
+        run.check(rec["verdict"] is not None and rec["verdict"].get("reason") == f"{want:02X}",
+                  f"bad file ({what}): the screen says CA NOT VERIFIED {want:02X} (got {rec['verdict']})")
         yield from followup(run, a.host, a.path, {}, f"after bad file ({what})")
 
 
@@ -473,6 +484,8 @@ def main() -> int:
     ap.add_argument("--host", default=os.environ.get("TARGET_HOST", "en.wikipedia.org"))
     ap.add_argument("--path", default=os.environ.get("TARGET_PATH", "/"))
     ap.add_argument("--answer", choices=("y", "n"), default=None)
+    ap.add_argument("--answer-unpinned", choices=("y", "n"), default="n",
+                    help="answer to CONTINUE UNPINNED? Y/N (after a first-use CHAIN FAIL nn; default n)")
     a = ap.parse_args()
     if a.answer is None:
         a.answer = "n" if a.scenario == "first-use" else "y"
@@ -488,7 +501,8 @@ def main() -> int:
     prg = PRG_PATH.read_bytes()
     load = prg[0] | prg[1] << 8
     off = L["p384_vf_name"] - load + 2
-    vf_name = prg[off:prg.index(b"\0", off)].decode("ascii")
+    vf_full = prg[off:prg.index(b"\0", off)].decode("ascii")      # TRUST_STORE_DIR/VERIFIERS-...BIN
+    vf_dir, _, vf_name = vf_full.rpartition("/")
     vf_path = REPO / "build" / "p384" / vf_name
     if not vf_path.is_file():
         return cannot_run(f"{vf_path} missing: build with TRUST_STORE=1 PQ_HYBRID=1 (it is written by the link)",
@@ -500,10 +514,14 @@ def main() -> int:
     except StoreUnavailable as exc:
         return cannot_run(f"{exc} -- rebuild with TRUST_STORE_DIR=/USB1/c64https-test (never the real folder)",
                           certifies=CERTIFIES)
+    if vf_dir.casefold() != image_dir(path).casefold():
+        return cannot_run(f"the image opens its verifier file at {vf_full!r} but stores TRUSTED-HOSTS in "
+                          f"{image_dir(path)!r}: the file would be uploaded where the image does not look",
+                          certifies=CERTIFIES)
     sha = hashlib.sha256(prg).hexdigest()
     product = "comb" if "ec_precompute_256" in L else "onchip"
     print(f"PRG sha256 {sha}\nmake line: {os.environ.get('BUILD_LINE', '(set BUILD_LINE to record it)')}\n"
-          f"product {product}; verifier file {vf_name} ({len(vf_bytes)} B, sha256 "
+          f"product {product}; verifier file {vf_full} ({len(vf_bytes)} B, sha256 "
           f"{hashlib.sha256(vf_bytes).hexdigest()}); store {path}\n"
           f"scenario {a.scenario} host {a.host} path {a.path} answer {a.answer}; device {HOST}; "
           f"{TURBO_MHZ} MHz; poll {POLL}s")
@@ -561,7 +579,7 @@ def main() -> int:
             return 4
         run = Run(client, L, sha)
         run.notes.update(prg_sha256=sha, firmware=info, product=product, scenario=a.scenario, host=a.host,
-                         turbo_mhz=TURBO_MHZ, poll_s=POLL, verifier_file=vf_name,
+                         turbo_mhz=TURBO_MHZ, poll_s=POLL, verifier_file=vf_name, verifier_path_in_image=vf_full,
                          verifier_sha256=hashlib.sha256(vf_bytes).hexdigest(),
                          build_line=os.environ.get("BUILD_LINE"), device_before=before)
         t0 = time.monotonic()
@@ -584,9 +602,11 @@ def main() -> int:
         if a.scenario not in ("no-file", "bad-file"):
             store.put_verifier(vf_name, vf_bytes)
             also = os.environ.get("VERIFIER_ALSO_AT")
-            if also:                                # diagnostic: where does a bare-name open look?
+            if also:                                # diagnostic copy elsewhere (never read by the image)
                 print(f"  DIAGNOSTIC copy of the verifier file at {store.put_verifier_at(also, vf_name, vf_bytes)}")
             got = store.get_verifier(vf_name)
+            run.check(f"{store.dir}/{vf_name}".casefold() == vf_full.casefold(),
+                      f"uploaded to {store.dir}/{vf_name}, the path the image opens ({vf_full})")
             run.check(got is not None and hashlib.sha256(got).hexdigest() == hashlib.sha256(vf_bytes).hexdigest(),
                       f"{vf_name} uploaded, sha256 read back equals the build's")
         if a.scenario == "first-use":

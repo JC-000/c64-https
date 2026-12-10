@@ -238,8 +238,13 @@ def _chain_store_setup(prg: bytes):
               file=sys.stderr)
         return None, ""
     off = L["p384_vf_name"] - (prg[0] | prg[1] << 8) + 2
-    name = prg[off:prg.index(b"\0", off)].decode("ascii")
+    full = prg[off:prg.index(b"\0", off)].decode("ascii")      # the full path the image opens
+    vf_dir, _, name = full.rpartition("/")
     vf = PRG_PATH.parent / "p384" / name
+    if vf_dir.casefold() != image_dir(path).casefold():
+        print(f"[fatal] the image opens its verifier file at {full!r} but keeps its store in "
+              f"{image_dir(path)!r}", file=sys.stderr)
+        return None, ""
     try:
         store = TrustFiles(HOST, select_store_dir(HOST, path, os.environ.get("TRUST_STORE_DIR")))
         store.prepare()
@@ -284,6 +289,8 @@ def _walk_chain(client) -> dict:
     tl = walker.tl
     verdict = chain_screen.verdict_of(walker.last_lines) or chain_screen.verdict_of(
         [r.lower() for r in walker.seen_rows])
+    if verdict and verdict.get("reason"):
+        print(f"  chain: reason code on the screen: {verdict['kind']} {verdict['reason']}")
     print(f"  chain: settled={settled} verdict={tl.texts.get('verdict')!r} "
           f"prompts={[p[0] for p in tl.prompts]} answers={[(a[0], a[1]) for a in tl.answers]} "
           f"durations={tl.durations()} (poll gap max {tl.max_gap():.2f}s)")
