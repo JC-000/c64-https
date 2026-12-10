@@ -96,7 +96,7 @@ sys.path.insert(0, str(REPO / "tools"))
 sys.path.insert(0, str(REPO / "tools" / "https_e2e"))
 
 from c64_test_harness.backends.device_lock import DeviceLock, DeviceLockTimeout   # noqa: E402
-from c64_test_harness.backends.ultimate64_client import Ultimate64Client           # noqa: E402
+from c64_test_harness.backends.ultimate64_client import Ultimate64Client, Ultimate64TimeoutError           # noqa: E402
 from c64_test_harness.uci_network import disable_uci, enable_uci                   # noqa: E402
 from c64_test_harness import Ultimate64StorageError                                # noqa: E402
 
@@ -199,8 +199,21 @@ class Run:
             self.failed.append(what)
             print(f"  FAIL  {what}")
 
+    def rd(self, addr, n):
+        """read_mem, retried: one unanswered REST read (a WiFi hiccup, seen after ~36 min
+        of a 1 MHz run) must not end a multi-hour run. Read-only; a persistent failure raises."""
+        last = None
+        for attempt in range(6):
+            try:
+                return bytes(self.client.read_mem(addr, n))
+            except (OSError, Ultimate64TimeoutError) as exc:
+                last = exc
+                print(f"  [read_mem ${addr:04X} retry {attempt + 1}: {exc!r}]", flush=True)
+                time.sleep(5)
+        raise last
+
     def r8(self, name):
-        return bytes(self.client.read_mem(self.L[name], 1))[0]
+        return self.rd(self.L[name], 1)[0]
 
     def diag(self):
         """Read-only: the UCI status line the last DOS command left, and the compiled name."""
@@ -216,7 +229,7 @@ class Run:
         return out
 
     def lines(self):
-        return decode_screen(bytes(self.client.read_mem(0x0400, 1000)))
+        return decode_screen(self.rd(0x0400, 1000))
 
     def keys(self, text):
         push_keys(self.client, target_keys(text))
