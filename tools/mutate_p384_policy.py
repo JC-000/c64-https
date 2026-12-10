@@ -25,6 +25,8 @@ PROBLEM, not a kill (same rule as mutate_p384_driver.py).
   cold-preset        (comb only) boot no longer withholds the body before a refusable trust_post
   print-unbounded    print_resp_body ignores the body's length (an earlier body's tail prints)
   no-wipe            a denied body leaves its length and kind in place
+  no-fail-offer      first use + CHAIN FAIL is a dead end again (no CONTINUE UNPINNED? question)
+  offer-on-nc        first use + NOT CHECKED N also asks CONTINUE UNPINNED?
   (downgrade rule, commit 6:)
   downgrade-nc       a CA-verified record's key change offers accept on NOT CHECKED
   flag-not-set       a CHAIN OK record is stored without the CA-verified flag
@@ -121,6 +123,14 @@ MUTANTS = {
         "        sta http_resp_len       ;  (print_resp_body), and the kind is spent\n        sta http_resp_len+1\n        sta p384_body_kind\n",
         "        nop\n        nop\n        nop\n        nop\n        nop\n        nop\n        nop\n        nop\n        nop\n",
         "E", BO),
+    "no-fail-offer": (
+        "        bne @n\n        jmp tp_ask_unpinned\n@n:     sec\n",
+        "        jmp @n\n        jmp tp_ask_unpinned\n@n:     sec\n",
+        "F", TP),
+    "offer-on-nc": (
+        "        bne @n\n        jmp tp_ask_unpinned\n@n:     sec\n",
+        "        nop\n        nop\n        jmp tp_ask_unpinned\n@n:     sec\n",
+        "F", TP),
     "downgrade-nc": (
         "        and #TS_F_CHAINED\n        beq @plain\n",
         "        and #TS_F_CHAINED\n        bne @plain\n",
