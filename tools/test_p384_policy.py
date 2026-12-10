@@ -53,7 +53,7 @@ CHAINED = 1                      # TS_F_CHAINED (src/trust_store.inc)
 BODY = b"BODYTEXT"
 TYPED = b"/TYPEDPATH"
 STORE_BANK = 7
-KEYCODE, KEYIDX, KEYS = 0x0380, 0x038F, 0x0390
+KEYCODE, KEYIDX, KEYS = 0x0380, 0x0393, 0x0394      # stub 19 B; idx; up to 12 scripted keys (page 3, below CLRSCR)
 CLRSCR = 0x03A0
 BK_NONE, BK_PRINT = 0, 1
 HOST = "en.wikipedia.org"
@@ -93,8 +93,11 @@ class PRig(D.Rig):
                            ("dos_read", "s_read"), ("dos_write", "s_write"), ("dos_gettime", "s_time")):
             a = lab[mine]
             self.wr(self.L(real), bytes([0x4C, a & 255, a >> 8]))
-        # scripted GETIN: ldx idx / inx / stx idx / lda keys-1,x / rts  (A = 0: no key)
-        self.wr(KEYCODE, bytes([0xAE, KEYIDX & 255, KEYIDX >> 8, 0xE8, 0x8E, KEYIDX & 255, KEYIDX >> 8,
+        # GETIN: the REAL KERNAL keyboard buffer first ($E5B4 on NDX $C6, keys at $0277..), then the
+        # script (ldx idx / inx / stx idx / lda keys-1,x / rts; A = 0: no key). A type-ahead test types
+        # into the buffer; every other case leaves it empty and sees only the script.
+        self.wr(KEYCODE, bytes([0xA5, 0xC6, 0xF0, 0x04, 0x78, 0x4C, 0xB4, 0xE5,
+                                0xAE, KEYIDX & 255, KEYIDX >> 8, 0xE8, 0x8E, KEYIDX & 255, KEYIDX >> 8,
                                 0xBD, (KEYS - 1) & 255, (KEYS - 1) >> 8, 0x60]))
         self.wr(0x032A, [KEYCODE & 255, KEYCODE >> 8])
         self.wr(CLRSCR, bytes([0xA9, 0x93, 0x20, 0xD2, 0xFF, 0x60]))
@@ -113,9 +116,15 @@ class PRig(D.Rig):
         n = int.from_bytes(self.rd(self.st["st_slen"] + 2 * i, 2), "little")
         return self.reu_get((STORE_BANK << 16) + 0x1000 * i, n) if n else None
 
-    def keys(self, ks):
+    def keys(self, ks, typeahead=False):
+        assert len(ks) <= 12
         self.wr(KEYIDX, [0])
-        self.wr(KEYS, bytes(ks) + bytes(16 - len(ks)))
+        self.wr(KEYS, bytes(ks) + bytes(12 - len(ks)))
+        if typeahead:                       # 'Y' typed before the question was shown
+            self.wr(0x0277, [Y, Y, Y])
+            self.wr(0x00C6, [3])
+        else:
+            self.wr(0x00C6, [0])
 
     def keys_used(self):
         return self.rd(KEYIDX, 1)[0]
@@ -146,7 +155,8 @@ class Out:
 
 
 def play(R, *, host=HOST, leaf=None, store=None, sflags=0, armed=False, module="ok", clk=0, file="good", stash=True,
-         keys=(), connected=None, body=True, hook=True, status_hint=None, unpinned=False, dns_fail=False):
+         keys=(), connected=None, body=True, hook=True, status_hint=None, unpinned=False, dns_fail=False, typeahead=False,
+         cold_refuse=False):
     """One dial's tail. store: None (absent) / 'match' / 'other' (a record for `host`);
     module: 'ok' / 'fail' (the fake P-384 module's verdict); file: good / missing / badring;
     connected: tls_reached_connected (default: 1 unless the store holds another key).
@@ -196,7 +206,7 @@ def play(R, *, host=HOST, leaf=None, store=None, sflags=0, armed=False, module="
     s.wr(R.L("p384_body_kind"), [BK_NONE])
     s.wr(R.L("http_resp_buf"), TYPED + b"\x00")
     R.clear()
-    R.keys(keys)
+    R.keys(keys, typeahead)
     # ---- the dial: trust_pre, the hook, the response ----
     a, p = s.call("trust_pre", timeout=300.0)
     assert not (p & 1), "trust_pre refused to dial: " + text(s)
@@ -217,6 +227,10 @@ def play(R, *, host=HOST, leaf=None, store=None, sflags=0, armed=False, module="
         s.wr(R.L("tp_mode"), [4])                           # TP_M_UNPINNED, as the operator's override leaves it
     if dns_fail:                                            # the redial arm's DNS step fails: no network at all
         s.wr(R.L("net_dns_resolve"), bytes([0x38, 0x60]))   # sec / rts
+    cold_saved = None
+    if cold_refuse:                                         # comb: the cold bank refuses (nothing stashed this LOAD)
+        cold_saved = s.rd(R.L("cold_stashed"), 1)
+        s.wr(R.L("cold_stashed"), [0])
     border0 = 0x02
     s.wr(0xD020, [border0])
     t0 = text(s)
@@ -226,6 +240,8 @@ def play(R, *, host=HOST, leaf=None, store=None, sflags=0, armed=False, module="
     except Exception as e:                                  # noqa: BLE001
         R.T.check(False, f"WATCHDOG: https_finish returned ({type(e).__name__})", "a key the script did not supply?")
         raise D.Abort()
+    if cold_saved is not None:
+        s.wr(R.L("cold_stashed"), cold_saved)
     o = Out()
     o.status = status
     o.screen = text(s)
@@ -272,6 +288,10 @@ def D_hook(R, der, host):
     s.wr(L("p384_name_ok"), [1])                            # a stale value: the hook must reset it
     a, p = s.call("cert_pin_check", timeout=600.0)
     return dict(carry=p & 1, status=s.rd(L("cert_pin_status"), 1)[0])
+
+
+def nv_has(o, needle):
+    return needle in o.screen
 
 
 def has(o, *needles):
@@ -524,6 +544,36 @@ def case_errors(R, T):
                 f"${o.border:02X}")
     o = play(R, store="match")
     T.check(o.border == 0x02, "stored match: the border is untouched")
+
+    # --- the handshake never completed: nothing is written, whatever the hook saw ---
+    o = play(R, body=False, connected=0)                       # hook said FIRST, but no Finished exchange
+    T.check(o.status == 2 and o.written == 0 and o.rec is None and o.sa is None and o.sb is None,
+            "status FIRST, handshake not completed: no store write", f"status {o.status} written {o.written}")
+    o = play(R, store="other", armed=2, body=False, connected=0)   # the armed-accept redial that died early
+    T.check(o.status == 3 and o.written == 0 and o.rec is None and o.sb is None,
+            "armed accept, handshake not completed: no store write", f"status {o.status} written {o.written}")
+    T.check(o.armed == 0, "armed accept, handshake not completed: the armed state is spent", f"armed {o.armed}")
+
+    # --- type-ahead: a key typed before a question was shown never answers it ---
+    o = play(R, file="missing", keys=[N], typeahead=True)
+    T.check(o.verdict == PV_NC and nv_has(o, "TRUST THIS KEY? Y/N") and o.keys_used == 1,
+            "type-ahead (Y typed before TRUST THIS KEY?): the scripted key answered, not the buffer", f"keys {o.keys_used}: {o.screen}")
+    T.check(o.written == 0 and o.rec is None and not o.body and o.deny == 1,
+            "type-ahead: the buffered Y did not record the key or show the body")
+    o = play(R, store="other", keys=[N, N], body=False, typeahead=True)
+    T.check(has(o, "ACCEPT? Y/N") and o.keys_used == 2 and o.armed == 0 and has(o, "CONTINUE UNPINNED? Y/N"),
+            "type-ahead (ACCEPT? then CONTINUE UNPINNED?): neither is answered by the buffer; nothing armed",
+            f"keys {o.keys_used} armed {o.armed}: {o.screen}")
+    T.check(o.written == 0 and not o.body, "type-ahead: nothing written, no body")
+
+    # --- comb: the cold bank refuses trust_post ---
+    if R.prod == "comb":
+        o = play(R, cold_refuse=True)
+        T.check(has(o, "COLD BANK FAIL"), "cold bank refusal: COLD BANK FAIL reported", o.screen)
+        T.check(not o.body and o.deny == 1, "cold bank refusal: the body stays withheld (boot's fail-closed preset)",
+                f"body {o.body} deny {o.deny}")
+        T.check(o.written == 0 and o.rec is None and o.sa is None and o.sb is None,
+                "cold bank refusal: nothing is recorded")
 
 
 # =============================================================================

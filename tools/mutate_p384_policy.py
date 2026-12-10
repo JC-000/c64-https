@@ -20,6 +20,9 @@ PROBLEM, not a kill (same rule as mutate_p384_driver.py).
   no-dial-reset      boot.s's redial arm does not run the per-dial reset
   no-consume         the check leaves the stash length / name verdict in place
   unpinned-checks    an operator override (UNPINNED) is checked
+  chain-on-refused   a handshake that never completed still reaches the record path
+  no-ndx-clear       a question does not flush the key buffer (type-ahead answers it)
+  cold-preset        (comb only) boot no longer withholds the body before a refusable trust_post
   (downgrade rule, commit 6:)
   downgrade-nc       a CA-verified record's key change offers accept on NOT CHECKED
   flag-not-set       a CHAIN OK record is stored without the CA-verified flag
@@ -46,6 +49,7 @@ ARGS = {
     "onchip": ["BACKEND=uci", "USE_NISTCURVES_ONCHIP=1", "TRUST_STORE=1", "TRUST_RELEASE=1", "PQ_HYBRID=1"],
     "comb": ["BACKEND=uci", "USE_NISTCURVES_ONCHIP_COMB=1", "TRUST_STORE=1", "TRUST_RELEASE=1", "PQ_HYBRID=1"],
 }
+COMB_ONLY = {"cold-preset"}          # the cold bank exists on comb only
 MUTANTS = {
     "record-on-fail": (
         "        cmp #PV_FAIL\n        beq @no\n        lda #<tp_nv_msg\n        ldy #>tp_nv_msg\n        jsr print_string\n        lda #<tp_trust_q_msg",
@@ -95,6 +99,18 @@ MUTANTS = {
         "        cmp #TP_M_UNPINNED\n        beq @out\n",
         "        cmp #TP_M_UNPINNED\n        nop\n        nop\n",
         "R", PD),
+    "chain-on-refused": (
+        "        cmp #TP_ST_CHANGED      ; only the store mode sets it\n        bne @done\n",
+        "        cmp #TP_ST_CHANGED      ; only the store mode sets it\n        bne @acc_chain\n",
+        "E", TP),
+    "no-ndx-clear": (
+        "        lda #0\n        sta NDX                 ; only a key typed after the question\n",
+        "        nop\n        nop\n        nop\n        nop\n",
+        "E", TP),
+    "cold-preset": (
+        "        lda #1                  ; fail closed: a policy that never ran (a cold\n        sta p384_body_deny      ;  bank refusal) shows nothing; trust_post clears it\n",
+        "",
+        "E", BO),
     "downgrade-nc": (
         "        and #TS_F_CHAINED\n        beq @plain\n",
         "        and #TS_F_CHAINED\n        bne @plain\n",
@@ -135,6 +151,9 @@ def main():
     try:
         base_hash = None
         for name in ["control"] + [m for m in MUTANTS if m in want]:
+            if name in COMB_ONLY and product != "comb":
+                print("%-15s (comb only: not run on %s)" % (name, product))
+                continue
             root = work / name
             root.mkdir()
             pb._sync(root)
