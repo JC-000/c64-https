@@ -24,7 +24,7 @@ goes red AND exits is a kill.
 Same-second relink precaution (make 3.81, 1 s mtime): the copy is cold-built,
 the objects and the PRG are unlinked before every build, and each mutant's PRG
 sha256 must differ from the control's. Usage:
-    python3 tools/mutate_p384_driver.py [--only name,name]  (needs ca65/ld65, VICE)
+    python3 tools/mutate_p384_driver.py [--product onchip|comb] [--only name,name]  (needs ca65/ld65, VICE)
 """
 import hashlib
 import os
@@ -39,7 +39,12 @@ sys.path.insert(0, str(HERE))
 import _private_uci_build as pb  # noqa: E402
 
 REPO = HERE.parent
-ARGS = ["BACKEND=uci", "USE_NISTCURVES_ONCHIP=1", "TRUST_STORE=1", "TRUST_RELEASE=1", "PQ_HYBRID=1"]
+PRODUCT_ARGS = {
+    "onchip": ["BACKEND=uci", "USE_NISTCURVES_ONCHIP=1", "TRUST_STORE=1", "TRUST_RELEASE=1", "PQ_HYBRID=1"],
+    "comb": ["BACKEND=uci", "USE_NISTCURVES_ONCHIP_COMB=1", "TRUST_STORE=1", "TRUST_RELEASE=1", "PQ_HYBRID=1"],
+}
+ARGS = PRODUCT_ARGS["onchip"]
+COMB_INIT_WAIT = "3600"        # the comb boot runs the precompute: without this the menu never appears
 
 PD = "src/p384_driver.s"
 CP = "src/cert_pin.s"
@@ -107,14 +112,31 @@ def build(root):
 SUITE_BOUND = float(os.environ.get("P384_MUTANT_TIMEOUT", "2400"))   # s; well under an hour
 
 
-def suite(root, only):
-    env = dict(os.environ)
+def suite_env(env, product):
+    if product == "comb":
+        env.setdefault("C64_INIT_WAIT", COMB_INIT_WAIT)
+    return env
+
+
+def verdict(rc, fails, out):
+    """'kill' | 'survived' | 'problem'. A red run with no FAIL line is not a kill
+    (the menu never appeared, the build is wrong): only failed checks, or the
+    suite's own call watchdog, count."""
+    if rc == 0:
+        return "survived"
+    if fails or "WATCHDOG" in out:
+        return "kill"
+    return "problem"
+
+
+def suite(root, only, product="onchip"):
+    env = suite_env(dict(os.environ), product)
     env["P384_TEST_BUILD_DIR"] = str(root / "build")
     env.setdefault("P384_BUILD_DATE", "20260101")
     env["P384_DRIVER_NO_FULL"] = "1"
     env.setdefault("P384_FAST_TIMEOUT", "300")
     try:
-        r = subprocess.run([sys.executable, str(REPO / "tools/test_p384_driver.py"), "--product", "onchip",
+        r = subprocess.run([sys.executable, str(REPO / "tools/test_p384_driver.py"), "--product", product,
                             "--only", only], env=env, capture_output=True, text=True, timeout=SUITE_BOUND)
     except subprocess.TimeoutExpired as e:
         out = (e.stdout or b"")
@@ -125,6 +147,11 @@ def suite(root, only):
 
 
 def main():
+    global ARGS
+    product = "onchip"
+    if "--product" in sys.argv:
+        product = sys.argv[sys.argv.index("--product") + 1]
+    ARGS = PRODUCT_ARGS[product]
     want = set(MUTANTS)
     if "--only" in sys.argv:
         want = set(sys.argv[sys.argv.index("--only") + 1].split(","))
@@ -150,19 +177,22 @@ def main():
             else:
                 assert h != base_hash, "the mutant built the control's bytes (stale link?)"
             only = "ANSG" if name == "control" else {"N": "AN", "S": "ANS", "G": "AG"}[MUTANTS[name][2]]
-            rc, fails, out = suite(root, only)
+            rc, fails, out = suite(root, only, product)
             hung = rc is None or "HUNG" in out
             if hung and name != "control":
                 print("  %s: HUNG (a call or the suite did not finish): NOT counted as a kill" % name, flush=True)
                 bad += 1
             elif name == "control":
-                ok = rc == 0
+                ok = rc == 0 and "FAIL" not in "\n".join(fails)
                 print("  control: suite %s" % ("GREEN" if ok else "RED (%d fails)" % len(fails)), flush=True)
                 if not ok:
                     print("\n".join(fails[:10]))
                     bad += 1
             else:
-                ok = rc != 0                   # failed checks, or the CPU jammed / hung (also a kill)
+                v = verdict(rc, fails, out)
+                ok = v == "kill"
+                if v == "problem":
+                    print("  %s: RED with zero FAIL lines: PROBLEM, NOT a kill" % name, flush=True)
                 how = fails[0] if fails else (out.strip().splitlines() or ["-"])[-1][:140]
                 if "WATCHDOG" in out:
                     how = "(call watchdog) " + how
