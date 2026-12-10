@@ -247,6 +247,17 @@ def run_product(prod, T):
         name3, _, final3 = consistent(T, root, prod, "VERIFIERS_VERSION=0.6.2", ver="0.6.2")
         T.check(not (root / "build/p384" / name).exists(), "the old version's file is gone")
         T.check(name3 != name and final3 != final2, "the version changes the compiled name and the PRG")
+
+        # a long store folder must still LINK (every character of TRUST_STORE_DIR lands in the store's
+        # path string; the hardware rigs use /USB1/c64https-test, the Makefile allows 33 chars of dir)
+        (root / "build/c64-https.prg").unlink()
+        longdir = "/USB1/" + "c64https-test-" + "x" * (33 - len("/USB1/c64https-test-"))
+        assert len(longdir) == 33, longdir
+        r = make(root, ARGS[prod], f"TRUST_STORE_DIR={longdir}", check=False)
+        T.check(r.returncode == 0 and (root / "build/c64-https.prg").exists(),
+                f"links with a {len(longdir)}-character TRUST_STORE_DIR", (r.stdout + r.stderr)[-300:])
+        if r.returncode == 0:
+            consistent(T, root, prod, f"TRUST_STORE_DIR={longdir}", ver=VER)
     finally:
         shutil.rmtree(root, ignore_errors=True)
 
