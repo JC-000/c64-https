@@ -568,20 +568,21 @@ tp_notseen_msg: .byte "ACCEPTED KEY NOT SEEN", $0d, 0
 tp_server_msg:  .byte "SERVER KEY:", $0d, 0
 tp_accept_q_msg: .byte "ACCEPT ON RETRY? A=YES ", 0
 tp_armed_ok_msg: .byte "ACCEPT ARMED: G, SAME HOST", $0d, 0
+.ifdef TRUST_BUNDLE
+tp_record_q_msg: .byte "RECORD KEY? A=YES ", 0
+tp_notrec_msg:  .byte "KEY NOT RECORDED", $0d, 0
+tp_nobundle_msg: .byte "NO BUNDLE", $0d, 0
+tp_bundle_rd_msg: .byte "BUNDLE READ FAIL ", 0
+.endif
 .ifdef P384_CHAIN
 tp_nv_msg:      .byte "CA NOT VERIFIED ", 0
 tp_trust_q_msg: .byte "TRUST THIS KEY? Y/N ", 0
 tp_acc_q_msg:   .byte "ACCEPT? Y/N ", 0
 tp_prevca_msg:  .byte "PREVIOUS KEY WAS CA-VERIFIED", $0d, 0
 tp_signed_msg:  .byte "NEW KEY IS CA-SIGNED. ACCEPT? Y/N ", 0
-tp_notrec_msg:  .byte "KEY NOT RECORDED", $0d, 0
-.elseif .defined(TRUST_BUNDLE)
+.ifndef TRUST_BUNDLE
 tp_notrec_msg:  .byte "KEY NOT RECORDED", $0d, 0
 .endif
-.ifdef TRUST_BUNDLE
-tp_record_q_msg: .byte "RECORD KEY? A=YES ", 0
-tp_nobundle_msg: .byte "NO BUNDLE", $0d, 0
-tp_bundle_rd_msg: .byte "BUNDLE READ FAIL ", 0
 .endif
 
 ; =============================================================================
