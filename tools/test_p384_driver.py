@@ -71,6 +71,7 @@ VERSION = "0.6.1"
 
 P256, EMPTY, P384L = 0xA5, 0x00, 0x5A
 PV_NONE, PV_OK, PV_FAIL, PV_NC = 0, 1, 2, 3
+STUB_WANT_MAX = 64            # st_want: .res 64 (tools/p384_driver_test/*.s)
 STUB_ADDR = 0xAF4A
 STATE = 0x0340
 REUX = 0x03D0                   # the REU helper's code
@@ -211,9 +212,13 @@ class Rig:
         """The stub's name check (CODE3: $0200, the BASIC input buffer) and the expected full path."""
         self.wr(0x0200, open(os.path.join(d, "s3.bin"), "rb").read())
         w = self.want_path()
-        # the product's own bound (tools/p384_verifiers.py NAME_LIMIT, checked at build time:
-        # dos_open sends a zero-terminated name under 256 B); the stub's buffer is that long (.res 255)
-        assert len(w) <= PV.NAME_LIMIT + 1, w
+        # Two different limits. The PRODUCT allows a name under 256 B (uci_dos.s dos_open) and checks it
+        # at build time (tools/p384_verifiers.py check_name, NAME_LIMIT). This STUB holds the expected
+        # path in the BASIC input buffer, 64 B (.res 64 in dosstub.s / policystub.s; the dead hole is
+        # full), so a longer TRUST_STORE_DIR cannot be checked by it: say so by name, never silently.
+        assert len(w) <= PV.NAME_LIMIT + 1, f"path {len(w)} B exceeds the product's own limit: {w!r}"
+        assert len(w) <= STUB_WANT_MAX, (f"path {len(w) - 1} chars (TRUST_STORE_DIR + file name) is allowed by the "
+                                         f"product but longer than this test stub's {STUB_WANT_MAX} B buffer: {w!r}")
         self.wr(lab["st_want"], w)
 
     def sget(self, name, n=1):
