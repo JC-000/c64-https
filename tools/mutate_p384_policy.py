@@ -85,7 +85,7 @@ MUTANTS = {
         "        and #TS_F_CHAINED\n        bne @plain\n",
         "D", TP),
     "flag-not-set": (
-        "        lda p384_chained\n        sta ts_rec + TS_REC_FLAGS\n",
+        "        lda p384_chained        ; TS_F_CHAINED iff recorded under CHAIN OK\n        sta ts_rec + TS_REC_FLAGS\n",
         "        lda #0\n        sta ts_rec + TS_REC_FLAGS\n",
         "D", TP),
 }
