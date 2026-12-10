@@ -23,6 +23,8 @@ PROBLEM, not a kill (same rule as mutate_p384_driver.py).
   chain-on-refused   a handshake that never completed still reaches the record path
   no-ndx-clear       a question does not flush the key buffer (type-ahead answers it)
   cold-preset        (comb only) boot no longer withholds the body before a refusable trust_post
+  print-unbounded    print_resp_body ignores the body's length (an earlier body's tail prints)
+  no-wipe            a denied body leaves its length and kind in place
   (downgrade rule, commit 6:)
   downgrade-nc       a CA-verified record's key change offers accept on NOT CHECKED
   flag-not-set       a CHAIN OK record is stored without the CA-verified flag
@@ -110,6 +112,14 @@ MUTANTS = {
     "cold-preset": (
         "        lda #1                  ; fail closed: a policy that never ran (a cold\n        sta p384_body_deny      ;  bank refusal) shows nothing; trust_post clears it\n",
         "",
+        "E", BO),
+    "print-unbounded": (
+        "        cpx http_resp_len       ;  body's length, not at an earlier body's tail\n        beq @done\n",
+        "        nop\n        nop\n        nop\n        nop\n        nop\n",
+        "E", BO),
+    "no-wipe": (
+        "        sta http_resp_len       ;  (print_resp_body), and the kind is spent\n        sta http_resp_len+1\n        sta p384_body_kind\n",
+        "        nop\n        nop\n        nop\n        nop\n        nop\n        nop\n        nop\n        nop\n        nop\n",
         "E", BO),
     "downgrade-nc": (
         "        and #TS_F_CHAINED\n        beq @plain\n",

@@ -205,6 +205,7 @@ def play(R, *, host=HOST, leaf=None, store=None, sflags=0, armed=False, module="
     s.wr(R.L("p384_body_deny"), [0])
     s.wr(R.L("p384_body_kind"), [BK_NONE])
     s.wr(R.L("http_resp_buf"), TYPED + b"\x00")
+    s.wr(R.L("http_resp_len"), [0, 0])
     R.clear()
     R.keys(keys, typeahead)
     # ---- the dial: trust_pre, the hook, the response ----
@@ -222,6 +223,7 @@ def play(R, *, host=HOST, leaf=None, store=None, sflags=0, armed=False, module="
         R.wr(R.st["st_clock"], b"2000/01/01 00:00:00")       # before the build date: dates skipped
     if body:
         s.wr(R.L("http_resp_buf"), BODY + b"\x00")
+        s.wr(R.L("http_resp_len"), [len(BODY), 0])
         s.wr(R.L("p384_body_kind"), [BK_PRINT])
     if unpinned:
         s.wr(R.L("tp_mode"), [4])                           # TP_M_UNPINNED, as the operator's override leaves it
@@ -565,6 +567,26 @@ def case_errors(R, T):
             "type-ahead (ACCEPT? then CONTINUE UNPINNED?): neither is answered by the buffer; nothing armed",
             f"keys {o.keys_used} armed {o.armed}: {o.screen}")
     T.check(o.written == 0 and not o.body, "type-ahead: nothing written, no body")
+
+    # --- a withheld body must not linger; a later short body prints alone ---
+    sx = R.s
+    for tag, kw in (("CHAIN FAIL", dict(module="fail", keys=[N])), ("shown body", {})):
+        o = play(R, **kw)
+        withheld = tag == "CHAIN FAIL"
+        buf0 = sx.rd(R.L("http_resp_buf"), 1)[0]
+        ln = int.from_bytes(sx.rd(R.L("http_resp_len"), 2), "little")
+        kind = sx.rd(R.L("p384_body_kind"), 1)[0]
+        if withheld:
+            T.check(o.deny == 1 and buf0 == 0 and ln == 0 and kind == BK_NONE,
+                    "denied body: the buffer start is NUL, the length 0 and the kind spent",
+                    f"buf[0] ${buf0:02X} len {ln} kind {kind}")
+        sx.wr(R.L("http_resp_buf"), b"NEW")                  # a short plain-HTTP body over what is left of the old one
+        sx.wr(R.L("http_resp_len"), [3, 0])
+        R.clear()
+        sx.call("print_resp_body", timeout=60.0)
+        scr = text(sx)
+        T.check("NEW" in scr and "YTEXT" not in scr and "BODY" not in scr,
+                f"{tag}, then a short body: only the new body is printed", scr)
 
     # --- comb: the cold bank refuses trust_post ---
     if R.prod == "comb":
