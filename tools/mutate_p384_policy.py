@@ -107,7 +107,7 @@ MUTANTS = {
 
 
 def suite(root, only, product):
-    env = dict(os.environ)
+    env = MD.suite_env(dict(os.environ), product)
     env["P384_TEST_BUILD_DIR"] = str(root / "build")
     env.setdefault("P384_BUILD_DATE", "20260101")
     env.setdefault("P384_FAST_TIMEOUT", "300")
@@ -165,10 +165,14 @@ def main():
             elif name == "control":
                 print("  control: suite %s" % ("GREEN" if rc == 0 else "RED (%d fails)" % len(fails)), flush=True)
                 if rc != 0:
+                    print("  control is not green: PROBLEM (every verdict below is void)")
                     print("\n".join(fails[:10]))
                     bad += 1
             else:
-                ok = rc != 0
+                v = MD.verdict(rc, fails, out)
+                ok = v == "kill"
+                if v == "problem":
+                    print("  %s: RED with zero FAIL lines: PROBLEM, NOT a kill" % name, flush=True)
                 how = fails[0] if fails else (out.strip().splitlines() or ["-"])[-1][:140]
                 print("  %s: suite %s, %d failed checks; first: %s" % (
                     name, "RED (killed)" if ok else "GREEN (SURVIVED)", len(fails), how), flush=True)
