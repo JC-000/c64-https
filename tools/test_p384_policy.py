@@ -58,8 +58,8 @@ CHAINED = 1                      # TS_F_CHAINED (src/trust_store.inc)
 BODY = b"BODYTEXT"
 TYPED = b"/TYPEDPATH"
 STORE_BANK = 7
-KEYCODE, KEYIDX, KEYN, KEYS = 0x0380, 0x039B, 0x039C, 0x039D   # stub 27 B; idx; count; up to 12 scripted keys
-CLRSCR = 0x03A9                                       # $03B0.. is _pq_testlib's
+KEYCODE, KEYIDX, KEYN, KEYOVER, KEYS = 0x0380, 0x039F, 0x03A0, 0x03A1, 0x03A2   # stub 31 B; idx; count; overrun flag; up to 8 keys
+CLRSCR = 0x03AA                                       # $03B0.. is _pq_testlib's
 BK_NONE, BK_PRINT = 0, 1
 HOST = "en.wikipedia.org"
 OTHER_SPKI = bytes([0x5A]) * 32
@@ -100,16 +100,18 @@ class PRig(D.Rig):
             a = lab[mine]
             self.wr(self.L(real), bytes([0x4C, a & 255, a >> 8]))
         # GETIN: the REAL KERNAL keyboard buffer first ($E5B4 on NDX $C6, keys at $0277..), then the
-        # script: ldx idx / cpx count / bcs none / inx / stx idx / lda keys-1,x / rts; none: lda #0 / rts.
-        # Once the script is exhausted it answers 0 (no key) for ever and consumes nothing, so an unscripted
-        # prompt is never answered by whatever bytes follow the script. A type-ahead test types into the
-        # buffer; every other case leaves it empty and sees only the script.
+        # script: ldx idx / cpx count / bcs over / inx / stx idx / lda keys-1,x / rts;
+        # over: lda #1 / sta overrun / lda #'N' / rts. Once the script is spent a question is still asked,
+        # but nothing past the script is ever read as a key (the old stub ran on into following memory and
+        # could answer an unexpected prompt with a stray byte): it answers N, consumes nothing and sets the
+        # overrun flag, which every play() checks. A type-ahead test types into the buffer; every other
+        # case leaves it empty and sees only the script.
         self.wr(KEYCODE, bytes([0xA5, 0xC6, 0xF0, 0x04, 0x78, 0x4C, 0xB4, 0xE5,
                                 0xAE, KEYIDX & 255, KEYIDX >> 8,
                                 0xEC, KEYN & 255, KEYN >> 8, 0xB0, 0x08,
                                 0xE8, 0x8E, KEYIDX & 255, KEYIDX >> 8,
                                 0xBD, (KEYS - 1) & 255, (KEYS - 1) >> 8, 0x60,
-                                0xA9, 0x00, 0x60]))
+                                0xA9, 0x01, 0x8D, KEYOVER & 255, KEYOVER >> 8, 0xA9, N, 0x60]))
         self.wr(0x032A, [KEYCODE & 255, KEYCODE >> 8])
         self.wr(CLRSCR, bytes([0xA9, 0x93, 0x20, 0xD2, 0xFF, 0x60]))
 
@@ -128,10 +130,11 @@ class PRig(D.Rig):
         return self.reu_get((STORE_BANK << 16) + 0x1000 * i, n) if n else None
 
     def keys(self, ks, typeahead=False):
-        assert len(ks) <= 12
+        assert len(ks) <= 8
         self.wr(KEYIDX, [0])
         self.wr(KEYN, [len(ks)])
-        self.wr(KEYS, bytes(ks) + bytes(12 - len(ks)))
+        self.wr(KEYOVER, [0])
+        self.wr(KEYS, bytes(ks) + bytes(8 - len(ks)))
         if typeahead:                       # 'Y' typed before the question was shown
             self.wr(0x0277, [Y, Y, Y])
             self.wr(0x00C6, [3])
@@ -140,6 +143,9 @@ class PRig(D.Rig):
 
     def keys_used(self):
         return self.rd(KEYIDX, 1)[0]
+
+    def key_overrun(self):
+        return self.rd(KEYOVER, 1)[0]
 
     def clear(self):
         jsr(self.s.tr, CLRSCR, timeout=30.0)
@@ -270,6 +276,9 @@ def play(R, *, host=HOST, leaf=None, store=None, sflags=0, armed=False, module="
     o.written = R.sget("st_swrites")
     o.rec = rec_of(o.sb if o.sb is not None else o.sa, host) if o.written else None
     o.keys_used = R.keys_used()
+    o.overrun = R.key_overrun()
+    if o.overrun:                               # a question nobody scripted an answer for
+        R.T.check(False, "a key was asked for beyond the scripted ones", o.screen)
     o.armed = s.rd(R.L("tp_ovr_armed"), 1)[0]
     o.override = s.rd(R.L("tp_override"), 32)
     o.nbin = R.sget("st_nbin")
@@ -562,9 +571,9 @@ def case_errors(R, T):
     # --- the handshake never completed: nothing is written, whatever the hook saw ---
     o = play(R, body=False, connected=0)                       # hook said FIRST, but no Finished exchange
     T.check(o.status == 2 and o.written == 0 and o.rec is None and o.sa is None and o.sb is None
-            and o.keys_used == 0 and "Y/N" not in o.screen and "A=YES" not in o.screen,
+            and o.keys_used == 0 and not o.overrun and "Y/N" not in o.screen and "A=YES" not in o.screen,
             "status FIRST, handshake not completed: no store write, no prompt shown, no key consumed",
-            f"status {o.status} written {o.written} keys {o.keys_used}: {o.screen}")
+            f"status {o.status} written {o.written} keys {o.keys_used} overrun {o.overrun}: {o.screen}")
     o = play(R, store="other", armed=2, body=False, connected=0)   # the armed-accept redial that died early
     T.check(o.status == 3 and o.written == 0 and o.rec is None and o.sb is None,
             "armed accept, handshake not completed: no store write", f"status {o.status} written {o.written}")
