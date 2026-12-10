@@ -608,7 +608,7 @@ tp_bundle_rd_msg: .byte "BUNDLE READ FAIL ", 0
 ; ride the cold TRUST group with them; under TRUST_BUNDLE that group is
 ; full and they are TRUST_PROMPT_RES, resident (the cfgs place both).
 ; =============================================================================
-.ifdef TRUST_BUNDLE
+.if .defined(TRUST_BUNDLE) .or .defined(P384_CHAIN)
 .segment "TRUST_PROMPT_RES"
 .else
 .segment "TRUST_PROMPT_CODE"
