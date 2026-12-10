@@ -272,7 +272,11 @@ otherwise, and nothing here said it before:
   A key change stops the connection before the server proves it holds the key,
   so `CHAIN OK` there means only that a CA-signed certificate for this host
   carries that key; accepting arms the next fetch, which must then pass the
-  full handshake with it. A host whose stored key matches never runs the
+  full handshake with it. A key that was recorded under `CHAIN OK` is
+  remembered as CA-verified (a flag in the record's spare byte; older store
+  files read as not verified): its change is offered only on `CHAIN OK`, and
+  otherwise `PREVIOUS KEY WAS CA-VERIFIED` is printed and no accept question is
+  asked. A host whose stored key matches never runs the
   check, and neither does the fetch that records an accepted key (the check
   already ran when you were asked). The check is one signature verification,
   about 90 s for a P-384 CA at 48 MHz. **Not covered:** revocation, the chain

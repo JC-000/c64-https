@@ -76,7 +76,7 @@
 .import ts_state, ts_reason, ts_key, ts_rec
 .import trust_store_lookup
 .ifdef P384_CHAIN
-.import p384_verdict, p384_reason, p384_print_verdict, p384_body_deny
+.import p384_verdict, p384_reason, p384_print_verdict, p384_body_deny, p384_chained
 .endif
 .ifdef HTTPS_PIN_SPKI
 .import http_host_target
@@ -275,6 +275,7 @@ trust_post:
 .ifdef P384_CHAIN
         lda #0                  ; this run decides; boot set 1 in case it never runs
         sta p384_body_deny
+        sta p384_chained
 .endif
         lda tp_mode
         cmp #TP_M_UNPINNED
@@ -293,7 +294,11 @@ trust_post:
         beq @refused
         lda cert_pin_status
         cmp #TP_ST_ACCEPT
+.ifdef P384_CHAIN
+        beq @acc_chain
+.else
         beq @accepted
+.endif
         cmp #TP_ST_FIRST
         bne @done               ; MATCH / PINWARN: nothing to write
 .ifdef P384_CHAIN
@@ -327,6 +332,15 @@ trust_post:
         lda #TS_MODE_ACCEPTED
         jsr tp_record
         jmp @done
+
+.ifdef P384_CHAIN
+@acc_chain:                     ; armed under CHAIN OK (2) records as CA-verified
+        lda tp_ovr_armed
+        and #2
+        lsr
+        sta p384_chained
+        jmp @accepted
+.endif
 
 @refused:
         lda cert_pin_status
@@ -382,6 +396,13 @@ tp_changed:
         dex
         bpl @armk
         inc tp_ovr_armed
+.ifdef P384_CHAIN
+        lda p384_verdict        ; armed under CHAIN OK: 2, so the redial records it as such
+        cmp #PV_OK
+        bne :+
+        inc tp_ovr_armed
+:
+.endif
         lda #<tp_armed_ok_msg
         ldy #>tp_armed_ok_msg
         jsr print_string
@@ -409,7 +430,8 @@ tp_chain_gate:
         lda #<tp_trust_q_msg
         ldy #>tp_trust_q_msg
         bne tp_ask_yn           ; always
-@yes:   clc
+@yes:   inc p384_chained        ; recorded as CA-verified
+        clc
         rts
 @no:    sec
         rts
@@ -428,7 +450,16 @@ tp_chain_offer:
         lda p384_reason
         cmp #PR_NAME
         beq @no                 ; neither does a certificate for another host
-        lda #<tp_nv_msg
+        ; the stored key was CA-verified: an unchecked replacement is a downgrade
+        lda ts_rec + TS_REC_FLAGS
+        and #TS_F_CHAINED
+        beq @plain
+        lda #<tp_prevca_msg
+        ldy #>tp_prevca_msg
+        jsr print_string
+        sec
+        rts
+@plain: lda #<tp_nv_msg
         ldy #>tp_nv_msg
         jsr print_string
         lda #<tp_acc_q_msg
@@ -464,9 +495,15 @@ tp_record:
         dex
         bpl @spki
         lda #0
+.ifndef P384_CHAIN
         sta ts_rec + TS_REC_FLAGS
+.endif
         sta ts_rec + TS_REC_USES
         sta ts_rec + TS_REC_USES+1
+.ifdef P384_CHAIN
+        lda p384_chained        ; TS_F_CHAINED iff recorded under CHAIN OK
+        sta ts_rec + TS_REC_FLAGS
+.endif
         ldx #0                  ; display: the host's first 12 bytes,
         ldy #0                  ;  zero-padded (Y = 0 once it ends)
 @disp:  lda tls_hostname,x
@@ -528,6 +565,7 @@ tp_armed_ok_msg: .byte "ACCEPT ARMED: G, SAME HOST", $0d, 0
 tp_nv_msg:      .byte "CA NOT VERIFIED. ", 0
 tp_trust_q_msg: .byte "TRUST THIS KEY? Y/N ", 0
 tp_acc_q_msg:   .byte "ACCEPT? Y/N ", 0
+tp_prevca_msg:  .byte "PREVIOUS KEY WAS CA-VERIFIED", $0d, 0
 tp_signed_msg:  .byte "NEW KEY IS CA-SIGNED. ACCEPT? Y/N ", 0
 tp_notrec_msg:  .byte "KEY NOT RECORDED", $0d, 0
 .elseif .defined(TRUST_BUNDLE)

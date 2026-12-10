@@ -22,10 +22,12 @@ scripted keys the policy consumed, and the latch.
   [C] key changed    verdict shown in the accept prompt; CHAIN FAIL and a name
                      mismatch offer no accept; default N
   [A] armed accept   the redial that records an accepted key: no second check
+  [D] downgrade      a record written under CHAIN OK carries TS_F_CHAINED; its key change
+                     offers accept only on CHAIN OK (NOT CHECKED: 'PREVIOUS KEY WAS CA-VERIFIED')
   [E] error exits    no response -> the typed path is never printed as a body;
                      the border colour is the one the screen had before the check
 
-Usage:  python3 tools/test_p384_policy.py [--product onchip|comb|both] [--only F,M,C,A,E]
+Usage:  python3 tools/test_p384_policy.py [--product onchip|comb|both] [--only F,M,C,A,D,E]
 Env:    C64_SKIP_BUILD=1 reuses build/ (one product); P384_TEST_BUILD_DIR points at
         another build dir (mutant runs, tools/mutate_p384_policy.py).
 """
@@ -45,6 +47,7 @@ ROOT = D.ROOT
 STUBDIR = D.STUBDIR
 P256, EMPTY = D.P256, D.EMPTY
 PV_NONE, PV_OK, PV_FAIL, PV_NC = D.PV_NONE, D.PV_OK, D.PV_FAIL, D.PV_NC
+CHAINED = 1                      # TS_F_CHAINED (src/trust_store.inc)
 BODY = b"BODYTEXT"
 TYPED = b"/TYPEDPATH"
 STORE_BANK = 7
@@ -140,7 +143,7 @@ class Out:
     pass
 
 
-def play(R, *, host=HOST, leaf=None, store=None, armed=False, module="ok", clk=0, file="good", stash=True,
+def play(R, *, host=HOST, leaf=None, store=None, sflags=0, armed=False, module="ok", clk=0, file="good", stash=True,
          keys=(), connected=None, body=True, hook=True, status_hint=None):
     """One dial's tail. store: None (absent) / 'match' / 'other' (a record for `host`);
     module: 'ok' / 'fail' (the fake P-384 module's verdict); file: good / missing / badring;
@@ -175,12 +178,12 @@ def play(R, *, host=HOST, leaf=None, store=None, armed=False, module="ok", clk=0
         R.put_store("A", None)
     else:
         spki = want_got if store == "match" else OTHER_SPKI
-        R.put_store("A", TS.encode(1, [TS.Record.for_host(host, spki, mode=TS.MODE_TOFU)]))
+        R.put_store("A", TS.encode(1, [TS.Record.for_host(host, spki, mode=TS.MODE_TOFU, flags=sflags)]))
     R.put_store("B", None)
     h = host.encode()
     s.wr(R.L("tls_hostname"), h + b"\x00")
     s.wr(R.L("tls_hostname_len"), [len(h)])
-    s.wr(R.L("tp_ovr_armed"), [1 if armed else 0])
+    s.wr(R.L("tp_ovr_armed"), [int(armed)])        # 1: armed under NOT CHECKED, 2: under CHAIN OK
     if armed:
         s.wr(R.L("tp_override"), want_got)
         s.wr(R.L("tp_ovr_key"), TS.host_key(host))
@@ -288,6 +291,7 @@ def case_first(R, T):
         T.check(o.keys_used == 0 and "Y/N" not in o.screen, f"{tag}: no question asked")
         T.check(o.rec is not None and o.rec.spki == o.want_got and o.rec.mode == TS.MODE_TOFU,
                 f"{tag}: the key is recorded (TOFU, this leaf's SPKI hash)")
+        T.check(o.rec is not None and o.rec.flags == CHAINED, f"{tag}: the record carries the CA-verified flag")
         T.check(o.body and o.deny == 0, f"{tag}: the body is shown")
         post(R, T, tag, o)
 
@@ -318,6 +322,7 @@ def case_first(R, T):
             if key == Y:
                 T.check(o.rec is not None and o.rec.spki == o.want_got and o.rec.mode == TS.MODE_TOFU and o.body,
                         f"{tag}: recorded and the body is shown")
+                T.check(o.rec.flags == 0, f"{tag}: recorded WITHOUT the CA-verified flag")
             else:
                 T.check(o.written == 0 and o.rec is None and not o.body and o.deny == 1 and has(o, "KEY NOT RECORDED"),
                         f"{tag}: default N: nothing recorded, no body")
@@ -357,7 +362,7 @@ def case_changed(R, T):
         T.check(has(o, "CHAIN OK LETSENCRYPT YE2", AC), f"{tag}: '{AC}' under the CHAIN OK line", o.screen)
         T.check("SERVER KEY" in o.screen, f"{tag}: the server's hash is shown (as on master)")
         if kname == "Y":
-            T.check(o.armed == 1 and o.override == o.want_got and has(o, "ACCEPT ARMED: G, SAME HOST") and o.keys_used == 1,
+            T.check(o.armed == 2 and o.override == o.want_got and has(o, "ACCEPT ARMED: G, SAME HOST") and o.keys_used == 1,
                     f"{tag}: accept armed for exactly the shown hash; no further question")
         else:
             T.check(o.armed == 0 and has(o, "CONTINUE UNPINNED? Y/N") and o.keys_used == 2,
@@ -382,7 +387,7 @@ def case_changed(R, T):
             T.check(o.verdict == PV_NC and o.reason == reason, f"{tag}: verdict NOT CHECKED ${reason:02X}", f"{o.verdict}/{o.reason:02X}")
             T.check(has(o, nvq) and "CHAIN" not in o.screen, f"{tag}: '{nvq}'", o.screen)
             if kname == "Y":
-                T.check(o.armed == 1 and o.override == o.want_got, f"{tag}: armed")
+                T.check(o.armed == 1 and o.override == o.want_got, f"{tag}: armed (as NOT CHECKED: 1)")
             else:
                 T.check(o.armed == 0 and has(o, "CONTINUE UNPINNED? Y/N"), f"{tag}: default N: not armed")
             post(R, T, tag, o)
@@ -402,13 +407,45 @@ def case_changed(R, T):
 
 def case_accept(R, T):
     print(f"\n[A] armed accept: the redial that records ({R.prod})")
-    o = play(R, store="other", armed=True, module="fail")      # a failing module is never asked
-    T.check(o.status == 3, "armed accept: the hook says ACCEPT", f"{o.status:02X}")
-    T.check(o.nbin == 0 and o.verdict == PV_NONE, "armed accept: no second check (the verifier file is never opened)")
-    T.check(o.rec is not None and o.rec.spki == o.want_got and o.rec.mode == TS.MODE_ACCEPTED and o.body,
-            "armed accept: recorded exactly as on master (ACCEPTED), body shown")
-    T.check(o.keys_used == 0 and "CHAIN" not in o.screen, "armed accept: no question, no chain text", o.screen)
-    post(R, T, "armed accept", o)
+    for armed, tag, flag in ((1, "armed under NOT CHECKED", 0), (2, "armed under CHAIN OK", CHAINED)):
+        o = play(R, store="other", armed=armed, module="fail")      # a failing module is never asked
+        T.check(o.status == 3, f"{tag}: the hook says ACCEPT", f"{o.status:02X}")
+        T.check(o.nbin == 0 and o.verdict == PV_NONE, f"{tag}: no second check (the verifier file is never opened)")
+        T.check(o.rec is not None and o.rec.spki == o.want_got and o.rec.mode == TS.MODE_ACCEPTED and o.body,
+                f"{tag}: recorded as on master (ACCEPTED), body shown")
+        T.check(o.rec is not None and o.rec.flags == flag,
+                f"{tag}: the record's CA-verified flag is {flag}", str(o.rec and o.rec.flags))
+        T.check(o.keys_used == 0 and "CHAIN" not in o.screen, f"{tag}: no question, no chain text", o.screen)
+        post(R, T, tag, o)
+
+
+def case_downgrade(R, T):
+    print(f"\n[D] a CA-verified record's key changes ({R.prod})")
+    prev = "PREVIOUS KEY WAS CA-VERIFIED"
+    # CHAIN OK: offered, as for any record
+    o = play(R, store="other", sflags=CHAINED, keys=[Y], body=False)
+    T.check(o.verdict == PV_OK and has(o, "NEW KEY IS CA-SIGNED. ACCEPT? Y/N") and o.armed == 2 and prev not in o.screen,
+            "flagged record + CHAIN OK: the accept question, armed as CHAIN OK", o.screen)
+    # NOT CHECKED, every cause: no accept option
+    for cname, kw in (("issuer not pinned", dict(leaf=D.leaf("letsencrypt.org"), host="letsencrypt.org", module=None)),
+                      ("no verifier file", dict(file="missing")), ("no stash", dict(stash=False))):
+        tag = f"flagged record + NOT CHECKED ({cname})"
+        o = play(R, store="other", sflags=CHAINED, keys=[N], body=False, **kw)
+        T.check(o.verdict == PV_NC and has(o, prev) and "ACCEPT?" not in o.screen and "ACCEPT ON RETRY" not in o.screen,
+                f"{tag}: '{prev}', no accept question", o.screen)
+        T.check(o.armed == 0 and o.keys_used == 1 and has(o, "CONTINUE UNPINNED? Y/N"),
+                f"{tag}: nothing armed; only CONTINUE UNPINNED? is asked")
+        post(R, T, tag, o)
+    # CHAIN FAIL: none either (as before)
+    o = play(R, store="other", sflags=CHAINED, module="fail", keys=[N], body=False)
+    T.check(o.verdict == PV_FAIL and "ACCEPT?" not in o.screen and o.armed == 0, "flagged record + CHAIN FAIL: no accept question")
+    # an unflagged record (older file, or recorded unchecked) keeps the NOT CHECKED accept
+    o = play(R, store="other", sflags=0, keys=[Y], file="missing", body=False)
+    T.check(has(o, "CA NOT VERIFIED. ACCEPT? Y/N") and prev not in o.screen and o.armed == 1,
+            "unflagged record + NOT CHECKED: the accept question, as before", o.screen)
+    # first use under CHAIN OK writes the flag (the first-use case checks it too)
+    o = play(R, keys=[])
+    T.check(o.rec is not None and o.rec.flags == CHAINED, "first use under CHAIN OK writes the flagged record")
 
 
 def case_errors(R, T):
@@ -456,6 +493,8 @@ def run(prod, T, only):
                 case_changed(R, T)
             if "A" in only:
                 case_accept(R, T)
+            if "D" in only:
+                case_downgrade(R, T)
             if "E" in only:
                 case_errors(R, T)
         except D.Abort:
@@ -467,7 +506,7 @@ def main():
     which = "both"
     if "--product" in sys.argv:
         which = sys.argv[sys.argv.index("--product") + 1]
-    only = set("FMCAE")
+    only = set("FMCADE")
     if "--only" in sys.argv:
         only = set(sys.argv[sys.argv.index("--only") + 1].replace(",", ""))
     prods = ["onchip", "comb"] if which == "both" else [which]

@@ -57,7 +57,7 @@
 
 .export p384_chain_check, p384_do_restore
 .export p384_verdict, p384_reason, p384_anchor, p384_clockf, p384_print_verdict
-.export p384_body_kind, p384_body_deny
+.export p384_body_kind, p384_body_deny, p384_chained
 .ifdef USE_NISTCURVES_COMB
 .export p384_stash_pristine, p384_note_skip, p384_stashed, p384_need_pre
 .endif
@@ -669,6 +669,7 @@ p384_clockf:    .res 1
 p384_border:    .res 1
 p384_body_kind: .res 1          ; boot.s: what the response holds (BK_*), per dial
 p384_body_deny: .res 1          ; != 0: the policy withholds the body (trust_post)
+p384_chained:   .res 1          ; 1: the key trust_post records was CHAIN OK (the store's TS_F_CHAINED)
 p384_rec:       .res 1
 p384_dst:       .res 2
 p384_rem:       .res 2
