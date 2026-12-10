@@ -78,14 +78,26 @@ MUTANTS = {
         "        jmp @go                 ;  key is not proven held; the name must at least match\n",
         "G", PD),
     "name-always": (
-        "        jsr x509_verify_hostname        ; C=0 matched; clobbers A,X,Y,zp_ptr,der_len\n",
+        "        jsr x509_verify_hostname        ; C=0 matched; clobbers A,X,Y,zp_ptr,der_len and\n",
         "        clc\n",
         "G", CP),
+    "restore-nohash-comb": (
+        "        jsr p_setslot\n        jsr p_hash\n.else\n        ldx #REC_P256\n",
+        "        jsr p_setslot\n        clc\n.else\n        ldx #REC_P256\n",
+        "S", PD),
     "port-left": (
         "        pla\n        sta $01\n        plp\n        rts\n",
         "        pla\n        plp\n        rts\n",
         "N", PD),
 }
+
+
+# Mutants that only exist on one product: the other product's PRG would be byte-identical
+# (the code is under .ifdef USE_NISTCURVES_COMB), or the mutated text is not on that
+# product's restore path (comb restores from the REU copy through p_restore's own p_hash,
+# never through p_load's tail).
+ONCHIP_ONLY = {"restore-hash", "latch-nohash"}
+COMB_ONLY = {"restore-nohash-comb"}
 
 
 def sha(p):
@@ -160,6 +172,9 @@ def main():
     try:
         base_hash = None
         for name in ["control"] + [m for m in MUTANTS if m in want]:
+            if (name in ONCHIP_ONLY and product != "onchip") or (name in COMB_ONLY and product != "comb"):
+                print("%-13s (not applicable on %s: not run)" % (name, product), flush=True)
+                continue
             root = work / name
             root.mkdir()
             pb._sync(root)
