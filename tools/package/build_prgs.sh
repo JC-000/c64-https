@@ -74,6 +74,12 @@ cd "$PROJECT_ROOT"
 # shellcheck source=tools/package/_common.sh
 . "$PROJECT_ROOT/tools/package/_common.sh"
 
+# The two UCI products carry the P-384 chain check and ship a verifier file
+# (VERIFIERS-<ONCHIP|COMB>-<ver>.BIN) beside their PRG. Its build date and
+# version must be pinned or the release is not reproducible: resolve both
+# BEFORE building anything, and die loudly if they cannot be had.
+resolve_p384_pins
+
 mkdir -p "$DIST"
 
 # Clear stale PRGs from a previous, differently-shaped run — the same reason
@@ -86,7 +92,8 @@ mkdir -p "$DIST"
 #
 # Scoped to our own PRGs on purpose: dist/ also holds the generated listener,
 # and a blanket wipe would delete work this script cannot rebuild.
-rm -f "$DIST"/c64-https-*.prg
+rm -f "$DIST"/c64-https-*.prg "$DIST"/VERIFIERS-*.BIN
+
 
 GIT_HEAD="$(git rev-parse HEAD)"
 GIT_HEAD_SHORT="$(git rev-parse --short HEAD)"
@@ -117,6 +124,10 @@ fi
     echo "git_dirty=$([ -n "$GIT_DIRTY" ] && echo yes || echo no)"
     echo "ip65_blob_sha256=$(sha256_of "$IP65_BIN")"
     echo "ip65_blob_bytes=$(wc -c < "$IP65_BIN" | tr -d ' ')"
+    echo "p384_build_date=$PKG_P384_DATE"
+    echo "p384_build_date_source=$PKG_P384_DATE_SOURCE"
+    echo "verifiers_version=$PKG_VERIFIERS_VERSION"
+    echo "verifiers_version_source=$PKG_VERIFIERS_VERSION_SOURCE"
     submodule_pins | while read -r sub sha tag; do
         echo "submodule=$sub $sha $tag"
     done
@@ -124,6 +135,7 @@ fi
 
 # --- Build every variant ------------------------------------------------------
 echo "[package] HEAD $GIT_HEAD_SHORT$GIT_DIRTY"
+echo "[package] P-384 build date $PKG_P384_DATE ($PKG_P384_DATE_SOURCE), verifier version $PKG_VERIFIERS_VERSION ($PKG_VERIFIERS_VERSION_SOURCE)"
 failed=0
 for line in "${PACKAGE_VARIANTS[@]}"; do
     key="$(variant_field "$line" 1)"
@@ -163,12 +175,45 @@ for line in "${PACKAGE_VARIANTS[@]}"; do
     fi
     cp "$BUILT_PRG" "$DIST/$prg"
     rm -f "$log"
+    vf_fields=""
+    if variant_is_chain "$line"; then
+        vf_name="VERIFIERS-$(variant_vf_product "$line")-$PKG_VERIFIERS_VERSION.BIN"
+        if [ ! -f "$PROJECT_ROOT/build/p384/$vf_name" ]; then
+            echo "[package] ERROR: $key built but build/p384/$vf_name is missing" >&2
+            {
+                echo "variant=$key prg=$prg args=$args result=FAILED log=(none)"
+                echo "failreason=$key no verifier file $vf_name"
+            } >> "$BUILD_INFO"
+            rm -f "$DIST/$prg"
+            failed=$((failed + 1))
+            continue
+        fi
+        # The table of hashes compiled into the PRG must describe this very
+        # file: `make verifiers` reads it back out of the PRG and compares.
+        # Same make line, so nothing relinks.
+        # shellcheck disable=SC2086
+        if ! make $args verifiers >"$DIST/build-$key-verifiers.log" 2>&1; then
+            echo "[package] ERROR: $key: the verifier table in the PRG does not match $vf_name" >&2
+            tail -n 10 "$DIST/build-$key-verifiers.log" >&2
+            {
+                echo "variant=$key prg=$prg args=$args result=FAILED log=build-$key-verifiers.log"
+                echo "failreason=$key the verifier table compiled into the PRG does not match $vf_name"
+            } >> "$BUILD_INFO"
+            rm -f "$DIST/$prg"
+            failed=$((failed + 1))
+            continue
+        fi
+        rm -f "$DIST/build-$key-verifiers.log"
+        cp "$PROJECT_ROOT/build/p384/$vf_name" "$DIST/$vf_name"
+        vf_fields=" verifiers_file=$vf_name verifiers_bytes=$(wc -c < "$DIST/$vf_name" | tr -d ' ') verifiers_sha256=$(sha256_of "$DIST/$vf_name") verifiers_table=OK"
+        printf '[package] wrote dist/%s  %s bytes  %s\n' "$vf_name" "$(wc -c < "$DIST/$vf_name" | tr -d ' ')" "$(sha256_of "$DIST/$vf_name")"
+    fi
     bytes="$(wc -c < "$DIST/$prg" | tr -d ' ')"
     sha="$(sha256_of "$DIST/$prg")"
     # backend= lets verify_release.py derive which disk images MUST exist
     # without re-parsing this matrix, keeping _common.sh the only place a
     # variant is declared.
-    echo "variant=$key prg=$prg args=$args result=OK bytes=$bytes sha256=$sha backend=$(variant_field "$line" 5)" \
+    echo "variant=$key prg=$prg args=$args result=OK bytes=$bytes sha256=$sha backend=$(variant_field "$line" 5)$vf_fields" \
         >> "$BUILD_INFO"
     printf '[package] wrote dist/%s  %s bytes  %s\n' "$prg" "$bytes" "$sha"
 done

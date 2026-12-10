@@ -1272,8 +1272,15 @@ clean:
 # the status is recovered from the build-info records rather than from $?,
 # which `-` discards.
 PACKAGE_PYTHON ?= python3
+# The two UCI products ship a verifier file whose ring carries a build date and
+# whose name carries a version; both must be pinned for a release
+# (tools/package/_common.sh resolve_p384_pins): P384_BUILD_DATE=YYYYMMDD (else
+# HEAD's commit date) and VERIFIERS_VERSION=X.Y.Z (else the vX.Y.Z tag at HEAD,
+# else the packaging fails before anything is built). A stale build-info.txt
+# is removed first so that failure cannot be mistaken for a build.
 package:
-	-bash tools/package/build_prgs.sh
+	@rm -f dist/build-info.txt
+	-P384_BUILD_DATE='$(P384_BUILD_DATE)' VERIFIERS_VERSION='$(VERIFIERS_VERSION)' bash tools/package/build_prgs.sh
 	@grep -q 'result=OK' dist/build-info.txt 2>/dev/null \
 	    || { echo "[package] no variant built at all — nothing to package" >&2; exit 1; }
 	bash tools/package/build_d64.sh

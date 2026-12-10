@@ -134,6 +134,48 @@ def check_reproducible(variants: list[dict]) -> None:
         record(f"{rec['key']} reproduces",
                again == rec["sha256"],
                f"{again[:16]}… vs {rec['sha256'][:16]}…")
+        if rec.get("verifiers_file"):
+            # The P-384 verifier file is a build product too: rebuilt from
+            # the same pinned date and version it must be the same bytes, and
+            # the table of hashes compiled into the rebuilt PRG must describe it.
+            vf = REPO_ROOT / "build" / "p384" / rec["verifiers_file"]
+            got = sha256_of(vf) if vf.is_file() else "(absent)"
+            record(f"{rec['key']} verifier file reproduces", got == rec["verifiers_sha256"],
+                   f"{rec['verifiers_file']} {got[:16]}… vs {rec['verifiers_sha256'][:16]}…")
+            chk = subprocess.run(["make"] + rec["args"].split() + ["verifiers"],
+                                 cwd=REPO_ROOT, capture_output=True, text=True)
+            record(f"{rec['key']} PRG's compiled verifier table matches the file",
+                   chk.returncode == 0,
+                   "make verifiers: exit 0" if chk.returncode == 0
+                   else f"make verifiers failed: {chk.stderr.strip().splitlines()[-1:]}")
+
+
+def check_verifier_files(variants: list[dict]) -> None:
+    """Every chain-check product ships its verifier file, byte-for-byte what was built."""
+    print("\n=== 1c. P-384 verifier files in dist/ ===")
+    chain = [r for r in variants if r.get("result") == "OK" and "TRUST_STORE=1" in r["args"].split()
+             and "PQ_HYBRID=1" in r["args"].split()]
+    if not chain:
+        print("  [n/a ] no chain-check variant built")
+        return
+    seen = set()
+    for rec in chain:
+        name = rec.get("verifiers_file")
+        if not name:
+            record(f"{rec['key']} records a verifier file", False,
+                   "build-info has no verifiers_file for a TRUST_STORE=1 PQ_HYBRID=1 product")
+            continue
+        seen.add(name)
+        path = DIST / name
+        if not path.is_file():
+            record(f"{name} in dist/", False, "absent")
+            continue
+        got = sha256_of(path)
+        record(f"{name} in dist/", got == rec.get("verifiers_sha256"),
+               f"{path.stat().st_size} B, {got[:16]}… vs {str(rec.get('verifiers_sha256'))[:16]}…")
+    stray = sorted(p.name for p in DIST.glob("VERIFIERS-*.BIN") if p.name not in seen)
+    if stray:
+        record("no unexpected verifier files", False, f"dist/ carries {stray}")
 
 
 def check_prg_ranges(variants: list[dict]) -> None:
@@ -238,6 +280,17 @@ def check_d64_contents(variants: list[dict]) -> None:
                     ok = False
                     detail.append(f"{name}: {got[:12]}… matches no dist PRG")
             record(f"{image.name} carries the built PRGs", ok, "; ".join(detail))
+            # A chain-check product's disk also carries the verifier file
+            # (SEQ "verifiers"; distribution copy only).
+            key = image.stem[len("c64-https-"):]
+            want = next((r for r in variants if r["key"] == key and r.get("verifiers_file")), None)
+            if want:
+                out = Path(tmp) / "verifiers.seq"
+                subprocess.run([c1541, "-attach", str(image), "-read", "verifiers,s", str(out)],
+                               capture_output=True, text=True)
+                got = sha256_of(out) if out.is_file() else "(unreadable)"
+                record(f"{image.name} carries {want['verifiers_file']}",
+                       got == want["verifiers_sha256"], f"{got[:16]}…")
 
 
 def check_d64_boots(variants: list[dict]) -> None:
@@ -477,6 +530,7 @@ def main() -> int:
         skipped.append("reproducibility")
 
     check_prg_ranges(variants)
+    check_verifier_files(variants)
     check_d64_contents(variants)
     if os.environ.get("SKIP_VICE") != "1":
         check_d64_boots(variants)

@@ -79,7 +79,10 @@ make_disk() {
     local -a writes=()
     while [ "$#" -gt 0 ]; do
         if [ -f "$1" ]; then
-            writes+=(-write "$1" "$2,p")
+            # A name that already carries a ,type suffix is written as given
+            # (the verifier file is a SEQ file, "verifiers,s"); a bare name is
+            # a PRG.
+            case "$2" in *,*) writes+=(-write "$1" "$2") ;; *) writes+=(-write "$1" "$2,p") ;; esac
         else
             echo "[package] skipping $(basename "$1") on $(basename "$image") — not built"
         fi
@@ -116,7 +119,18 @@ for line in "${PACKAGE_VARIANTS[@]}"; do
     # len(PACKAGE_VARIANTS). Four copies of the word "four" went stale in
     # this tree by spelling it out; see the header for the rule that
     # actually covers them.)
-    make_disk "$DIST/c64-https-$key.d64" "$key" "01" "$DIST/$prg" "$name"
+    # A P-384 chain-check product also carries its verifier file, as a SEQ
+    # file after the PRG (the PRG stays first: LOAD"*",8,1 loads the first
+    # file). The disk copy is for DISTRIBUTION ONLY: the program reads the file
+    # by name from the trust-store folder on the USB drive through the UCI
+    # DOS (/USB1/C64-HTTPS/VERIFIERS-<product>-<ver>.BIN), never from the 1541.
+    # The disk name is short because a 1541 name is <=16 chars.
+    vf="$(grep "^variant=$key " "$BUILD_INFO" | sed -n 's/.* verifiers_file=\([^ ]*\).*/\1/p' | head -1)"
+    if [ -n "$vf" ] && [ -f "$DIST/$vf" ]; then
+        make_disk "$DIST/c64-https-$key.d64" "$key" "01" "$DIST/$prg" "$name" "$DIST/$vf" "verifiers,s"
+    else
+        make_disk "$DIST/c64-https-$key.d64" "$key" "01" "$DIST/$prg" "$name"
+    fi
 done
 
 # --- No per-backend combo images ------------------------------------------
