@@ -424,9 +424,7 @@ tp_chain_gate:
         beq @yes
         cmp #PV_FAIL
         beq @no
-        lda #<tp_nv_msg
-        ldy #>tp_nv_msg
-        jsr print_string
+        jsr tp_nv_head
         lda #<tp_trust_q_msg
         ldy #>tp_trust_q_msg
         bne tp_ask_yn           ; always
@@ -459,9 +457,7 @@ tp_chain_offer:
         jsr print_string
         sec
         rts
-@plain: lda #<tp_nv_msg
-        ldy #>tp_nv_msg
-        jsr print_string
+@plain: jsr tp_nv_head
         lda #<tp_acc_q_msg
         ldy #>tp_acc_q_msg
         bne tp_ask_yn           ; always
@@ -470,6 +466,17 @@ tp_chain_offer:
         bne tp_ask_yn           ; always
 @no:    sec
         rts
+
+; tp_nv_head — "CA NOT VERIFIED nn" and RETURN, nn = why it was not (RN_*, as
+; "CHAIN FAIL nn" shows RR_*: a missing file, a bad ring hash and an unpinned
+; issuer must not look alike). The question follows on its own line.
+tp_nv_head:
+        lda #<tp_nv_msg
+        ldy #>tp_nv_msg
+        jsr print_string
+        lda #<p384_reason
+        ldy #>p384_reason
+        jmp tp_hex1_cr
 
 ; tp_ask_yn — A/Y = the question: ask it, one key. C=0 only for Y.
 tp_ask_yn:
@@ -562,7 +569,7 @@ tp_server_msg:  .byte "SERVER KEY:", $0d, 0
 tp_accept_q_msg: .byte "ACCEPT ON RETRY? A=YES ", 0
 tp_armed_ok_msg: .byte "ACCEPT ARMED: G, SAME HOST", $0d, 0
 .ifdef P384_CHAIN
-tp_nv_msg:      .byte "CA NOT VERIFIED. ", 0
+tp_nv_msg:      .byte "CA NOT VERIFIED ", 0
 tp_trust_q_msg: .byte "TRUST THIS KEY? Y/N ", 0
 tp_acc_q_msg:   .byte "ACCEPT? Y/N ", 0
 tp_prevca_msg:  .byte "PREVIOUS KEY WAS CA-VERIFIED", $0d, 0

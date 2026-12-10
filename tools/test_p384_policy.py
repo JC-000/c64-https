@@ -310,7 +310,6 @@ def post(R, T, tag, o, *, latch=True):
 def case_first(R, T):
     print(f"\n[F] first use ({R.prod})")
     ACH = "CHAIN OK LETSENCRYPT YE2"
-    nv = "CA NOT VERIFIED. TRUST THIS KEY? Y/N"
 
     # --- CHAIN OK ---
     for tag, kw, clock in (("CHAIN OK", {}, False), ("CHAIN OK + clock not set", dict(clk=1), True)):
@@ -347,7 +346,8 @@ def case_first(R, T):
             o = play(R, keys=[key], **kw)
             T.check(o.verdict == PV_NC and o.reason == reason, f"{tag}: verdict NOT CHECKED, reason ${reason:02X}",
                     f"{o.verdict}/{o.reason:02X}")
-            T.check(nv in o.screen and "CHAIN" not in o.screen, f"{tag}: the screen says '{nv}'", o.screen)
+            nv = f"CA NOT VERIFIED {reason:02X}|TRUST THIS KEY? Y/N"
+            T.check(nv in o.screen and "CHAIN" not in o.screen, f"{tag}: the screen says '{nv}' (the reason, then the question)", o.screen)
             T.check(o.keys_used == 1, f"{tag}: one key consumed")
             if key == Y:
                 T.check(o.rec is not None and o.rec.spki == o.want_got and o.rec.mode == TS.MODE_TOFU and o.body,
@@ -383,7 +383,6 @@ def case_match(R, T):
 def case_changed(R, T):
     print(f"\n[C] key changed ({R.prod})")
     AC = "NEW KEY IS CA-SIGNED. ACCEPT? Y/N"
-    nvq = "CA NOT VERIFIED. ACCEPT? Y/N"
     # CHAIN OK: the new key is CA-signed
     for kname, ks in (("Y", [Y]), ("N", [N, N]), ("RETURN", [RET, N]), ("other", [OTHER, N])):
         tag = f"CHANGED + CHAIN OK, key {kname}"
@@ -415,6 +414,7 @@ def case_changed(R, T):
             tag = f"CHANGED + NOT CHECKED ({cname}), key {kname}"
             o = play(R, store="other", keys=ks, body=False, **kw)
             T.check(o.verdict == PV_NC and o.reason == reason, f"{tag}: verdict NOT CHECKED ${reason:02X}", f"{o.verdict}/{o.reason:02X}")
+            nvq = f"CA NOT VERIFIED {reason:02X}|ACCEPT? Y/N"
             T.check(has(o, nvq) and "CHAIN" not in o.screen, f"{tag}: '{nvq}'", o.screen)
             if kname == "Y":
                 T.check(o.armed == 1 and o.override == o.want_got, f"{tag}: armed (as NOT CHECKED: 1)")
@@ -473,7 +473,7 @@ def case_downgrade(R, T):
     T.check(o.verdict == PV_FAIL and "ACCEPT?" not in o.screen and o.armed == 0, "flagged record + CHAIN FAIL: no accept question")
     # an unflagged record (older file, or recorded unchecked) keeps the NOT CHECKED accept
     o = play(R, store="other", sflags=0, keys=[Y], file="missing", body=False)
-    T.check(has(o, "CA NOT VERIFIED. ACCEPT? Y/N") and prev not in o.screen and o.armed == 1,
+    T.check(has(o, "CA NOT VERIFIED 60|ACCEPT? Y/N") and prev not in o.screen and o.armed == 1,
             "unflagged record + NOT CHECKED: the accept question, as before", o.screen)
     # first use under CHAIN OK writes the flag (the first-use case checks it too)
     o = play(R, keys=[])
