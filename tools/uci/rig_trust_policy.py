@@ -96,6 +96,7 @@ from cryptography.x509.oid import NameOID                                       
 
 from _device_lock_helper import LockTimeoutConfigError, acquire_device_lock        # noqa: E402
 from _device_prep import DevicePrepError, prepare_device                          # noqa: E402
+from _device_restore import restore_device_state                                    # noqa: E402
 from _petscii_keys import push_keys, target_keys                                 # noqa: E402
 from _chain_screen import open_prompt                                           # noqa: E402
 from _prg_load import PrgLoadError, load_verified_and_run                         # noqa: E402
@@ -491,6 +492,7 @@ def main() -> int:
     out.mkdir(parents=True, exist_ok=True)
     client = run = store = None
     uci_on = False
+    device_before = None      # the lock-time config prepare_device found, restored at exit
     fetch_in_flight = False
     box = [False]
     listener_box = [None]
@@ -523,7 +525,8 @@ def main() -> int:
         enable_uci(client)
         uci_on = True
         try:
-            prepare_device(client, LABELS_PATH, turbo_mhz=TURBO_MHZ, artifact_dir=out)
+            device_before = prepare_device(client, LABELS_PATH, turbo_mhz=TURBO_MHZ,
+                                           artifact_dir=out).get("before")
             preflight_reu(client, LABELS_PATH)
         except (DevicePrepError, ReuPreflightError) as exc:
             print(str(exc), file=sys.stderr)
@@ -583,6 +586,11 @@ def main() -> int:
                     disable_uci(client)
             except Exception as exc:    # noqa: BLE001
                 print(f"WARNING: teardown: {exc}")
+            if device_before is not None:
+                try:
+                    restore_device_state(client, device_before)
+                except Exception as exc:    # noqa: BLE001
+                    print(f"WARNING: device restore: {exc}")
         lock.release()
     print(f"\n{run.passed} passed, {len(run.failed)} failed")
     return final_exit(verdict(run.passed, len(run.failed), certifies=CERTIFIES), cleanup)

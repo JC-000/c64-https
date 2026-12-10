@@ -89,6 +89,7 @@ from _device_lock_helper import (  # noqa: E402
 from _prg_load import PrgLoadError, load_verified_and_run  # noqa: E402
 from _trust_storage import clean_up  # noqa: E402
 from _device_prep import DevicePrepError, prepare_device  # noqa: E402
+from _device_restore import restore_device_state  # noqa: E402
 from _reu_preflight import ReuPreflightError, preflight_reu  # noqa: E402
 from boot_check import decode_screen, screen_text  # noqa: E402
 # Run-dir helpers, imported rather than copied: `rig_https_wiki.py` already
@@ -364,6 +365,7 @@ def main() -> int:
 
     client = None
     uci_on = False
+    device_before = None      # the lock-time config prepare_device found, restored at exit
     fetch_in_flight = False
     store = None
     chain = False
@@ -397,8 +399,8 @@ def main() -> int:
         _prune_old_run_dirs(DEBUG_BASE_DIR, keep=DEBUG_KEEP)
         print(f"Device-state record dir: {prep_dir} (device_state.json)")
         try:
-            prepare_device(client, LABELS_PATH, turbo_mhz=TURBO_MHZ,
-                           artifact_dir=prep_dir)
+            device_before = prepare_device(client, LABELS_PATH, turbo_mhz=TURBO_MHZ,
+                                           artifact_dir=prep_dir).get("before")
         except DevicePrepError as exc:
             print(str(exc), file=sys.stderr)
             return 4
@@ -700,6 +702,11 @@ def main() -> int:
                 disable_uci(client)
             except Exception as exc:
                 print(f"WARNING: disable_uci failed: {exc}")
+        if client is not None and device_before is not None:
+            try:
+                restore_device_state(client, device_before)
+            except Exception as exc:  # noqa: BLE001
+                print(f"WARNING: device restore: {exc}")
         if store is not None:
             print(clean_up(store)[1])
         lock.release()
