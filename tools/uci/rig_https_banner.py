@@ -280,7 +280,10 @@ def _walk_chain(client) -> dict:
     state = {"active": False}
 
     def done(tl):
-        if r8("tp_mode") != 0:
+        # The policy may already be over before the first poll (the fetch loop above ran
+        # while it did): then tp_mode is never seen non-zero, but its output is on the
+        # screen. Either one means "it ran"; without the second this waited out CHAIN_TIMEOUT.
+        if r8("tp_mode") != 0 or any(k in tl.t for k in ("verdict", "prompt", "recorded")):
             state["active"] = True
         return state["active"] and r8("tp_mode") == 0 and r8("net_tcp_state") != 1
 

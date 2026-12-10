@@ -278,7 +278,7 @@ s_time:
 
 ; The check lives in the BASIC input buffer ($0200-$0257, unused by this PRG): the dead hole is full.
 .segment "CODE3"
-st_want: .res 64                ; the full path the verifier file must be opened by (zero-terminated)
+st_want: .res 255               ; the full path the verifier file must be opened by (zero-terminated)
 ; s_namecheck -- C=0 iff the name dos_open was given equals the zero-terminated string at st_want
 ; (the test writes the exact full path the real store folder gives: TRUST_STORE_DIR/VERIFIERS-...BIN).
 ; Any other name is "not found", as on the device.

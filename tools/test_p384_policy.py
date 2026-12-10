@@ -58,8 +58,8 @@ CHAINED = 1                      # TS_F_CHAINED (src/trust_store.inc)
 BODY = b"BODYTEXT"
 TYPED = b"/TYPEDPATH"
 STORE_BANK = 7
-KEYCODE, KEYIDX, KEYS = 0x0380, 0x0393, 0x0394      # stub 19 B; idx; up to 12 scripted keys (page 3, below CLRSCR)
-CLRSCR = 0x03A0
+KEYCODE, KEYIDX, KEYN, KEYS = 0x0380, 0x039B, 0x039C, 0x039D   # stub 27 B; idx; count; up to 12 scripted keys
+CLRSCR = 0x03B0
 BK_NONE, BK_PRINT = 0, 1
 HOST = "en.wikipedia.org"
 OTHER_SPKI = bytes([0x5A]) * 32
@@ -100,11 +100,16 @@ class PRig(D.Rig):
             a = lab[mine]
             self.wr(self.L(real), bytes([0x4C, a & 255, a >> 8]))
         # GETIN: the REAL KERNAL keyboard buffer first ($E5B4 on NDX $C6, keys at $0277..), then the
-        # script (ldx idx / inx / stx idx / lda keys-1,x / rts; A = 0: no key). A type-ahead test types
-        # into the buffer; every other case leaves it empty and sees only the script.
+        # script: ldx idx / cpx count / bcs none / inx / stx idx / lda keys-1,x / rts; none: lda #0 / rts.
+        # Once the script is exhausted it answers 0 (no key) for ever and consumes nothing, so an unscripted
+        # prompt is never answered by whatever bytes follow the script. A type-ahead test types into the
+        # buffer; every other case leaves it empty and sees only the script.
         self.wr(KEYCODE, bytes([0xA5, 0xC6, 0xF0, 0x04, 0x78, 0x4C, 0xB4, 0xE5,
-                                0xAE, KEYIDX & 255, KEYIDX >> 8, 0xE8, 0x8E, KEYIDX & 255, KEYIDX >> 8,
-                                0xBD, (KEYS - 1) & 255, (KEYS - 1) >> 8, 0x60]))
+                                0xAE, KEYIDX & 255, KEYIDX >> 8,
+                                0xEC, KEYN & 255, KEYN >> 8, 0xB0, 0x08,
+                                0xE8, 0x8E, KEYIDX & 255, KEYIDX >> 8,
+                                0xBD, (KEYS - 1) & 255, (KEYS - 1) >> 8, 0x60,
+                                0xA9, 0x00, 0x60]))
         self.wr(0x032A, [KEYCODE & 255, KEYCODE >> 8])
         self.wr(CLRSCR, bytes([0xA9, 0x93, 0x20, 0xD2, 0xFF, 0x60]))
 
@@ -125,6 +130,7 @@ class PRig(D.Rig):
     def keys(self, ks, typeahead=False):
         assert len(ks) <= 12
         self.wr(KEYIDX, [0])
+        self.wr(KEYN, [len(ks)])
         self.wr(KEYS, bytes(ks) + bytes(12 - len(ks)))
         if typeahead:                       # 'Y' typed before the question was shown
             self.wr(0x0277, [Y, Y, Y])
@@ -555,8 +561,10 @@ def case_errors(R, T):
 
     # --- the handshake never completed: nothing is written, whatever the hook saw ---
     o = play(R, body=False, connected=0)                       # hook said FIRST, but no Finished exchange
-    T.check(o.status == 2 and o.written == 0 and o.rec is None and o.sa is None and o.sb is None,
-            "status FIRST, handshake not completed: no store write", f"status {o.status} written {o.written}")
+    T.check(o.status == 2 and o.written == 0 and o.rec is None and o.sa is None and o.sb is None
+            and o.keys_used == 0 and "Y/N" not in o.screen and "A=YES" not in o.screen,
+            "status FIRST, handshake not completed: no store write, no prompt shown, no key consumed",
+            f"status {o.status} written {o.written} keys {o.keys_used}: {o.screen}")
     o = play(R, store="other", armed=2, body=False, connected=0)   # the armed-accept redial that died early
     T.check(o.status == 3 and o.written == 0 and o.rec is None and o.sb is None,
             "armed accept, handshake not completed: no store write", f"status {o.status} written {o.written}")

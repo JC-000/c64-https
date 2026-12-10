@@ -55,6 +55,7 @@ from _skip_policy import verdict  # noqa: E402
 import test_p384_module as tm  # noqa: E402
 import test_ecdsa_kat_oracle as kat  # noqa: E402
 import p384_ring_model as M  # noqa: E402
+import p384_verifiers as PV  # noqa: E402
 from c64_test_harness import jsr  # noqa: E402
 
 ROOT = tm.PROJECT_ROOT
@@ -210,7 +211,9 @@ class Rig:
         """The stub's name check (CODE3: $0200, the BASIC input buffer) and the expected full path."""
         self.wr(0x0200, open(os.path.join(d, "s3.bin"), "rb").read())
         w = self.want_path()
-        assert len(w) <= 64, w
+        # the product's own bound (tools/p384_verifiers.py NAME_LIMIT, checked at build time:
+        # dos_open sends a zero-terminated name under 256 B); the stub's buffer is that long (.res 255)
+        assert len(w) <= PV.NAME_LIMIT + 1, w
         self.wr(lab["st_want"], w)
 
     def sget(self, name, n=1):

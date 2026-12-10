@@ -21,6 +21,7 @@ PROBLEM, not a kill (same rule as mutate_p384_driver.py).
   no-consume         the check leaves the stash length / name verdict in place
   unpinned-checks    an operator override (UNPINNED) is checked
   chain-on-refused   a handshake that never completed still reaches the record path
+  no-connected-guard trust_post does not test tls_reached_connected (a failed handshake can record)
   no-ndx-clear       a question does not flush the key buffer (type-ahead answers it)
   cold-preset        (comb only) boot no longer withholds the body before a refusable trust_post
   print-unbounded    print_resp_body ignores the body's length (an earlier body's tail prints)
@@ -59,8 +60,8 @@ MUTANTS = {
         "        cmp #PV_FAIL\n        beq @yes\n        jsr tp_nv_head\n        lda #<tp_trust_q_msg",
         "F", TP),
     "body-on-fail": (
-        "tp_first_denied:\n        inc p384_body_deny\n",
-        "tp_first_denied:\n        nop\n        nop\n        nop\n",
+        "        inc p384_body_deny      ; denied: no record, no body\n",
+        "        nop\n        nop\n        nop\n",
         "F", TP),
     "default-yes": (
         "        cmp #KEY_Y\n        beq @y\n        sec\n        rts\n@y:     clc",
@@ -105,6 +106,10 @@ MUTANTS = {
     "chain-on-refused": (
         "        cmp #TP_ST_CHANGED      ; only the store mode sets it\n        bne @done\n",
         "        cmp #TP_ST_CHANGED      ; only the store mode sets it\n        bne @acc_chain\n",
+        "E", TP),
+    "no-connected-guard": (
+        "        lda tls_reached_connected\n        beq @refused\n        lda cert_pin_status\n",
+        "        lda tls_reached_connected\n        nop\n        nop\n        lda cert_pin_status\n",
         "E", TP),
     "no-ndx-clear": (
         "        lda #0\n        sta NDX                 ; only a key typed after the question\n",
