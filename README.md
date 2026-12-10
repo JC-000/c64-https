@@ -242,6 +242,43 @@ otherwise, and nothing here said it before:
   `TRUST.B`. The new images do not read those. Move them into
   `/USB1/C64-HTTPS/` and rename them `TRUSTED-HOSTS.A` / `TRUSTED-HOSTS.B`, or
   simply let the hosts be recorded again.
+- **A CA check before a key is remembered (UCI images with the verifier file).**
+  When the client is about to record a key (the first fetch of a host, or a key
+  change you accept), it checks, after the connection is closed, that the
+  leaf certificate the server presented was signed by a CA key built into the
+  verifier file `VERIFIERS-<product>-<version>.BIN` (`ONCHIP` or `COMB`; it goes
+  in `/USB1/C64-HTTPS/`, next to the store, and is built with the image) and is
+  inside its dates. The anchors are Let's Encrypt's YE2 (P-384) and Sectigo DV
+  E36 (P-256). It prints one of three outcomes:
+  - `CHAIN OK <CA>`: the key is recorded and the response is shown. If the
+    Ultimate's clock was not set, ` CLOCK NOT SET` follows and the dates were
+    not checked (the clock is read from the Ultimate; a date before the build
+    date counts as not set).
+  - `CHAIN FAIL <nn>`: the key is **not** recorded and the response is never
+    shown (`KEY NOT RECORDED`). `nn` is a reason code: the certificate does not
+    parse, does not carry the key it was presented with, a pinned CA's
+    signature on it is wrong, or it is outside its dates.
+  - `CA NOT VERIFIED. TRUST THIS KEY? Y/N`: the issuer is not one of the two
+    anchors, or the verifier file is missing, short or does not match the image.
+    Only `Y` records the key and shows the response; RETURN or any other key is
+    `N`. A missing verifier file therefore asks on every first use; it never
+    falls back to recording silently. (A separate `VERIFIER FILE NEEDED` stops
+    a fetch when the check's own code could not be put back after a check.)
+
+  On a **key change** the same check runs on the new key's certificate and the
+  result is part of the accept question: `NEW KEY IS CA-SIGNED. ACCEPT? Y/N`
+  after `CHAIN OK <CA>`, `CA NOT VERIFIED. ACCEPT? Y/N`, and no question at all
+  after `CHAIN FAIL <nn>` or `CERTIFICATE NOT FOR THIS HOST`. The default is `N`.
+  A key change stops the connection before the server proves it holds the key,
+  so `CHAIN OK` there means only that a CA-signed certificate for this host
+  carries that key; accepting arms the next fetch, which must then pass the
+  full handshake with it. A host whose stored key matches never runs the
+  check, and neither does the fetch that records an accepted key (the check
+  already ran when you were asked). The check is one signature verification,
+  about 90 s for a P-384 CA at 48 MHz. **Not covered:** revocation, the chain
+  from an intermediate to a root, and the request already sent (it went out
+  before the check: `CHAIN FAIL` means you did not see the answer, not that
+  the server never got the request).
 
 What the client *does* prove is that the peer holds the private key for the
 leaf certificate it presented (the CertificateVerify signature is genuinely

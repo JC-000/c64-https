@@ -75,6 +75,9 @@
 .import tp_mode, tp_bwarn, tp_ovr_armed, tp_got, tp_override, tp_ovr_key
 .import ts_state, ts_reason, ts_key, ts_rec
 .import trust_store_lookup
+.ifdef P384_CHAIN
+.import p384_verdict, p384_reason, p384_print_verdict, p384_body_deny
+.endif
 .ifdef HTTPS_PIN_SPKI
 .import http_host_target
 .endif
@@ -269,6 +272,10 @@ cold_tp_post:
 .else
 trust_post:
 .endif
+.ifdef P384_CHAIN
+        lda #0                  ; this run decides; boot set 1 in case it never runs
+        sta p384_body_deny
+.endif
         lda tp_mode
         cmp #TP_M_UNPINNED
         bne @not_unpinned
@@ -289,6 +296,16 @@ trust_post:
         beq @accepted
         cmp #TP_ST_FIRST
         bne @done               ; MATCH / PINWARN: nothing to write
+.ifdef P384_CHAIN
+        jsr tp_chain_gate       ; the check's verdict decides whether to record
+        bcc @allowed
+        inc p384_body_deny      ; denied: no record, no body
+        lda #<tp_notrec_msg
+        ldy #>tp_notrec_msg
+        jsr print_string
+        jmp @done
+@allowed:
+.endif
 .ifdef TRUST_BUNDLE
         lda tp_bwarn
         beq @tofu
@@ -341,12 +358,17 @@ tp_changed:
         lda #<(tp_got + TP_HASH_LEN/2)
         ldy #>(tp_got + TP_HASH_LEN/2)
         jsr @half
+.ifdef P384_CHAIN
+        jsr tp_chain_offer      ; the verdict, and the accept question if it allows one
+        bcc :+                  ; C=0: Y
+.else
         lda #<tp_accept_q_msg   ; "ACCEPT ON RETRY? A=YES"
         ldy #>tp_accept_q_msg
         jsr print_string
         jsr tp_getkey
         cmp #KEY_A
         beq :+
+.endif
         jmp tp_ask_unpinned
 :
         ldx #TP_HASH_LEN-1      ; arm: exactly the hash just shown...
@@ -368,6 +390,68 @@ tp_changed:
 @half:  ldx #TP_HASH_LEN/2
         jsr print_hexn
         jmp tp_cr
+
+.ifdef P384_CHAIN
+.segment "TRUST_CHAIN_CODE"
+; tp_chain_gate — first use, handshake completed: print the check's outcome and
+; decide. C=0 record the key; C=1 do not. CHAIN OK records; CHAIN FAIL never
+; does; NOT CHECKED (anything else, a check that did not run included) asks,
+; and only Y records: RETURN or any other key is N.
+tp_chain_gate:
+        jsr p384_print_verdict  ; A = verdict
+        cmp #PV_OK
+        beq @yes
+        cmp #PV_FAIL
+        beq @no
+        lda #<tp_nv_msg
+        ldy #>tp_nv_msg
+        jsr print_string
+        lda #<tp_trust_q_msg
+        ldy #>tp_trust_q_msg
+        bne tp_ask_yn           ; always
+@yes:   clc
+        rts
+@no:    sec
+        rts
+
+; tp_chain_offer — KEY CHANGED: print the outcome and, where one is allowed,
+; ask whether to accept. C=0 Y; C=1 no question was asked, or not Y. CHAIN OK
+; here means only that a CA-signed certificate for this name carries the new
+; key: the handshake stopped at the pin check, so the server has not proven it
+; holds it. The redial does.
+tp_chain_offer:
+        jsr p384_print_verdict
+        cmp #PV_OK
+        beq @ok
+        cmp #PV_FAIL
+        beq @no                 ; a failed check offers no accept
+        lda p384_reason
+        cmp #PR_NAME
+        beq @no                 ; neither does a certificate for another host
+        lda #<tp_nv_msg
+        ldy #>tp_nv_msg
+        jsr print_string
+        lda #<tp_acc_q_msg
+        ldy #>tp_acc_q_msg
+        bne tp_ask_yn           ; always
+@ok:    lda #<tp_signed_msg
+        ldy #>tp_signed_msg
+        bne tp_ask_yn           ; always
+@no:    sec
+        rts
+
+; tp_ask_yn — A/Y = the question: ask it, one key. C=0 only for Y.
+tp_ask_yn:
+        jsr print_string
+        jsr tp_getkey
+        cmp #KEY_Y
+        beq @y
+        sec
+        rts
+@y:     clc
+        rts
+.segment "TRUST_POLICY_CODE"
+.endif
 
 ; tp_record — A = TS_MODE_*: build ts_rec for this host from tp_got, stage
 ; it and save it; report the outcome. The store's load from trust_pre is
@@ -440,9 +524,17 @@ tp_notseen_msg: .byte "ACCEPTED KEY NOT SEEN", $0d, 0
 tp_server_msg:  .byte "SERVER KEY:", $0d, 0
 tp_accept_q_msg: .byte "ACCEPT ON RETRY? A=YES ", 0
 tp_armed_ok_msg: .byte "ACCEPT ARMED: G, SAME HOST", $0d, 0
+.ifdef P384_CHAIN
+tp_nv_msg:      .byte "CA NOT VERIFIED. ", 0
+tp_trust_q_msg: .byte "TRUST THIS KEY? Y/N ", 0
+tp_acc_q_msg:   .byte "ACCEPT? Y/N ", 0
+tp_signed_msg:  .byte "NEW KEY IS CA-SIGNED. ACCEPT? Y/N ", 0
+tp_notrec_msg:  .byte "KEY NOT RECORDED", $0d, 0
+.elseif .defined(TRUST_BUNDLE)
+tp_notrec_msg:  .byte "KEY NOT RECORDED", $0d, 0
+.endif
 .ifdef TRUST_BUNDLE
 tp_record_q_msg: .byte "RECORD KEY? A=YES ", 0
-tp_notrec_msg:  .byte "KEY NOT RECORDED", $0d, 0
 tp_nobundle_msg: .byte "NO BUNDLE", $0d, 0
 tp_bundle_rd_msg: .byte "BUNDLE READ FAIL ", 0
 .endif

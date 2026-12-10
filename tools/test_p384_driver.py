@@ -283,6 +283,8 @@ class Rig:
             self.T.check(False, f"WATCHDOG: p384_chain_check returned within {timeout:.0f} s ({type(e).__name__})",
                          "a $01 left at $34 after phase A, or a lost return, hangs here")
             raise Abort()
+        if self.has("p384_print_verdict"):
+            self.s.call("p384_print_verdict", timeout=60.0)       # the policy's outcome line (trust_post calls it)
         v = self.rd(self.L("p384_verdict"), 4)
         return dict(verdict=v[0], reason=v[1], anchor=v[2], clockf=v[3], P=p, port=port,
                     screen=screen(self.s))
@@ -378,7 +380,7 @@ def case_fast(R, T):
     R.reset(leaf("letsencrypt.org"))
     r = R.run()
     check_after(R, T, "unknown issuer", PV_NC, 0x42, res=r, expect_slot_wr=0)
-    T.check("NOT CHECKED" in r["screen"], "unknown issuer: the screen says NOT CHECKED")
+    T.check("CHAIN" not in r["screen"], "unknown issuer: no CHAIN line (the policy asks instead)")
 
     # no stash
     R.reset(wiki)
@@ -393,17 +395,19 @@ def case_fast(R, T):
     T.check(r["verdict"] == PV_NONE, "cert_pin_status MATCH: the check does not run (verdict stays 0)")
     T.check(R.sget("st_nopen") == 0 and "NOT CHECKED" not in r["screen"] and "CHAIN" not in r["screen"],
             "cert_pin_status MATCH: no file access, nothing printed")
-    for st, nm in ((3, "ACCEPT"), (0x80, "CHANGED")):
-        R.reset(leaf("letsencrypt.org"), status=st)
-        r = R.run()
-        T.check(r["verdict"] == PV_NC and r["reason"] == 0x42, f"cert_pin_status {nm}: the check runs")
+    R.reset(leaf("letsencrypt.org"), status=3)
+    r = R.run()
+    T.check(r["verdict"] == PV_NONE and R.sget("st_nopen") == 0, "cert_pin_status ACCEPT: the check does not run (the accept was checked when offered)")
+    R.reset(leaf("letsencrypt.org"), status=0x80)
+    r = R.run()
+    T.check(r["verdict"] == PV_NC and r["reason"] == 0x42, "cert_pin_status CHANGED: the check runs")
 
     # no file
     R.reset(wiki)
     R.sset("st_fail_open", 1)
     r = R.run()
     check_after(R, T, "no file", PV_NC, 0x60, res=r, expect_slot_wr=0)
-    T.check("NOT CHECKED" in r["screen"], "no file: the screen says NOT CHECKED")
+    T.check("CHAIN" not in r["screen"], "no file: no CHAIN line (the policy asks instead)")
 
     # short file: the ring image comes back short
     R.reset(wiki)
@@ -509,7 +513,7 @@ def run_hook(R, der, host, mode, *, override=None, stale_name_ok=1):
 
 def case_gate(R, T):
     """[G]: the chain check runs only for a certificate whose name was checked and whose handshake
-    completed: FIRST/ACCEPT need tls_reached_connected; CHANGED (refused before CertificateVerify,
+    completed: FIRST needs (an armed ACCEPT never re-runs it) tls_reached_connected; CHANGED (refused before CertificateVerify,
     and before the name check unless cert_pin.s records one) needs p384_name_ok."""
     print(f"\n[G] gates: name checked, handshake completed ({R.prod})")
     wiki = leaf("en.wikipedia.org")
@@ -523,7 +527,10 @@ def case_gate(R, T):
         T.check("CHAIN" not in r["screen"] and "NOT CHECKED" not in r["screen"], f"{tag}: nothing printed")
 
     # --- the driver alone, state injected ---
-    for st, nm in ((ST_FIRST, "FIRST"), (ST_ACCEPT, "ACCEPT")):
+    R.reset(wiki, status=ST_ACCEPT, connected=1)          # an armed accept is not re-checked
+    R.serve(R.fake_module(True))
+    silent(R.run(), "ACCEPT, handshake completed")
+    for st, nm in ((ST_FIRST, "FIRST"),):
         R.reset(wiki, status=st, connected=0)
         R.serve(R.fake_module(True))            # a leaking gate then fails fast, not in a 75 min real verify
         R.wr(R.L("p384_verdict"), [0x77] * 4)
@@ -538,8 +545,8 @@ def case_gate(R, T):
     R.reset(wiki, status=ST_CHANGED, connected=0, name_ok=0)
     R.serve(R.fake_module(True))
     r = R.run()
-    T.check(r["verdict"] == PV_NC and r["reason"] == PR_NAME and R.sget("st_nopen") == 0 and "NOT CHECKED 66" in r["screen"],
-            "CHANGED, name did not match: NOT CHECKED 66, the file never opened", f"{r['verdict']}/{r['reason']:02X}")
+    T.check(r["verdict"] == PV_NC and r["reason"] == PR_NAME and R.sget("st_nopen") == 0 and "CERTIFICATE NOT FOR THIS HOST" in r["screen"],
+            "CHANGED, name did not match: NOT CHECKED 66 (CERTIFICATE NOT FOR THIS HOST), the file never opened", f"{r['verdict']}/{r['reason']:02X}")
     R.reset(wiki, status=ST_CHANGED, connected=0, name_ok=1)
     R.serve(R.fake_module(True))
     r = R.run()
@@ -579,7 +586,7 @@ def case_gate(R, T):
     # ACCEPT: the operator armed exactly this leaf's hash
     got = run_hook(R, wiki, good, TP_M_STORE)["got"]
     h, r = hooked(good, TP_M_STORE, ST_ACCEPT, 0, None, 1, override=got)
-    T.check(r["verdict"] == PV_OK, "ACCEPT + right name + completed handshake: the check runs")
+    silent(r, "ACCEPT + right name + completed handshake (never re-checked)")
     h, r = hooked(bad, TP_M_STORE, ST_ACCEPT, 1, None, 0, override=got)
     silent(r, "ACCEPT + WRONG name")
     h, r = hooked(good, TP_M_STORE, ST_ACCEPT, 0, None, 0, override=got)

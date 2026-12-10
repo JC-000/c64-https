@@ -10,7 +10,7 @@
 ; p384_chain_check   boot.s calls it right before trust_post, after the socket
 ;                    is closed. It runs only when the trust hook just saw a key
 ;                    the policy may RECORD and the leaf names the typed host:
-;                      FIRST / ACCEPT  and tls_reached_connected (this dial's
+;                      FIRST           and tls_reached_connected (this dial's
 ;                                      handshake completed: name, signature and
 ;                                      Finished all passed; the latch is cleared
 ;                                      per dial by https_target_prompt/tls_connect)
@@ -24,8 +24,10 @@
 ;                      p384_verdict  PV_OK / PV_FAIL / PV_NC (0 = did not run)
 ;                      p384_reason   the ring's RR_/RN_ code or one of ours (PR_*)
 ;                      p384_anchor, p384_clockf   (PV_OK)
-;                    and one status line. It changes nothing else: trust policy,
-;                    store, prompts and the body display are step 5.
+;                    It prints only CHECKING CERTIFICATE. The outcome line is the
+;                    policy's (p384_print_verdict, called from trust_post); a
+;                    matched store record (MATCH) and an armed ACCEPT never run
+;                    the check: the accept's key was checked when it was offered.
 ;
 ; Sequence (design 7): GET_TIME into the ring's clock field; open the verifier
 ; file; read the ring image to $C000 and SHA-256 it against the compiled hash
@@ -54,7 +56,8 @@
 .endif
 
 .export p384_chain_check, p384_do_restore
-.export p384_verdict, p384_reason, p384_anchor, p384_clockf
+.export p384_verdict, p384_reason, p384_anchor, p384_clockf, p384_print_verdict
+.export p384_body_kind, p384_body_deny
 .ifdef USE_NISTCURVES_COMB
 .export p384_stash_pristine, p384_note_skip, p384_stashed, p384_need_pre
 .endif
@@ -76,18 +79,12 @@ VSLOT_EMPTY     = $00           ; = src/p384_chain.s
 VSLOT_P256      = $A5
 VSLOT_P384      = $5A
 
-PV_NONE         = 0
-PV_OK           = 1
-PV_FAIL         = 2
-PV_NC           = 3
-
 PR_NOFILE       = $60           ; open failed (no file, or the volume is gone)
 PR_IO           = $61           ; seek / read error, or a short read
 PR_RING_HASH    = $62           ; ring image != its compiled SHA-256
 PR_P256_HASH    = $63           ; pristine P-256 image != its compiled SHA-256
 PR_P384_HASH    = $64           ; P-384 slot image != its compiled SHA-256
 PR_SLOT         = $65           ; the slot does not hold the P-256 verifier
-PR_NAME         = $66           ; CHANGED: the leaf does not name the typed host
 PR_NOSTASH      = $67           ; comb: no hashed pristine copy in the REU
 PR_VERIFY       = $70           ; signature did not verify
 
@@ -99,7 +96,6 @@ SCRATCH         = $A000         ; tls_rec_buf: dead after the session
 PART            = 512           ; streamed part
 
 BUSY_BORDER     = $0B           ; as the comb precompute (boot.s)
-BORDER_DEFAULT  = $0E
 
 .ifdef USE_NISTCURVES_COMB
 REU_STASH       = $90           ; = src/net/uci/cold_bank.s: execute, C64 -> REU
@@ -126,8 +122,6 @@ p384_chain_check:
         cmp #TP_ST_CHANGED
         beq @chg
         cmp #TP_ST_FIRST
-        beq @conn
-        cmp #TP_ST_ACCEPT
         bne @out
 @conn:  lda tls_reached_connected ; FIRST/ACCEPT are set BEFORE the name check,
         bne @go                 ;  CertificateVerify and Finished: only a
@@ -138,16 +132,15 @@ p384_chain_check:
         sta p384_reason
         lda #PV_NC
         sta p384_verdict
-        bne @show               ; always
+        rts
 @go:    lda #PV_NC
         sta p384_verdict
         lda #RN_NOSTASH
         sta p384_reason
         lda p384_stash_len
         ora p384_stash_len+1
-        beq @show
-        jsr p384_run
-@show:  jsr p384_report
+        beq @out
+        jmp p384_run
 @out:   rts
 
 ; p384_run -- clock, open, body, close. The verdict is set on every path.
@@ -284,8 +277,7 @@ p_swap:
         ldy #>p_checking_msg
         jsr print_string
         jsr vic_blank
-        lda #BUSY_BORDER
-        sta border_color
+        jsr p_busy
         lda p384_vf_entry+2     ; ecdsa_verify_384, I/O banked in ($01 = $36)
         sta @call+1
         lda p384_vf_entry+3
@@ -295,8 +287,7 @@ p_swap:
 @call:  jsr $FFFF
         php
         jsr vic_unblank
-        lda #BORDER_DEFAULT
-        sta border_color
+        jsr p_unbusy
         plp
         bcs :+                  ; C=1: rejected, the preset stands
         jsr p_vok
@@ -330,12 +321,10 @@ p_restore:
         lda p384_need_pre       ; boot skipped the comb precompute: do it now
         beq @ok
         jsr vic_blank
-        lda #BUSY_BORDER
-        sta border_color
+        jsr p_busy
         jsr ec_precompute_256
         jsr vic_unblank
-        lda #BORDER_DEFAULT
-        sta border_color
+        jsr p_unbusy
         lda #0
         sta p384_need_pre
 @ok:
@@ -588,40 +577,81 @@ p384_note_skip:
         rts
 .endif
 
-; p384_report -- the one status line.
-p384_report:
+; p_busy / p_unbusy -- the "working" border and back to what it was before.
+p_busy: lda border_color
+        sta p384_border
+        lda #BUSY_BORDER
+        sta border_color
+        rts
+p_unbusy:
+        lda p384_border
+        sta border_color
+        rts
+
+; p384_print_verdict -- the outcome line of the verdict just computed:
+;   CHAIN OK <anchor>[ CLOCK NOT SET]   CHAIN FAIL <reason hex>
+;   CERTIFICATE NOT FOR THIS HOST        (NOT CHECKED, reason PR_NAME)
+; and nothing for any other NOT CHECKED (the policy's prompt is its line).
+; Called by trust_post (cold on comb): resident, so the strings stay out of the
+; cold group. Out: A = p384_verdict.
+p384_print_verdict:
         lda p384_verdict
         cmp #PV_OK
-        bne @nok
-        lda #<p_ok_msg
-        ldy #>p_ok_msg
+        beq @ok
+        cmp #PV_FAIL
+        beq @fail
+        lda p384_reason
+        cmp #PR_NAME
+        bne @none
+        lda #<p_name_msg
+        ldy #>p_name_msg
         jsr print_string
-        lda p384_clockf
-        beq @cr
-        lda #<p_clock_msg
-        ldy #>p_clock_msg
-        jsr print_string
-@cr:    lda #$0d
-        jmp chrout
-@nok:   cmp #PV_FAIL
-        bne @nc
-        lda #<p_fail_msg
+@none:  lda p384_verdict
+        rts
+@fail:  lda #<p_fail_msg
         ldy #>p_fail_msg
-        bne @tail               ; always
-@nc:    lda #<p_nc_msg
-        ldy #>p_nc_msg
-@tail:  jsr print_string
+        jsr print_string
         lda #<p384_reason
         ldy #>p384_reason
         ldx #1
         jsr print_hexn
         jmp @cr
+@ok:    lda #<p_ok_msg
+        ldy #>p_ok_msg
+        jsr print_string
+        ldx p384_anchor
+        cpx #P_ANCHORS
+        bcs @clk                ; no name for an anchor this table lacks
+        lda p_anchor_off,x
+        clc
+        adc #<p_anchor_names
+        ldy #>p_anchor_names
+        bcc :+
+        iny
+:       jsr print_string
+@clk:   lda p384_clockf
+        beq @cr
+        lda #<p_clock_msg
+        ldy #>p_clock_msg
+        jsr print_string
+@cr:    lda #$0d
+        jsr chrout
+        lda p384_verdict
+        rts
 
-p_ok_msg:       .byte "CHAIN OK", 0
+p_ok_msg:       .byte "CHAIN OK ", 0
 p_clock_msg:    .byte " CLOCK NOT SET", 0
 p_fail_msg:     .byte "CHAIN FAIL ", 0
-p_nc_msg:       .byte "NOT CHECKED ", 0
+p_name_msg:     .byte "CERTIFICATE NOT FOR THIS HOST", $0d, 0
 p_checking_msg: .byte "CHECKING CERTIFICATE (ABOUT 90 S)", $0d, 0
+; the ring's anchors in its table order (tools/integration/build_p384_ring.sh);
+; tools/test_p384_policy.py pins the count and the order against the ring's
+P_ANCHORS = 2
+p_anchor_off:   .byte 0, p_anchor1 - p_anchor_names
+p_anchor_names:
+        .byte "LETSENCRYPT YE2", 0
+p_anchor1:
+        .byte "SECTIGO E36", 0
 
 ; Initialised data (PRG bytes, not BSS) in NET_CODE beside the slot latch: they
 ; describe the machine, not the session, so boot and 'Q' leave them alone.
@@ -636,6 +666,9 @@ p384_verdict:   .res 1
 p384_reason:    .res 1
 p384_anchor:    .res 1
 p384_clockf:    .res 1
+p384_border:    .res 1
+p384_body_kind: .res 1          ; boot.s: what the response holds (BK_*), per dial
+p384_body_deny: .res 1          ; != 0: the policy withholds the body (trust_post)
 p384_rec:       .res 1
 p384_dst:       .res 2
 p384_rem:       .res 2

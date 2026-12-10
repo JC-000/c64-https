@@ -1,0 +1,487 @@
+#!/usr/bin/env python3
+"""test_p384_policy.py - step 5 of the P-384 post-session chain check, in VICE.
+
+The policy half: what the trust policy does with the check's verdict. Real
+bytes throughout: the real trust hook (cert_pin_check) on a real leaf, the real
+trust_pre / https_finish (do_https_get's tail: p384_chain_check, trust_post,
+show_body_gated), the real trust store on a DOS stand-in that also serves and
+captures TRUSTED-HOSTS.A/.B (tools/p384_driver_test/policystub.s), the ring
+image and the swap through a 16-byte fake P-384 module (`clc/rts` = accept,
+`sec/rts` = reject; the real-module verify is test_p384_driver.py's [F]).
+Keys come from a scripted GETIN. Both shipped UCI products (onchip, comb).
+
+Each case reports the screen, the store file it left (None = untouched, else
+the record for the host), whether the body reached the screen, the number of
+scripted keys the policy consumed, and the latch.
+
+  [F] first use      verdict {CHAIN OK, + clock not set, CHAIN FAIL, NOT CHECKED:
+                     issuer not pinned / no file / bad ring hash / no stash}
+                     x key {Y, N, RETURN, other} where a prompt exists
+  [M] stored match   the check never runs (verifier file never opened), body shown,
+                     nothing written; a FAIL before it leaves no verdict behind
+  [C] key changed    verdict shown in the accept prompt; CHAIN FAIL and a name
+                     mismatch offer no accept; default N
+  [A] armed accept   the redial that records an accepted key: no second check
+  [E] error exits    no response -> the typed path is never printed as a body;
+                     the border colour is the one the screen had before the check
+
+Usage:  python3 tools/test_p384_policy.py [--product onchip|comb|both] [--only F,M,C,A,E]
+Env:    C64_SKIP_BUILD=1 reuses build/ (one product); P384_TEST_BUILD_DIR points at
+        another build dir (mutant runs, tools/mutate_p384_policy.py).
+"""
+import os
+import subprocess
+import sys
+import tempfile
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import test_p384_driver as D  # noqa: E402
+import trust_store as TS  # noqa: E402
+from _pq_testlib import Session, Tally  # noqa: E402
+from _skip_policy import verdict  # noqa: E402
+from c64_test_harness import jsr  # noqa: E402
+
+ROOT = D.ROOT
+STUBDIR = D.STUBDIR
+P256, EMPTY = D.P256, D.EMPTY
+PV_NONE, PV_OK, PV_FAIL, PV_NC = D.PV_NONE, D.PV_OK, D.PV_FAIL, D.PV_NC
+BODY = b"BODYTEXT"
+TYPED = b"/TYPEDPATH"
+STORE_BANK = 7
+KEYCODE, KEYIDX, KEYS = 0x0380, 0x038F, 0x0390
+CLRSCR = 0x03A0
+BK_NONE, BK_PRINT = 0, 1
+HOST = "en.wikipedia.org"
+OTHER_SPKI = bytes([0x5A]) * 32
+Y, N, RET, OTHER = 0x59, 0x4E, 0x0D, 0x58          # PETSCII Y, N, RETURN, X
+
+NEEDED = ["https_finish", "trust_pre", "trust_post", "show_body_gated", "http_resp_buf", "p384_body_kind",
+          "p384_body_deny", "tp_ovr_armed", "tp_override", "tp_ovr_key", "ts_state", "dos_write",
+          "p384_print_verdict", "p384_name_ok", "net_initialized"]
+
+
+class PRig(D.Rig):
+    """The driver suite's rig with the policy suite's DOS stand-in."""
+
+    def setup_stub(self):
+        d = tempfile.mkdtemp(prefix="p384pol-")
+        open(os.path.join(d, "policystub_syms.inc"), "w").write(
+            "dos_len = $%04X\ndos_cnt = $%04X\nuci_status_len = $%04X\nuci_status_buf = $%04X\n" % (
+                self.L("dos_len"), self.L("dos_cnt"), self.L("uci_status_len"), self.L("uci_status_buf")))
+        subprocess.run(["ca65", "-I", d, os.path.join(STUBDIR, "policystub.s"), "-o", os.path.join(d, "p.o")],
+                       check=True)
+        subprocess.run(["ld65", "-C", os.path.join(STUBDIR, "policystub.cfg"), os.path.join(d, "p.o"),
+                        "-o", os.path.join(d, "p.bin"), "-Ln", os.path.join(d, "p.lbl")], check=True, cwd=d)
+        lab = {}
+        for ln in open(os.path.join(d, "p.lbl")):
+            p = ln.split()
+            if len(p) == 3 and p[0] == "al":
+                lab[p[2].lstrip(".")] = int(p[1], 16)
+        code = open(os.path.join(d, "p.bin"), "rb").read()
+        code2 = open(os.path.join(d, "s2.bin"), "rb").read()
+        base = lab["s_chr"]
+        assert base + len(code) <= 0xB100 and base >= 0xAF4A, "stub does not fit the dead hole"
+        self.st = {k: v for k, v in lab.items() if k.startswith("st_")}
+        self.wr(base, code)
+        self.wr(lab["s_write"], code2)
+        for real, mine in (("dos_open", "s_open"), ("dos_close", "s_close"), ("dos_seek", "s_seek"),
+                           ("dos_read", "s_read"), ("dos_write", "s_write"), ("dos_gettime", "s_time")):
+            a = lab[mine]
+            self.wr(self.L(real), bytes([0x4C, a & 255, a >> 8]))
+        # scripted GETIN: ldx idx / inx / stx idx / lda keys-1,x / rts  (A = 0: no key)
+        self.wr(KEYCODE, bytes([0xAE, KEYIDX & 255, KEYIDX >> 8, 0xE8, 0x8E, KEYIDX & 255, KEYIDX >> 8,
+                                0xBD, (KEYS - 1) & 255, (KEYS - 1) >> 8, 0x60]))
+        self.wr(0x032A, [KEYCODE & 255, KEYCODE >> 8])
+        self.wr(CLRSCR, bytes([0xA9, 0x93, 0x20, 0xD2, 0xFF, 0x60]))
+
+    # ---- store files ----
+    def put_store(self, letter, data):
+        i = ord(letter) - ord("A")
+        if data is None:
+            self.wr(self.st["st_slen"] + 2 * i, [0, 0])
+            return
+        self.reu_put((STORE_BANK << 16) + 0x1000 * i, data)
+        self.wr(self.st["st_slen"] + 2 * i, [len(data) & 255, len(data) >> 8])
+
+    def get_store(self, letter):
+        i = ord(letter) - ord("A")
+        n = int.from_bytes(self.rd(self.st["st_slen"] + 2 * i, 2), "little")
+        return self.reu_get((STORE_BANK << 16) + 0x1000 * i, n) if n else None
+
+    def keys(self, ks):
+        self.wr(KEYIDX, [0])
+        self.wr(KEYS, bytes(ks) + bytes(16 - len(ks)))
+
+    def keys_used(self):
+        return self.rd(KEYIDX, 1)[0]
+
+    def clear(self):
+        jsr(self.s.tr, CLRSCR, timeout=30.0)
+        self.wr(0x0400, b"\x20" * 1000)
+
+
+def text(s):
+    """The screen as one string, rows trimmed and joined by '|'."""
+    rows = D.screen(s).split("\n")
+    return "|".join(r.rstrip() for r in rows).rstrip("|")
+
+
+def rec_of(blob, host):
+    if blob is None:
+        return None
+    _, recs = TS.decode(blob)
+    for r in recs:
+        if r.key == TS.host_key(host):
+            return r
+    return None
+
+
+class Out:
+    pass
+
+
+def play(R, *, host=HOST, leaf=None, store=None, armed=False, module="ok", clk=0, file="good", stash=True,
+         keys=(), connected=None, body=True, hook=True, status_hint=None):
+    """One dial's tail. store: None (absent) / 'match' / 'other' (a record for `host`);
+    module: 'ok' / 'fail' (the fake P-384 module's verdict); file: good / missing / badring;
+    connected: tls_reached_connected (default: 1 unless the store holds another key).
+    Returns an Out."""
+    s = R.s
+    der = leaf if leaf is not None else D.leaf(HOST)
+    want_got = D.tp_of(der)
+    # ---- the machine ----
+    R.real_module()
+    R.wr(R.slot[0], R.pristine)
+    R.wr(R.L("p384_verifier_slot"), [P256])
+    for n in ("st_open", "st_nbin", "st_nclose", "st_fail_open", "st_swrites", "st_nmkdir", "st_nstore"):
+        R.sset(n, 0)
+    R.sset("st_fail_open", 1 if file == "missing" else 0)
+    R.wr(R.st["st_clock"], D.CLOCK_OK)
+    R.use_file()
+    if module in ("ok", "fail"):
+        blob = R.fake_module(module == "ok")
+        if file == "badring":
+            b = bytearray(blob)
+            b[R.recs[0]["off"] + 700] ^= 0x10
+            blob = bytes(b)
+        R.serve(blob)
+    elif file == "badring":
+        b = bytearray(R.file)
+        b[R.recs[0]["off"] + 700] ^= 0x10
+        R.serve(bytes(b))
+    if R.prod == "comb":
+        R.wr(R.L("p384_need_pre"), [0])
+    if store is None:
+        R.put_store("A", None)
+    else:
+        spki = want_got if store == "match" else OTHER_SPKI
+        R.put_store("A", TS.encode(1, [TS.Record.for_host(host, spki, mode=TS.MODE_TOFU)]))
+    R.put_store("B", None)
+    h = host.encode()
+    s.wr(R.L("tls_hostname"), h + b"\x00")
+    s.wr(R.L("tls_hostname_len"), [len(h)])
+    s.wr(R.L("tp_ovr_armed"), [1 if armed else 0])
+    if armed:
+        s.wr(R.L("tp_override"), want_got)
+        s.wr(R.L("tp_ovr_key"), TS.host_key(host))
+    s.wr(R.L("net_initialized"), [1])
+    s.wr(R.L("tls_reached_connected"), [0])
+    s.wr(R.L("cert_pin_status"), [0])
+    s.wr(R.L("p384_body_deny"), [0])
+    s.wr(R.L("p384_body_kind"), [BK_NONE])
+    s.wr(R.L("http_resp_buf"), TYPED + b"\x00")
+    R.clear()
+    R.keys(keys)
+    # ---- the dial: trust_pre, the hook, the response ----
+    a, p = s.call("trust_pre", timeout=300.0)
+    assert not (p & 1), "trust_pre refused to dial: " + text(s)
+    if hook:
+        h2 = D_hook(R, der, host)
+    else:
+        h2 = dict(status=s.rd(R.L("cert_pin_status"), 1)[0])
+    status = h2["status"]
+    s.wr(R.L("tls_reached_connected"), [1 if (connected if connected is not None else status != 0x80) else 0])
+    if not stash:
+        s.wr(R.L("p384_stash_len"), [0, 0])
+    if clk:
+        R.wr(R.st["st_clock"], b"2000/01/01 00:00:00")       # before the build date: dates skipped
+    if body:
+        s.wr(R.L("http_resp_buf"), BODY + b"\x00")
+        s.wr(R.L("p384_body_kind"), [BK_PRINT])
+    border0 = 0x02
+    s.wr(0xD020, [border0])
+    t0 = text(s)
+    s.wr(R.L("p384_verdict"), [0x77, 0x77, 0x77, 0x77])    # nothing may survive from an earlier case
+    try:
+        a, p = s.call("https_finish", timeout=D.FAST_TIMEOUT)
+    except Exception as e:                                  # noqa: BLE001
+        R.T.check(False, f"WATCHDOG: https_finish returned ({type(e).__name__})", "a key the script did not supply?")
+        raise D.Abort()
+    o = Out()
+    o.status = status
+    o.screen = text(s)
+    o.pre = t0
+    o.carry = p & 1
+    v = s.rd(R.L("p384_verdict"), 4)
+    o.verdict, o.reason, o.anchor, o.clockf = v
+    o.body = BODY.decode() in o.screen
+    o.typed = TYPED.decode() in o.screen
+    o.sa = R.get_store("A")
+    o.sb = R.get_store("B")
+    o.written = R.sget("st_swrites")
+    o.rec = rec_of(o.sb if o.sb is not None else o.sa, host) if o.written else None
+    o.keys_used = R.keys_used()
+    o.armed = s.rd(R.L("tp_ovr_armed"), 1)[0]
+    o.override = s.rd(R.L("tp_override"), 32)
+    o.nbin = R.sget("st_nbin")
+    o.latch = R.latch()
+    o.slot_ok = R.slot_ok()
+    o.border = s.rd(0xD020, 1)[0] & 0x0F        # (the high nibble reads back as 1s)
+    o.deny = s.rd(R.L("p384_body_deny"), 1)[0]
+    o.want_got = want_got
+    if os.environ.get("P384_POLICY_SHOW"):
+        print("    | " + o.screen.replace("|", "\n    | "))
+    return o
+
+
+def D_hook(R, der, host):
+    """The real trust hook, as x509_extract_pubkey's success exit calls it, with the state
+    trust_pre left (tp_mode, ts_rec, tp_ovr_*): D.run_hook minus the parts it injects."""
+    s, L = R.s, R.L
+    i = der.find(D.SPKI_PREFIX)
+    assert i >= 0
+    cb = L("cert_buf")
+    s.wr(cb, der)
+    s.wr(L("cert_data_ptr"), [cb & 255, cb >> 8])
+    s.wr(L("cert_data_len_lo"), [len(der) & 255])
+    s.wr(L("cert_data_len_hi"), [len(der) >> 8])
+    q = cb + i + 59
+    s.wr(L("zp_ptr"), [q & 255, q >> 8])
+    s.wr(L("ecdsa_curve_id"), [0])
+    s.wr(L("p384_name_ok"), [1])                            # a stale value: the hook must reset it
+    a, p = s.call("cert_pin_check", timeout=600.0)
+    return dict(carry=p & 1, status=s.rd(L("cert_pin_status"), 1)[0])
+
+
+def has(o, *needles):
+    return all(n in o.screen for n in needles)
+
+
+def post(R, T, tag, o, *, latch=True):
+    if latch:
+        T.check(o.latch == P256 and o.slot_ok, f"{tag}: latch P256 and the slot is the pristine P-256 image",
+                f"latch ${o.latch:02X}, slot_ok {o.slot_ok}")
+
+
+# =============================================================================
+def case_first(R, T):
+    print(f"\n[F] first use ({R.prod})")
+    ACH = "CHAIN OK LETSENCRYPT YE2"
+    nv = "CA NOT VERIFIED. TRUST THIS KEY? Y/N"
+
+    # --- CHAIN OK ---
+    for tag, kw, clock in (("CHAIN OK", {}, False), ("CHAIN OK + clock not set", dict(clk=1), True)):
+        o = play(R, **kw)
+        T.check(o.status == 2 and o.verdict == PV_OK, f"{tag}: first use, verdict OK", f"{o.status}/{o.verdict}")
+        T.check((ACH + " CLOCK NOT SET" in o.screen) if clock else (ACH in o.screen and "CLOCK NOT SET" not in o.screen),
+                f"{tag}: the screen says '{ACH}'" + (" + CLOCK NOT SET" if clock else ""), o.screen)
+        T.check(o.keys_used == 0 and "Y/N" not in o.screen, f"{tag}: no question asked")
+        T.check(o.rec is not None and o.rec.spki == o.want_got and o.rec.mode == TS.MODE_TOFU,
+                f"{tag}: the key is recorded (TOFU, this leaf's SPKI hash)")
+        T.check(o.body and o.deny == 0, f"{tag}: the body is shown")
+        post(R, T, tag, o)
+
+    # --- CHAIN FAIL ---
+    o = play(R, module="fail")
+    T.check(o.verdict == PV_FAIL and has(o, "CHAIN FAIL 70") and "CHAIN OK" not in o.screen,
+            "CHAIN FAIL: the screen says CHAIN FAIL 70", o.screen)
+    T.check(o.written == 0 and o.rec is None and o.sa is None and o.sb is None, "CHAIN FAIL: nothing recorded (no store write)")
+    T.check(not o.body and o.deny == 1, "CHAIN FAIL: the body never appears")
+    T.check(o.keys_used == 0 and "TRUST THIS KEY" not in o.screen and has(o, "KEY NOT RECORDED"),
+            "CHAIN FAIL: no question, 'KEY NOT RECORDED'")
+    post(R, T, "CHAIN FAIL", o)
+
+    # --- NOT CHECKED, every cause x every key ---
+    causes = (("issuer not pinned", dict(leaf=D.leaf("letsencrypt.org"), host="letsencrypt.org", module=None), 0x42),
+              ("no verifier file", dict(file="missing"), 0x60),
+              ("bad ring hash", dict(file="badring"), 0x62),
+              ("no stash", dict(stash=False), 0x41))
+    for cname, kw, reason in causes:
+        for kname, key in (("Y", Y), ("N", N), ("RETURN", RET), ("other key", OTHER)):
+            tag = f"NOT CHECKED ({cname}), key {kname}"
+            h = kw.get("host", HOST)
+            o = play(R, keys=[key], **kw)
+            T.check(o.verdict == PV_NC and o.reason == reason, f"{tag}: verdict NOT CHECKED, reason ${reason:02X}",
+                    f"{o.verdict}/{o.reason:02X}")
+            T.check(nv in o.screen and "CHAIN" not in o.screen, f"{tag}: the screen says '{nv}'", o.screen)
+            T.check(o.keys_used == 1, f"{tag}: one key consumed")
+            if key == Y:
+                T.check(o.rec is not None and o.rec.spki == o.want_got and o.rec.mode == TS.MODE_TOFU and o.body,
+                        f"{tag}: recorded and the body is shown")
+            else:
+                T.check(o.written == 0 and o.rec is None and not o.body and o.deny == 1 and has(o, "KEY NOT RECORDED"),
+                        f"{tag}: default N: nothing recorded, no body")
+            post(R, T, tag, o)
+    # a leftover verdict does not leak into the next dial: a FAIL, then an OK on the same boot
+    o = play(R, module="fail")
+    o2 = play(R)
+    T.check(o.verdict == PV_FAIL and o2.verdict == PV_OK and o2.rec is not None and o2.body,
+            "a CHAIN FAIL, then a redial that is OK: the second does not inherit the first's verdict, and records")
+
+
+def case_match(R, T):
+    print(f"\n[M] stored key matches ({R.prod})")
+    o = play(R, store="match", module="fail")        # a module that would FAIL: it must never be consulted
+    T.check(o.status == 1 and o.verdict == PV_NONE, "stored match: hook MATCH, no verdict", f"{o.status}/{o.verdict}")
+    T.check(o.nbin == 0, "stored match: the verifier file is never opened")
+    T.check(o.written == 0 and o.sb is None, "stored match: nothing written")
+    T.check(o.body and o.deny == 0 and o.keys_used == 0, "stored match: the body is shown, no question")
+    T.check("CHAIN" not in o.screen and "CA NOT VERIFIED" not in o.screen, "stored match: no chain text on the screen", o.screen)
+    T.check(has(o, "TRUST: KNOWN KEY"), "stored match: 'TRUST: KNOWN KEY' (unchanged from master)")
+    post(R, T, "stored match", o)
+    o = play(R, module="fail")                         # FAIL first ...
+    o2 = play(R, store="match", module="fail")         # ... then a match: no leftover FAIL
+    T.check(o.verdict == PV_FAIL and o2.verdict == PV_NONE and o2.body and "CHAIN FAIL" not in o2.screen,
+            "a CHAIN FAIL, then a stored match: no verdict inherited, body shown")
+
+
+def case_changed(R, T):
+    print(f"\n[C] key changed ({R.prod})")
+    AC = "NEW KEY IS CA-SIGNED. ACCEPT? Y/N"
+    nvq = "CA NOT VERIFIED. ACCEPT? Y/N"
+    # CHAIN OK: the new key is CA-signed
+    for kname, ks in (("Y", [Y]), ("N", [N, N]), ("RETURN", [RET, N]), ("other", [OTHER, N])):
+        tag = f"CHANGED + CHAIN OK, key {kname}"
+        o = play(R, store="other", keys=ks, body=False)
+        T.check(o.status == 0x80 and o.verdict == PV_OK, f"{tag}: hook CHANGED, verdict OK", f"{o.status:02X}/{o.verdict}")
+        T.check(has(o, "CHAIN OK LETSENCRYPT YE2", AC), f"{tag}: '{AC}' under the CHAIN OK line", o.screen)
+        T.check("SERVER KEY" in o.screen, f"{tag}: the server's hash is shown (as on master)")
+        if kname == "Y":
+            T.check(o.armed == 1 and o.override == o.want_got and has(o, "ACCEPT ARMED: G, SAME HOST") and o.keys_used == 1,
+                    f"{tag}: accept armed for exactly the shown hash; no further question")
+        else:
+            T.check(o.armed == 0 and has(o, "CONTINUE UNPINNED? Y/N") and o.keys_used == 2,
+                    f"{tag}: default N: not armed; then CONTINUE UNPINNED? asked")
+        T.check(o.written == 0 and o.sb is None and not o.body,
+                f"{tag}: nothing recorded now (the redial records), no body")
+        T.check("SERVER VERIFIED" not in o.screen and "VERIFIED" not in o.screen.replace("NOT VERIFIED", ""),
+                f"{tag}: nothing claims the server was verified")
+        post(R, T, tag, o)
+    o = play(R, store="other", keys=[N, N], body=False, clk=1)
+    T.check(has(o, "CHAIN OK LETSENCRYPT YE2 CLOCK NOT SET", AC), "CHANGED + CHAIN OK + clock not set: CLOCK NOT SET shown too", o.screen)
+    # NOT CHECKED
+    for cname, kw, reason in (("issuer not pinned", dict(leaf=D.leaf("letsencrypt.org"), host="letsencrypt.org", module=None), 0x42),
+                              ("no verifier file", dict(file="missing"), 0x60),
+                              ("bad ring hash", dict(file="badring"), 0x62),
+                              ("no stash", dict(stash=False), 0x41)):
+        for kname, ks in (("Y", [Y]), ("N", [N, N]), ("RETURN", [RET, N])):
+            if cname != "issuer not pinned" and kname == "RETURN":
+                continue
+            tag = f"CHANGED + NOT CHECKED ({cname}), key {kname}"
+            o = play(R, store="other", keys=ks, body=False, **kw)
+            T.check(o.verdict == PV_NC and o.reason == reason, f"{tag}: verdict NOT CHECKED ${reason:02X}", f"{o.verdict}/{o.reason:02X}")
+            T.check(has(o, nvq) and "CHAIN" not in o.screen, f"{tag}: '{nvq}'", o.screen)
+            if kname == "Y":
+                T.check(o.armed == 1 and o.override == o.want_got, f"{tag}: armed")
+            else:
+                T.check(o.armed == 0 and has(o, "CONTINUE UNPINNED? Y/N"), f"{tag}: default N: not armed")
+            post(R, T, tag, o)
+    # CHAIN FAIL: no accept option
+    o = play(R, store="other", module="fail", keys=[Y, N], body=False)
+    T.check(o.verdict == PV_FAIL and has(o, "CHAIN FAIL 70") and "ACCEPT?" not in o.screen and "ACCEPT ON RETRY" not in o.screen,
+            "CHANGED + CHAIN FAIL: no accept question", o.screen)
+    T.check(o.armed == 0 and o.keys_used == 1 and has(o, "CONTINUE UNPINNED? Y/N"),
+            "CHANGED + CHAIN FAIL: a Y typed at the next question (CONTINUE UNPINNED? ...) is not an accept; nothing armed")
+    # name mismatch (the leaf is for another host)
+    o = play(R, store="other", host="bank.example", keys=[Y, N], body=False)
+    T.check(o.verdict == PV_NC and o.reason == 0x66 and has(o, "CERTIFICATE NOT FOR THIS HOST") and "ACCEPT?" not in o.screen,
+            "CHANGED + wrong name: 'CERTIFICATE NOT FOR THIS HOST', no accept question", o.screen)
+    T.check(o.armed == 0 and o.nbin == 0, "CHANGED + wrong name: nothing armed, the verifier file never opened")
+    post(R, T, "CHANGED + wrong name", o)
+
+
+def case_accept(R, T):
+    print(f"\n[A] armed accept: the redial that records ({R.prod})")
+    o = play(R, store="other", armed=True, module="fail")      # a failing module is never asked
+    T.check(o.status == 3, "armed accept: the hook says ACCEPT", f"{o.status:02X}")
+    T.check(o.nbin == 0 and o.verdict == PV_NONE, "armed accept: no second check (the verifier file is never opened)")
+    T.check(o.rec is not None and o.rec.spki == o.want_got and o.rec.mode == TS.MODE_ACCEPTED and o.body,
+            "armed accept: recorded exactly as on master (ACCEPTED), body shown")
+    T.check(o.keys_used == 0 and "CHAIN" not in o.screen, "armed accept: no question, no chain text", o.screen)
+    post(R, T, "armed accept", o)
+
+
+def case_errors(R, T):
+    print(f"\n[E] error exits and the border ({R.prod})")
+    # a dial that never got a response: the typed path sits in http_resp_buf
+    o = play(R, body=False, connected=0, hook=False)
+    T.check(not o.typed and not o.body, "no response (handshake never ran): the typed path is not printed as a body", o.screen)
+    o = play(R, body=False)                                    # handshake completed, request failed: no response
+    T.check(o.verdict == PV_OK and o.rec is not None and not o.typed and not o.body,
+            "handshake completed, no response: the key is recorded, the typed path is not printed as a body", o.screen)
+    o = play(R, body=False, module="fail")
+    T.check(not o.typed and not o.body, "CHAIN FAIL with no response: nothing printed as a body")
+    # the border colour the screen had before the check is the one after it
+    for tag, kw in (("CHAIN OK", {}), ("CHAIN FAIL", dict(module="fail"))):
+        o = play(R, **kw)
+        T.check(o.border == 0x02, f"{tag}: the border is back to the colour it had before the check ($02, not the constant)",
+                f"${o.border:02X}")
+    o = play(R, store="match")
+    T.check(o.border == 0x02, "stored match: the border is untouched")
+
+
+# =============================================================================
+def run(prod, T, only):
+    if not os.environ.get("C64_SKIP_BUILD") and not os.environ.get("P384_TEST_BUILD_DIR"):
+        D.build(prod)
+    have = set()
+    for line in open(D.tm.LABELS_PATH):
+        p = line.split()
+        if len(p) >= 3:
+            have.add(p[2].lstrip("."))
+    need = D.NEEDED + NEEDED + (["p384_stashed", "p384_need_pre", "p384_stash_pristine"] if prod == "comb" else [])
+    missing = [n for n in need if n not in have]
+    if missing:
+        T.check(False, "this build has the step-5 symbols", "missing: " + ", ".join(missing))
+        return
+    with Session(prg=D.PRG) as s:
+        try:
+            R = PRig(s, T, prod)
+            s.call("sqtab_init")
+            if "F" in only:
+                case_first(R, T)
+            if "M" in only:
+                case_match(R, T)
+            if "C" in only:
+                case_changed(R, T)
+            if "A" in only:
+                case_accept(R, T)
+            if "E" in only:
+                case_errors(R, T)
+        except D.Abort:
+            print("  (the VICE session is unusable after a call that never returned; this product's run ends here)")
+
+
+def main():
+    os.chdir(ROOT)
+    which = "both"
+    if "--product" in sys.argv:
+        which = sys.argv[sys.argv.index("--product") + 1]
+    only = set("FMCAE")
+    if "--only" in sys.argv:
+        only = set(sys.argv[sys.argv.index("--only") + 1].replace(",", ""))
+    prods = ["onchip", "comb"] if which == "both" else [which]
+    if (os.environ.get("C64_SKIP_BUILD") or os.environ.get("P384_TEST_BUILD_DIR")) and len(prods) != 1:
+        sys.exit("a reused build is ONE product: pass --product onchip or comb")
+    tp = tf = 0
+    for prod in prods:
+        T = Tally()
+        run(prod, T, only)
+        print(f"\n{prod}: {T.passed} passed, {T.failed} failed")
+        tp += T.passed
+        tf += T.failed
+    sys.exit(verdict(tp, tf, certifies="the P-384 chain check's trust policy (step 5)"))
+
+
+if __name__ == "__main__":
+    main()
