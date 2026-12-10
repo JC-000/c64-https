@@ -27,6 +27,7 @@ PROBLEM, not a kill (same rule as mutate_p384_driver.py).
   no-wipe            a denied body leaves its length and kind in place
   no-fail-offer      first use + CHAIN FAIL is a dead end again (no CONTINUE UNPINNED? question)
   offer-on-nc        first use + NOT CHECKED N also asks CONTINUE UNPINNED?
+  bare-name          the verifier file is opened by its bare name, not TRUST_STORE_DIR/<name>
   (downgrade rule, commit 6:)
   downgrade-nc       a CA-verified record's key change offers accept on NOT CHECKED
   flag-not-set       a CHAIN OK record is stored without the CA-verified flag
@@ -131,6 +132,10 @@ MUTANTS = {
         "        bne @n\n        jmp tp_ask_unpinned\n@n:     sec\n",
         "        nop\n        nop\n        jmp tp_ask_unpinned\n@n:     sec\n",
         "F", TP),
+    "bare-name": (
+        '    return store_dir.rstrip("/") + "/" + name\n',
+        '    return name\n',
+        "F", "tools/p384_verifiers.py"),
     "downgrade-nc": (
         "        and #TS_F_CHAINED\n        beq @plain\n",
         "        and #TS_F_CHAINED\n        bne @plain\n",

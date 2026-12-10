@@ -94,6 +94,7 @@ class PRig(D.Rig):
         self.st = {k: v for k, v in lab.items() if k.startswith("st_")}
         self.wr(base, code)
         self.wr(lab["s_write"], code2)
+        self.install_namecheck(d, lab)
         for real, mine in (("dos_open", "s_open"), ("dos_close", "s_close"), ("dos_seek", "s_seek"),
                            ("dos_read", "s_read"), ("dos_write", "s_write"), ("dos_gettime", "s_time")):
             a = lab[mine]

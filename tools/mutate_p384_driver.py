@@ -5,6 +5,7 @@ Nine one-edit mutants of src/p384_driver.s and src/cert_pin.s, each built in a P
 working tree (uci-onchip) and run through the driver suite; every one must turn
 the suite red, and the unmutated copy (control) must stay green:
 
+  bare-name     the verifier file is opened by its bare name, not TRUST_STORE_DIR/<name>
   ring-hash     the ring image is not hashed before it runs
   p384-hash     the P-384 slot image is not hashed in place
   restore-hash  the restored slot is not hashed
@@ -81,6 +82,10 @@ MUTANTS = {
         "        jsr x509_verify_hostname        ; C=0 matched; clobbers A,X,Y,zp_ptr,der_len and\n",
         "        clc\n",
         "G", CP),
+    "bare-name": (
+        '    return store_dir.rstrip("/") + "/" + name\n',
+        '    return name\n',
+        "N", "tools/p384_verifiers.py"),
     "restore-nohash-comb": (
         "        jsr p_setslot\n        jsr p_hash\n.else\n        ldx #REC_P256\n",
         "        jsr p_setslot\n        clc\n.else\n        ldx #REC_P256\n",

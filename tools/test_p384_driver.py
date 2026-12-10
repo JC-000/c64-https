@@ -42,6 +42,7 @@ Env:    C64_SKIP_BUILD=1 reuses build/ (one product); P384_TEST_BUILD_DIR points
 import hashlib
 import json
 import os
+import re
 import pathlib
 import subprocess
 import sys
@@ -69,7 +70,7 @@ VERSION = "0.6.1"
 
 P256, EMPTY, P384L = 0xA5, 0x00, 0x5A
 PV_NONE, PV_OK, PV_FAIL, PV_NC = 0, 1, 2, 3
-STUB_ADDR = 0xAF60
+STUB_ADDR = 0xAF4A
 STATE = 0x0340
 REUX = 0x03D0                   # the REU helper's code
 MARK = 0x03EE
@@ -181,7 +182,7 @@ class Rig:
         subprocess.run(["ca65", "-I", d, os.path.join(STUBDIR, "dosstub.s"), "-o", os.path.join(d, "s.o")],
                        check=True)
         subprocess.run(["ld65", "-C", os.path.join(STUBDIR, "dosstub.cfg"), os.path.join(d, "s.o"),
-                        "-o", os.path.join(d, "s.bin"), "-Ln", os.path.join(d, "s.lbl")], check=True)
+                        "-o", os.path.join(d, "s.bin"), "-Ln", os.path.join(d, "s.lbl")], check=True, cwd=d)
         code = open(os.path.join(d, "s.bin"), "rb").read()
         lab = {}
         for ln in open(os.path.join(d, "s.lbl")):
@@ -192,10 +193,25 @@ class Rig:
         self.stub_len = len(code)
         self.st = {k: v for k, v in lab.items() if k.startswith("st_")}
         self.wr(STUB_ADDR, code)
+        self.install_namecheck(d, lab)
         for real, mine in (("dos_open", "s_open"), ("dos_close", "s_close"), ("dos_seek", "s_seek"),
                            ("dos_read", "s_read"), ("dos_gettime", "s_time")):
             a = lab[mine]
             self.wr(self.L(real), bytes([0x4C, a & 255, a >> 8]))
+
+    def want_path(self):
+        """The ONE name the stand-in serves the verifier file for: the store folder the build gives
+        TRUSTED-HOSTS.A/.B (build/https_host.inc, the string the store compiles) + '/' + the file name.
+        Any other name is 'not found', as on the device (a bare name is looked up in the current dir)."""
+        sd = re.search(r'TRUST_STORE_DIR_STR "([^"]*)"', open(os.path.join(BUILD, "https_host.inc")).read()).group(1)
+        return (sd + "/" + self.fname).encode() + b"\x00"
+
+    def install_namecheck(self, d, lab):
+        """The stub's name check (CODE3: $0200, the BASIC input buffer) and the expected full path."""
+        self.wr(0x0200, open(os.path.join(d, "s3.bin"), "rb").read())
+        w = self.want_path()
+        assert len(w) <= 64, w
+        self.wr(lab["st_want"], w)
 
     def sget(self, name, n=1):
         v = self.rd(self.st[name], n)
