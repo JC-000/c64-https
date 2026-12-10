@@ -269,7 +269,9 @@ def answer_prompt(run, prompt_id: str, key: str, budget: float, what: str) -> bo
     once. A check either way: a question that never comes is a failure, not a hang."""
     end = time.monotonic() + budget
     while time.monotonic() < end:
-        if open_prompt(decode_screen(bytes(run.client.read_mem(0x0400, 1000)))) == prompt_id:
+        rows = decode_screen(bytes(run.client.read_mem(0x0400, 1000)))
+        if open_prompt(rows) == prompt_id:
+            run.seen += "\n" + screen_text(rows)   # the screen that asked is evidence too: keys() may scroll it away
             run.keys(key)
             run.check(True, f"{what}: asked {prompt_id}, answered {key!r}")
             return True
