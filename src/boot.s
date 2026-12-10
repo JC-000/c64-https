@@ -41,7 +41,7 @@ SINK_PROBE = 1
 .endif
 .ifdef P384_CHAIN
         .import p384_gate, p384_slot_check, p384_chain_check
-        .import p384_body_kind, p384_body_deny
+        .import p384_body_kind, p384_body_deny, p384_dial_reset
 .ifdef USE_NISTCURVES_COMB
         .import p384_stash_pristine, p384_note_skip
 .endif
@@ -746,6 +746,7 @@ https_redial:                   ; trust_post's one-fetch UNPINNED retry
 .ifdef P384_CHAIN
         lda #BK_NONE            ; this dial has shown no response yet
         sta p384_body_kind
+        jsr p384_dial_reset     ; and no stash / verdict of an earlier dial
 .endif
 .endif
         ; --- DNS resolve (UCI: stages the name for TCP_CONNECT) ---

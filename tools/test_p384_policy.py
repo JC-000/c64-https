@@ -24,10 +24,12 @@ scripted keys the policy consumed, and the latch.
   [A] armed accept   the redial that records an accepted key: no second check
   [D] downgrade      a record written under CHAIN OK carries TS_F_CHAINED; its key change
                      offers accept only on CHAIN OK (NOT CHECKED: 'PREVIOUS KEY WAS CA-VERIFIED')
+  [R] redial state   a redial / dial that fails before its ServerHello does not re-check a
+                     consumed stash; the per-dial reset; UNPINNED is never checked
   [E] error exits    no response -> the typed path is never printed as a body;
                      the border colour is the one the screen had before the check
 
-Usage:  python3 tools/test_p384_policy.py [--product onchip|comb|both] [--only F,M,C,A,D,E]
+Usage:  python3 tools/test_p384_policy.py [--product onchip|comb|both] [--only F,M,C,A,D,R,E]
 Env:    C64_SKIP_BUILD=1 reuses build/ (one product); P384_TEST_BUILD_DIR points at
         another build dir (mutant runs, tools/mutate_p384_policy.py).
 """
@@ -144,7 +146,7 @@ class Out:
 
 
 def play(R, *, host=HOST, leaf=None, store=None, sflags=0, armed=False, module="ok", clk=0, file="good", stash=True,
-         keys=(), connected=None, body=True, hook=True, status_hint=None):
+         keys=(), connected=None, body=True, hook=True, status_hint=None, unpinned=False, dns_fail=False):
     """One dial's tail. store: None (absent) / 'match' / 'other' (a record for `host`);
     module: 'ok' / 'fail' (the fake P-384 module's verdict); file: good / missing / badring;
     connected: tls_reached_connected (default: 1 unless the store holds another key).
@@ -211,6 +213,10 @@ def play(R, *, host=HOST, leaf=None, store=None, sflags=0, armed=False, module="
     if body:
         s.wr(R.L("http_resp_buf"), BODY + b"\x00")
         s.wr(R.L("p384_body_kind"), [BK_PRINT])
+    if unpinned:
+        s.wr(R.L("tp_mode"), [4])                           # TP_M_UNPINNED, as the operator's override leaves it
+    if dns_fail:                                            # the redial arm's DNS step fails: no network at all
+        s.wr(R.L("net_dns_resolve"), bytes([0x38, 0x60]))   # sec / rts
     border0 = 0x02
     s.wr(0xD020, [border0])
     t0 = text(s)
@@ -241,6 +247,8 @@ def play(R, *, host=HOST, leaf=None, store=None, sflags=0, armed=False, module="
     o.slot_ok = R.slot_ok()
     o.border = s.rd(0xD020, 1)[0] & 0x0F        # (the high nibble reads back as 1s)
     o.deny = s.rd(R.L("p384_body_deny"), 1)[0]
+    o.stash = s.rd(R.L("p384_stash_len"), 2)
+    o.name_ok = s.rd(R.L("p384_name_ok"), 1)[0]
     o.want_got = want_got
     if os.environ.get("P384_POLICY_SHOW"):
         print("    | " + o.screen.replace("|", "\n    | "))
@@ -448,6 +456,55 @@ def case_downgrade(R, T):
     T.check(o.rec is not None and o.rec.flags == CHAINED, "first use under CHAIN OK writes the flagged record")
 
 
+def redial_only(R):
+    """The real https_redial arm with DNS failing: nothing dialled, so no ServerHello and no
+    cert_pin_hs_keys; its tail is the real https_finish."""
+    s = R.s
+    s.wr(R.L("net_dns_resolve"), bytes([0x38, 0x60]))
+    R.clear()
+    R.keys([N])
+    s.call("https_redial", timeout=D.FAST_TIMEOUT)
+    return s.rd(R.L("p384_verdict"), 4)[0], text(s)
+
+
+def case_redial(R, T):
+    print(f"\n[R] per-dial state: a redial that fails before its ServerHello ({R.prod})")
+    # KEY CHANGED + right name (the check runs, the policy asks), then N to the accept and Y to
+    # CONTINUE UNPINNED: trust_post returns C=0 and the REAL boot.s redial arm runs; its DNS fails.
+    o = play(R, store="other", keys=[N, Y], body=False, dns_fail=True)
+    T.check(has(o, "UNPINNED"), "CHANGED, N, Y: the unpinned redial ran (its banner is on the screen)", o.screen)
+    T.check(o.verdict == PV_NONE,
+            "after the failed redial: no verdict (the stale CHANGED leaf was not checked a second time)",
+            f"verdict {o.verdict} reason {o.reason:02X}")
+    T.check(o.verdict == PV_NONE and "CHAIN" not in o.screen.split("UNPINNED", 1)[-1],
+            "after the failed redial: no CHAIN text from a second check", o.screen)
+    T.check(o.stash == bytes(2) and o.name_ok == 0, "the run consumed the stash length and the name verdict")
+    # FIRST, recorded; then a dial that fails before its ServerHello
+    o = play(R)
+    T.check(o.rec is not None and o.stash == bytes(2) and o.name_ok == 0,
+            "first use: the stash length and the name verdict are consumed by the check")
+    v, scr = redial_only(R)
+    T.check(v == PV_NONE and "CHAIN" not in scr and "CA NOT VERIFIED" not in scr,
+            "FIRST, then a redial that fails before its ServerHello: no check, no verdict", f"verdict {v}: {scr}")
+    # the reset itself, on a dirty state
+    s = R.s
+    s.wr(R.L("p384_stash_len"), [0x34, 0x02])
+    s.wr(R.L("p384_name_ok"), [1])
+    s.wr(R.L("cert_pin_status"), [0x80])
+    s.wr(R.L("p384_verdict"), [3, 0x42, 1, 1])
+    s.call("p384_dial_reset")
+    T.check(s.rd(R.L("p384_stash_len"), 2) == bytes(2) and s.rd(R.L("p384_name_ok"), 1)[0] == 0
+            and s.rd(R.L("cert_pin_status"), 1)[0] == 0 and s.rd(R.L("p384_verdict"), 4) == bytes(4),
+            "p384_dial_reset clears the stash length, name verdict, hook status and the outputs")
+    tc = s.rd(R.L("tls_connect"), 40)
+    j = bytes([0x20, R.L("p384_dial_reset") & 255, R.L("p384_dial_reset") >> 8])
+    T.check(j in tc, "tls_connect (the trampolines' entry) runs the reset before any network activity")
+    # an operator override is never checked
+    o = play(R, unpinned=True)
+    T.check(o.verdict == PV_NONE and o.nbin == 0 and o.written == 0 and "CHAIN" not in o.screen and o.body,
+            "UNPINNED: the check never runs (verifier file untouched), nothing recorded, body shown", o.screen)
+
+
 def case_errors(R, T):
     print(f"\n[E] error exits and the border ({R.prod})")
     # a dial that never got a response: the typed path sits in http_resp_buf
@@ -495,6 +552,8 @@ def run(prod, T, only):
                 case_accept(R, T)
             if "D" in only:
                 case_downgrade(R, T)
+            if "R" in only:
+                case_redial(R, T)
             if "E" in only:
                 case_errors(R, T)
         except D.Abort:
@@ -506,7 +565,7 @@ def main():
     which = "both"
     if "--product" in sys.argv:
         which = sys.argv[sys.argv.index("--product") + 1]
-    only = set("FMCADE")
+    only = set("FMCADRE")
     if "--only" in sys.argv:
         only = set(sys.argv[sys.argv.index("--only") + 1].replace(",", ""))
     prods = ["onchip", "comb"] if which == "both" else [which]

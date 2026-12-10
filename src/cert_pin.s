@@ -240,7 +240,8 @@ cert_pin_check:
         ; @pass: run it here, record the verdict, refuse exactly as before.
         ; NOT proof of possession: no CertificateVerify has run, so the
         ; server is NOT shown to hold this key (step 5's prompt depends on it).
-        jsr x509_verify_hostname        ; C=0 matched; clobbers A,X,Y,zp_ptr,der_len
+        jsr x509_verify_hostname        ; C=0 matched; clobbers A,X,Y,zp_ptr,der_len and
+                                        ;  x509_name's own this_end/limit storage
         lda #0
         bcs :+
         lda #1

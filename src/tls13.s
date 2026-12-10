@@ -46,6 +46,9 @@
 .import tls_state
 .import tls_last_state
 .import tls_reached_connected
+.ifdef P384_CHAIN
+.import p384_dial_reset
+.endif
 .import tls_client_random
 .import tls_ecdhe_privkey
 .import tls_rec_buf
@@ -156,6 +159,9 @@ tls_connect:
         lda #TLS_STATE_IDLE
         sta tls_state
         sta tls_reached_connected ; #204: this attempt has not connected yet
+.ifdef P384_CHAIN
+        jsr p384_dial_reset     ; no stash / name verdict / hook status of an earlier dial
+.endif
 
         ; fresh SID/CIA entropy into the DRBG before this handshake draws
         jsr drbg_reseed

@@ -17,6 +17,9 @@ PROBLEM, not a kill (same rule as mutate_p384_driver.py).
   check-on-accept    an armed accept runs the check again
   body-no-flag       the body is printed whatever the response flag says
   border-constant    the border returns to the constant, not to what it was
+  no-dial-reset      boot.s's redial arm does not run the per-dial reset
+  no-consume         the check leaves the stash length / name verdict in place
+  unpinned-checks    an operator override (UNPINNED) is checked
   (downgrade rule, commit 6:)
   downgrade-nc       a CA-verified record's key change offers accept on NOT CHECKED
   flag-not-set       a CHAIN OK record is stored without the CA-verified flag
@@ -80,6 +83,18 @@ MUTANTS = {
         "p_unbusy:\n        lda p384_border\n        sta border_color\n        rts\n",
         "p_unbusy:\n        lda #$0E\n        sta border_color\n        rts\n",
         "E", PD),
+    "no-dial-reset": (
+        "        jsr p384_dial_reset     ; and no stash / verdict of an earlier dial\n",
+        "",
+        "R", BO),
+    "no-consume": (
+        "p384_chain_check:\n        jsr p384_check_body\n",
+        "p384_chain_check:\n        jmp p384_check_body\n",
+        "R", PD),
+    "unpinned-checks": (
+        "        cmp #TP_M_UNPINNED\n        beq @out\n",
+        "        cmp #TP_M_UNPINNED\n        nop\n        nop\n",
+        "R", PD),
     "downgrade-nc": (
         "        and #TS_F_CHAINED\n        beq @plain\n",
         "        and #TS_F_CHAINED\n        bne @plain\n",
@@ -139,7 +154,7 @@ def main():
                 base_hash = h
             else:
                 assert h != base_hash, "the mutant built the control's bytes (stale link?)"
-            only = "FMCADE" if name == "control" else MUTANTS[name][2]
+            only = "FMCADRE" if name == "control" else MUTANTS[name][2]
             if name != "control" and only == "D" and "D" not in open(REPO / "tools/test_p384_policy.py").read():
                 continue
             rc, fails, out = suite(root, only, product)

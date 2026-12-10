@@ -55,7 +55,7 @@
 .include "cold_bank.inc"
 .endif
 
-.export p384_chain_check, p384_do_restore
+.export p384_chain_check, p384_do_restore, p384_dial_reset
 .export p384_verdict, p384_reason, p384_anchor, p384_clockf, p384_print_verdict
 .export p384_body_kind, p384_body_deny, p384_chained
 .ifdef USE_NISTCURVES_COMB
@@ -69,7 +69,7 @@
 .import ecdsa_verify, ecdsa_curve_id
 .import ecdsa_sig_r, ecdsa_sig_s, ecdsa_hash, ecdsa_pubkey_x, ecdsa_pubkey_y
 .import vic_blank, vic_unblank, print_string, print_hexn
-.import cert_pin_status, tp_got, p384_name_ok, tls_reached_connected
+.import cert_pin_status, tp_got, p384_name_ok, tls_reached_connected, tp_mode
 .importzp sha2_src, sha2_len
 .ifdef USE_NISTCURVES_COMB
 .import reu_execute, reu_dma_timeout, ec_precompute_256
@@ -113,11 +113,40 @@ P384_PRISTINE_REU = $02B000     ; bank 2 past the cold bank ($02A000-$02AFFF)
 ; p384_chain_check -- see the header.
 ; =============================================================================
 p384_chain_check:
+        jsr p384_check_body
+        lda #0                  ; the stash and the name verdict are consumed: one
+        sta p384_stash_len      ;  stash is never checked twice, and nothing the policy
+        sta p384_stash_len+1    ;  does afterwards (ML-KEM KeyGen overwrites $D000 at the
+        sta p384_name_ok        ;  next dial) can find them
+        rts
+
+; p384_dial_reset -- the per-dial reset: boot.s runs it at https_redial (the menu
+; dial and every redial arm, before any DNS/TCP) and tls_connect runs it first
+; (the trampolines the rigs use): no stash, name verdict, outputs or hook status
+; of an earlier dial can reach a check after a dial that failed before its own
+; ServerHello (cert_pin_hs_keys only runs after one). cert_pin_status is cleared
+; too: trust_pre zeroed it before the first dial, and no redial arm reads it.
+p384_dial_reset:
+        lda #0
+        sta p384_stash_len
+        sta p384_stash_len+1
+        sta p384_name_ok
+        sta p384_verdict
+        sta p384_reason
+        sta p384_anchor
+        sta p384_clockf
+        sta cert_pin_status
+        rts
+
+p384_check_body:
         lda #PV_NONE            ; every output cleared: no earlier run's values
         sta p384_verdict        ;  survive into a NOT CHECKED / FAIL
         sta p384_reason
         sta p384_anchor
         sta p384_clockf
+        lda tp_mode             ; an operator override: never recorded, never checked
+        cmp #TP_M_UNPINNED
+        beq @out
         lda cert_pin_status
         cmp #TP_ST_CHANGED
         beq @chg
