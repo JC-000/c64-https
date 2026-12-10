@@ -49,11 +49,17 @@ from c64_test_harness import (
     storage_writable_volumes,
 )
 
+import re
+
 TEST_DIR_NAME = "c64https-test"
 OURS = ("TRUSTED-HOSTS.A", "TRUSTED-HOSTS.B")
 #: Read by the image when present (TRUST_BUNDLE=1), so it must not be.
 PROBED = ("TRUSTED-HOSTS.P",)
 SLOT_SUFFIX = "/TRUSTED-HOSTS."
+#: The P-384 chain check's verifier file (tools/p384_verifiers.py name_of). It
+#: lives beside the store; a rig that uploads one deletes exactly the names it
+#: put there, never a pattern.
+VERIFIER_RE = re.compile(r"VERIFIERS-(ONCHIP|COMB)-[0-9]+\.[0-9]+\.[0-9]+\.BIN")
 
 
 class StoreUnavailable(Exception):
@@ -143,6 +149,8 @@ class TrustFiles:
     def __init__(self, host: str, directory: str) -> None:
         self.host, self.dir = host, directory
         self.a, self.b = f"{directory}/TRUSTED-HOSTS.A", f"{directory}/TRUSTED-HOSTS.B"
+        #: verifier files this object uploaded (the only ones it will delete)
+        self.verifiers: list[str] = []
 
     def get(self, path: str) -> bytes | None:
         """The file's bytes, or None when it does not exist. Every other
@@ -164,6 +172,42 @@ class TrustFiles:
             raise ValueError(f"{path} is not one of this rig's files ({self.a}, {self.b})")
         storage_put_file(self.host, path, bytes(data), overwrite=True)
 
+    def put_verifier(self, name: str, data: bytes) -> None:
+        """Upload the verifier file `name` into the test directory and read it
+        back: the bytes on the device must be the bytes sent."""
+        if not VERIFIER_RE.fullmatch(name):
+            raise ValueError(f"{name!r} is not a verifier file name")
+        if not data:
+            raise ValueError("refusing a zero-byte verifier file")
+        path = f"{self.dir}/{name}"
+        storage_put_file(self.host, path, bytes(data), overwrite=True)
+        if name not in self.verifiers:
+            self.verifiers.append(name)
+        back = self.get(path)
+        if back != bytes(data):
+            raise StoreUnavailable(f"{path}: read-back differs from what was uploaded "
+                                   f"({None if back is None else len(back)} B vs {len(data)} B)")
+
+    def get_verifier(self, name: str) -> bytes | None:
+        if not VERIFIER_RE.fullmatch(name):
+            raise ValueError(f"{name!r} is not a verifier file name")
+        return self.get(f"{self.dir}/{name}")
+
+    def delete_leftover_verifiers(self) -> None:
+        """Delete verifier-named files a dead run left in the test directory."""
+        try:
+            names = [e.name for e in storage_list_dir(self.host, self.dir)]
+        except FileNotFoundError:
+            return
+        for n in names:
+            if VERIFIER_RE.fullmatch(n):
+                storage_delete_file(self.host, f"{self.dir}/{n}", missing_ok=True)
+
+    def delete_verifiers(self) -> None:
+        for n in list(self.verifiers):
+            storage_delete_file(self.host, f"{self.dir}/{n}", missing_ok=True)
+            self.verifiers.remove(n)
+
     def delete(self, name: str) -> None:
         if name not in OURS:
             raise ValueError(f"{name} is not one of this rig's files {OURS}")
@@ -172,6 +216,7 @@ class TrustFiles:
     def delete_ours(self) -> None:
         for n in OURS:
             self.delete(n)
+        self.delete_verifiers()
 
     def check_only_ours(self) -> None:
         """StoreUnavailable if the directory exists and holds anything but
@@ -180,7 +225,10 @@ class TrustFiles:
             names = [e.name for e in storage_list_dir(self.host, self.dir)]
         except FileNotFoundError:
             return
-        foreign = sorted(set(names) - set(OURS))
+        # A verifier file is the rig's own kind of file (a copy of a build
+        # artifact), so one left by a run that died is not a stranger: prepare()
+        # deletes it (prepare_verifiers) along with the store files.
+        foreign = sorted(n for n in set(names) - set(OURS) if not VERIFIER_RE.fullmatch(n))
         for n in PROBED:
             if n not in foreign and self.get(f"{self.dir}/{n}") is not None:
                 foreign.append(n)
@@ -217,6 +265,7 @@ class TrustFiles:
         device is touched, not a phase-14 failure later); recreate it."""
         self.check_only_ours()
         self.delete_ours()
+        self.delete_leftover_verifiers()
         try:
             self.remove_dir()
         except StoreLeftovers as exc:

@@ -730,6 +730,11 @@ def test_the_banner_rig_uses_the_early_stop_decision() -> None:
     # DIRECT statements only: ast.walk would accept a `send_text("Q")`
     # nested under `if not stopped_early:`, which skips the 'Q' exactly
     # when the early stop fired (round-3 review).
+    # The chain-check walk (`chain_report = None` / `if chain: ...`) runs between the
+    # loop and the 'Q': the policy asks its questions before the viewer opens, so
+    # a 'Q' sent earlier would be flushed by the first question or quit the menu.
+    # It is skipped here by name; everything else must still be print, then Q.
+    after = [s for s in after if _src(s).split("\n")[0] not in ("chain_report = None", "if chain:")]
     assert [_src(s) for s in after[:2]] == [
         "print(\"Sending 'Q' to leave the viewer so the socket closes...\")",
         "client.send_text('Q', finish_with_return=False)"], [

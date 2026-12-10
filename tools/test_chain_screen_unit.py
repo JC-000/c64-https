@@ -1,0 +1,122 @@
+#!/usr/bin/env python3
+"""Hardware-free tests of tools/uci/_chain_screen.py: what the chain check's screen
+means, and that the walker answers each prompt once.
+
+Runs under pytest and standalone:  python3 tools/test_chain_screen_unit.py
+"""
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO / "tools" / "uci"))
+sys.path.insert(0, str(REPO / "tools"))
+
+import _chain_screen as cs  # noqa: E402
+
+
+def scr(*rows: str) -> list[str]:
+    return [r.lower() for r in rows] + [""] * (25 - len(rows))
+
+
+def test_open_prompt_ids():
+    cases = {
+        "NEW KEY IS CA-SIGNED. ACCEPT? Y/N": "signed",
+        "CA NOT VERIFIED. ACCEPT? Y/N": "nv_accept",
+        "CA NOT VERIFIED. TRUST THIS KEY? Y/N": "nv_trust",
+        "CONTINUE UNPINNED? Y/N": "unpinned",
+        "ACCEPT ON RETRY? A=YES": "accept_retry",
+    }
+    for text, pid in cases.items():
+        assert cs.open_prompt(scr("CHAIN OK X", text + " ")) == pid, text
+
+
+def test_answered_prompt_is_not_open():
+    assert cs.open_prompt(scr("CA NOT VERIFIED. TRUST THIS KEY? Y/N Y", "KEY RECORDED A1B2C3D4")) is None
+    assert cs.open_prompt(scr("CA NOT VERIFIED. TRUST THIS KEY? Y/N N")) is None
+    assert cs.open_prompt(scr("")) is None
+
+
+def test_prompt_wrapped_over_two_rows():
+    assert cs.open_prompt(scr("CA NOT VERIFIED. TRUST THIS", "KEY? Y/N ")) == "nv_trust"
+
+
+def test_verdicts():
+    v = cs.verdict_of(scr("CHAIN OK LETSENCRYPT YE2"))
+    assert v["kind"] == "ok" and v["anchor"] == "LETSENCRYPT YE2" and not v["clock_not_set"]
+    v = cs.verdict_of(scr("CHAIN OK SECTIGO E36 CLOCK NOT SET"))
+    assert v["anchor"] == "SECTIGO E36" and v["clock_not_set"]
+    assert cs.verdict_of(scr("CHAIN FAIL 70"))["reason"] == "70"
+    assert cs.verdict_of(scr("CERTIFICATE NOT FOR THIS HOST"))["kind"] == "name"
+    assert cs.verdict_of(scr("CA NOT VERIFIED. TRUST THIS KEY? Y/N "))["kind"] == "not_checked"
+    assert cs.verdict_of(scr("CHECKING CERTIFICATE (ABOUT 90 S)")) is None
+
+
+def test_recorded_hash():
+    assert cs.recorded_hash(scr("KEY RECORDED 0A1B2C3D")) == "0A1B2C3D"
+    assert cs.recorded_hash(scr("KEY NOT RECORDED")) is None
+
+
+class Fake:
+    """A scripted sequence of screens; a sent key answers the open prompt."""
+
+    def __init__(self, frames):
+        self.frames, self.i, self.sent, self.t = frames, 0, [], 0.0
+
+    def read(self):
+        f = self.frames[min(self.i, len(self.frames) - 1)]
+        self.i += 1
+        return f
+
+    def clock(self):
+        return self.t
+
+    def sleep(self, s):
+        self.t += s
+
+
+def test_walker_answers_each_prompt_once_and_times_it():
+    p = "CA NOT VERIFIED. TRUST THIS KEY? Y/N "
+    frames = [
+        scr("CONNECTION CLOSED"),
+        scr("CONNECTION CLOSED", "CHECKING CERTIFICATE (ABOUT 90 S)"),
+        scr("CONNECTION CLOSED", "CHECKING CERTIFICATE (ABOUT 90 S)", p),
+        scr("CONNECTION CLOSED", "CHECKING CERTIFICATE (ABOUT 90 S)", p),      # key not yet echoed
+        scr("CONNECTION CLOSED", "CHECKING CERTIFICATE (ABOUT 90 S)", p.rstrip() + " N", "KEY NOT RECORDED"),
+    ]
+    f = Fake(frames)
+    w = cs.ChainWalker(f.read, f.sent.append, {"nv_trust": "n"}, clock=f.clock, sleep=f.sleep, poll=0.5)
+    assert w.run(lambda tl: "recorded" in tl.t, 30)
+    assert f.sent == ["n"], f.sent                    # one key for one prompt
+    tl = w.tl
+    assert tl.t["closed"] == 0.0 and tl.t["checking"] == 0.5 and tl.t["prompt"] == 1.0
+    assert tl.max_gap() == 0.5
+    assert tl.durations()["check"] == 1.0
+
+
+def test_walker_two_distinct_prompts():
+    a = "NEW KEY IS CA-SIGNED. ACCEPT? Y/N "
+    b = "CONTINUE UNPINNED? Y/N "
+    frames = [scr("X", a), scr("X", a.rstrip() + " N", b), scr("X", a.rstrip() + " N", b.rstrip() + " N")]
+    f = Fake(frames)
+    w = cs.ChainWalker(f.read, f.sent.append, {"signed": "n", "unpinned": "n"}, clock=f.clock, sleep=f.sleep)
+    w.run(lambda tl: len(tl.answers) == 2, 5)
+    assert [x[0] for x in w.tl.answers] == ["signed", "unpinned"]
+
+
+def test_default_answer_is_no():
+    f = Fake([scr("CONTINUE UNPINNED? Y/N ")])
+    w = cs.ChainWalker(f.read, f.sent.append, {}, clock=f.clock, sleep=f.sleep)
+    w.step()
+    assert f.sent == ["n"]
+
+
+if __name__ == "__main__":
+    n = 0
+    for name, fn in sorted(globals().items()):
+        if name.startswith("test_") and callable(fn):
+            fn()
+            n += 1
+            print(f"  ok  {name}")
+    print(f"{n} passed")
