@@ -197,6 +197,8 @@ def main():
             if name != "control" and only == "D" and "D" not in open(REPO / "tools/test_p384_policy.py").read():
                 continue
             rc, fails, out = suite(root, only, product)
+            if os.environ.get("MUT_OUT_DIR"):          # keep each suite's full output for inspection
+                Path(os.environ["MUT_OUT_DIR"], "%s-%s.log" % (product, name)).write_text(out)
             hung = rc is None or "HUNG" in out
             if hung and name != "control":
                 print("  %s: HUNG: NOT counted as a kill" % name, flush=True)
