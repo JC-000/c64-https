@@ -203,6 +203,19 @@ class Run:
     def r8(self, name):
         return bytes(self.client.read_mem(self.L[name], 1))[0]
 
+    def diag(self):
+        """Read-only: the UCI status line the last DOS command left, and the compiled name."""
+        out = {}
+        try:
+            n = self.r8("uci_status_len") if "uci_status_len" in self.L else 0
+            out["uci_status_len"] = n
+            if "uci_status_buf" in self.L:
+                out["uci_status_buf"] = bytes(self.client.read_mem(self.L["uci_status_buf"], 48)).hex()
+            out["vf_name"] = bytes(self.client.read_mem(self.L["p384_vf_name"], 48)).hex()
+        except Exception as e:  # diagnostic only
+            out["error"] = repr(e)
+        return out
+
     def lines(self):
         return decode_screen(bytes(self.client.read_mem(0x0400, 1000)))
 
@@ -220,7 +233,7 @@ def store_record(store, host):
 
 def seed_record(store, host, spki: bytes, flags=0):
     """Write the store with ONE record for `host` (the other slot removed)."""
-    store.delete_ours()
+    store.delete_store_files()
     slot, data = ts.save(None, None, host, ts.Record.for_host(host, spki, flags=flags))
     store.put(store.a if slot == 0 else store.b, data)
 
@@ -294,6 +307,7 @@ def fetch(run, store, typed_host, path, answers, *, label, patch=None):
         "final_screen": final,
         "latch_p384_verifier_slot": run.r8("p384_verifier_slot"),
         "p384_verdict": run.r8("p384_verdict"), "p384_reason": run.r8("p384_reason"),
+        "diag": run.diag(),
         "p384_anchor": run.r8("p384_anchor"), "p384_clockf": run.r8("p384_clockf"),
         "tls_reached_connected": run.r8("tls_reached_connected"),
         "body_needle": st["needle"], "tls_hostname_patched": st["patched"],
@@ -342,7 +356,7 @@ def expect_verdict(run, rec, host, *, label):
 # --- scenarios ----------------------------------------------------------------------
 
 def sc_first_use(run, store, a):
-    store.delete_ours()
+    store.delete_store_files()
     rec = (yield spec(a.host, a.path, {"nv_trust": a.answer, "unpinned": a.answer_unpinned}, label="first use"))
     expect_verdict(run, rec, a.host, label="first use")
     ok = rec["verdict"] and rec["verdict"]["kind"] == "ok"
@@ -357,7 +371,7 @@ def sc_first_use(run, store, a):
 
 
 def sc_second_use(run, store, a):
-    store.delete_ours()
+    store.delete_store_files()
     setup = (yield spec(a.host, a.path, {"nv_trust": "y"}, label="setup first use"))
     run.check(setup["store_record"] is not None, "setup: the key is recorded")
     rec = (yield spec(a.host, a.path, {}, label="second use"))

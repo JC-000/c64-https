@@ -244,6 +244,11 @@ class TrustFiles:
             raise ValueError(f"{name} is not one of this rig's files {OURS}")
         storage_delete_file(self.host, f"{self.dir}/{name}", missing_ok=True)
 
+    def delete_store_files(self) -> None:
+        """TRUSTED-HOSTS.A/B only: the verifier file uploaded for the image stays."""
+        for n in OURS:
+            self.delete(n)
+
     def delete_ours(self) -> None:
         for n in OURS:
             self.delete(n)
