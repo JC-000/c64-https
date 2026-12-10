@@ -32,7 +32,7 @@ FILE_BANK = 6
 :       pla
 .endmacro
 
-.export s_open, s_close, s_seek, s_read, s_time
+.export st_want, s_namecheck, s_open, s_close, s_seek, s_read, s_time
 .export st_badport, st_open, st_nopen, st_nclose, st_fail_open, st_fail_seek, st_fail_read, st_flip_read, st_seeks, st_reads, st_clk_mode, st_flen, st_pos, st_slot_lo, st_slot_hi, st_slot_wr, st_dst, st_name, st_n, st_clock
 .segment "STATE"
 st_open:      .res 1      ; a handle is open
@@ -61,7 +61,11 @@ s_open:
         CHKPORT
         sta st_name
         stx st_name+1
+        sta s_nm+1
+        stx s_nm+2
         inc st_nopen
+        jsr s_namecheck
+        bcs @fail
         lda st_fail_open
         bne @fail
         lda #1
@@ -72,6 +76,8 @@ s_open:
         clc
         rts
 @fail:  sec
+        rts
+s_nm:   lda $FFFF,y             ; (the name pointer is patched in)
         rts
 
 s_close:
@@ -230,4 +236,23 @@ s_time:
         clc
         rts
 @fail:  sec
+        rts
+
+; The check lives in the BASIC input buffer ($0200-$0257, unused by this PRG): the dead hole is full.
+.segment "CODE3"
+st_want: .res 64                ; the full path the verifier file must be opened by (zero-terminated)
+; s_namecheck -- C=0 iff the name dos_open was given equals the zero-terminated string at st_want
+; (the test writes the exact full path the real store folder gives: TRUST_STORE_DIR/VERIFIERS-...BIN).
+; Any other name is "not found", as on the device.
+s_namecheck:
+        ldy #0
+@c:     jsr s_nm
+        cmp st_want,y
+        bne @no
+        iny
+        cmp #0
+        bne @c
+        clc
+        rts
+@no:    sec
         rts

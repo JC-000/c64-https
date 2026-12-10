@@ -20,7 +20,7 @@ REU_BANK = $DF06
 REU_LEN  = $DF07
 REU_ACTL = $DF0A
 
-.export s_chr, s_open, s_close, s_seek, s_read, s_write, s_time
+.export st_want, s_namecheck, s_chr, s_open, s_close, s_seek, s_read, s_write, s_time
 .export st_open, st_nbin, st_nclose, st_fail_open, st_flen, st_slen, st_swrites, st_nmkdir, st_nstore, st_clock
 .segment "STATE"
 st_open:      .res 1      ; a handle is open
@@ -45,6 +45,7 @@ dst:          .res 2
 
 .segment "CODE"
 s_chr:  lda $FFFF,y             ; (the name pointer is patched in)
+s_nm = s_chr
         rts
 
 s_open:
@@ -103,6 +104,8 @@ s_open:
         clc
         rts
 @bin:   inc st_nbin
+        jsr s_namecheck         ; only the exact full path is the verifier file
+        bcs @absent
         lda st_fail_open
         bne @fail
         lda #6
@@ -271,4 +274,23 @@ s_time:
         lda #0
         sta dos_cnt+1
         clc
+        rts
+
+; The check lives in the BASIC input buffer ($0200-$0257, unused by this PRG): the dead hole is full.
+.segment "CODE3"
+st_want: .res 64                ; the full path the verifier file must be opened by (zero-terminated)
+; s_namecheck -- C=0 iff the name dos_open was given equals the zero-terminated string at st_want
+; (the test writes the exact full path the real store folder gives: TRUST_STORE_DIR/VERIFIERS-...BIN).
+; Any other name is "not found", as on the device.
+s_namecheck:
+        ldy #0
+@c:     jsr s_nm
+        cmp st_want,y
+        bne @no
+        iny
+        cmp #0
+        bne @c
+        clc
+        rts
+@no:    sec
         rts

@@ -86,7 +86,7 @@ def table(root):
     lab = labels(root)
     load = prg[0] | prg[1] << 8
     at = lambda sym, n: prg[lab[sym] - load + 2: lab[sym] - load + 2 + n]
-    name = at("p384_vf_name", 64).split(b"\0")[0].decode()
+    name = at("p384_vf_name", 96).split(b"\0")[0].decode()
     sl = at("p384_vf_slot", 8)         # slot start/size, then the two entry points
     tb = at("p384_vf_table", 3 * REC)
     recs = [(tb[i * REC] | tb[i * REC + 1] << 8, tb[i * REC + 2] | tb[i * REC + 3] << 8,
@@ -103,8 +103,11 @@ def map_slot(root):
 
 
 def consistent(T, root, prod, tag, ver=VER):
-    name, slot, recs, prg, lab, load = table(root)
-    T.check(name == "VERIFIERS-%s-%s.BIN" % (prod.upper(), ver), f"{tag}: compiled name is {name}")
+    path, slot, recs, prg, lab, load = table(root)
+    # the folder is the one TRUSTED-HOSTS.A/.B are opened in: the store's own string (build/https_host.inc)
+    sd = re.search(r'TRUST_STORE_DIR_STR "([^"]*)"', (root / "build" / "https_host.inc").read_text()).group(1)
+    name = "VERIFIERS-%s-%s.BIN" % (prod.upper(), ver)
+    T.check(path == sd + "/" + name, f"{tag}: the file is opened by its FULL path {path} (store folder {sd})")
     bin_ = root / "build" / "p384" / name
     T.check(bin_.exists(), f"{tag}: {name} exists")
     blob = bin_.read_bytes()
