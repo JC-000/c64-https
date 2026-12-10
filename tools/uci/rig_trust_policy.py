@@ -19,13 +19,13 @@ Build with the test store directory and the listener's port:
   1  first use, EMPTY store, key K1      TRUST STORE EMPTY, NEW HOST; the
                                         check cannot run (no verifier file in
                                         the test directory), so the policy
-                                        asks CA NOT VERIFIED. TRUST THIS KEY?
-                                        Y/N; Y: KEY RECORDED; TRUSTED-HOSTS.A =
+                                        prints CA NOT VERIFIED 60 and asks
+                                        TRUST THIS KEY? Y/N; Y: KEY RECORDED; TRUSTED-HOSTS.A =
                                         the mirror's TOFU record for (host, K1)
   2  same key                           KNOWN KEY; the GET completes; the
                                         store is not written
   3  listener RESTARTED with a NEW key  KEY CHANGED; the full hash; CA NOT
-     K2; N, then N                      VERIFIED. ACCEPT? Y/N, then CONTINUE
+     K2; N, then N                      VERIFIED 60, ACCEPT? Y/N, then CONTINUE
                                         UNPINNED? Y/N; no client Finished (the
                                         listener never completes its
                                         handshake); store unchanged
@@ -421,7 +421,7 @@ def phase_live(run, ftp, host, fetch_in_flight_box):
             time.sleep(1)
             continue
         time.sleep(0.5)
-    run.check(answered, "live: asked CA NOT VERIFIED. TRUST THIS KEY? Y/N, answered y")
+    run.check(answered, "live: asked CA NOT VERIFIED nn / TRUST THIS KEY? Y/N, answered y")
     s = run.wait("KEY RECORDED", 30)
     run.check(s is not None, "live: KEY RECORDED")
     run.check(run.settled(), "live: settled")

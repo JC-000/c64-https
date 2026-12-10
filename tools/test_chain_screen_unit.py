@@ -23,23 +23,24 @@ def scr(*rows: str) -> list[str]:
 def test_open_prompt_ids():
     cases = {
         "NEW KEY IS CA-SIGNED. ACCEPT? Y/N": "signed",
-        "CA NOT VERIFIED. ACCEPT? Y/N": "nv_accept",
-        "CA NOT VERIFIED. TRUST THIS KEY? Y/N": "nv_trust",
+        "ACCEPT? Y/N": "nv_accept",
+        "TRUST THIS KEY? Y/N": "nv_trust",
         "CONTINUE UNPINNED? Y/N": "unpinned",
         "ACCEPT ON RETRY? A=YES": "accept_retry",
     }
     for text, pid in cases.items():
         assert cs.open_prompt(scr("CHAIN OK X", text + " ")) == pid, text
+        assert cs.open_prompt(scr("CA NOT VERIFIED 41", text + " ")) == pid, text
 
 
 def test_answered_prompt_is_not_open():
-    assert cs.open_prompt(scr("CA NOT VERIFIED. TRUST THIS KEY? Y/N Y", "KEY RECORDED A1B2C3D4")) is None
-    assert cs.open_prompt(scr("CA NOT VERIFIED. TRUST THIS KEY? Y/N N")) is None
+    assert cs.open_prompt(scr("CA NOT VERIFIED 41", "TRUST THIS KEY? Y/N Y", "KEY RECORDED A1B2C3D4")) is None
+    assert cs.open_prompt(scr("CA NOT VERIFIED 41", "TRUST THIS KEY? Y/N N")) is None
     assert cs.open_prompt(scr("")) is None
 
 
 def test_prompt_wrapped_over_two_rows():
-    assert cs.open_prompt(scr("CA NOT VERIFIED. TRUST THIS", "KEY? Y/N ")) == "nv_trust"
+    assert cs.open_prompt(scr("CA NOT VERIFIED 41", "TRUST THIS", "KEY? Y/N ")) == "nv_trust"
 
 
 def test_verdicts():
@@ -49,7 +50,11 @@ def test_verdicts():
     assert v["anchor"] == "SECTIGO E36" and v["clock_not_set"]
     assert cs.verdict_of(scr("CHAIN FAIL 70"))["reason"] == "70"
     assert cs.verdict_of(scr("CERTIFICATE NOT FOR THIS HOST"))["kind"] == "name"
-    assert cs.verdict_of(scr("CA NOT VERIFIED. TRUST THIS KEY? Y/N "))["kind"] == "not_checked"
+    v = cs.verdict_of(scr("CA NOT VERIFIED 62", "TRUST THIS KEY? Y/N "))
+    assert v["kind"] == "not_checked" and v["reason"] == "62"
+    assert cs.verdict_of(scr("TRUST THIS KEY? Y/N ")) is None
+    # first use CHAIN FAIL: reason, then the not-recorded line, then the question
+    assert cs.verdict_of(scr("CHAIN FAIL 05", "KEY NOT RECORDED", "CONTINUE UNPINNED? Y/N "))["reason"] == "05"
     assert cs.verdict_of(scr("CHECKING CERTIFICATE (ABOUT 90 S)")) is None
 
 
@@ -77,13 +82,14 @@ class Fake:
 
 
 def test_walker_answers_each_prompt_once_and_times_it():
-    p = "CA NOT VERIFIED. TRUST THIS KEY? Y/N "
+    p = "TRUST THIS KEY? Y/N "
+    nv = "CA NOT VERIFIED 41"
     frames = [
         scr("CONNECTION CLOSED"),
         scr("CONNECTION CLOSED", "CHECKING CERTIFICATE (ABOUT 90 S)"),
-        scr("CONNECTION CLOSED", "CHECKING CERTIFICATE (ABOUT 90 S)", p),
-        scr("CONNECTION CLOSED", "CHECKING CERTIFICATE (ABOUT 90 S)", p),      # key not yet echoed
-        scr("CONNECTION CLOSED", "CHECKING CERTIFICATE (ABOUT 90 S)", p.rstrip() + " N", "KEY NOT RECORDED"),
+        scr("CONNECTION CLOSED", "CHECKING CERTIFICATE (ABOUT 90 S)", nv, p),
+        scr("CONNECTION CLOSED", "CHECKING CERTIFICATE (ABOUT 90 S)", nv, p),      # key not yet echoed
+        scr("CONNECTION CLOSED", "CHECKING CERTIFICATE (ABOUT 90 S)", nv, p.rstrip() + " N", "KEY NOT RECORDED"),
     ]
     f = Fake(frames)
     w = cs.ChainWalker(f.read, f.sent.append, {"nv_trust": "n"}, clock=f.clock, sleep=f.sleep, poll=0.5)

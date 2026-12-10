@@ -13,11 +13,13 @@ it has decided):
     CHAIN OK <ANCHOR>[ CLOCK NOT SET]        verdict lines; each is a line
     CHAIN FAIL <reason hex>                  of its own
     CERTIFICATE NOT FOR THIS HOST            (NOT CHECKED, name mismatch)
-    CA NOT VERIFIED. TRUST THIS KEY? Y/N     first use, NOT CHECKED
-    CA NOT VERIFIED. ACCEPT? Y/N             key changed, NOT CHECKED
+    CA NOT VERIFIED <nn>                     NOT CHECKED, nn = why (RN_/PR_ hex),
+    TRUST THIS KEY? Y/N                      then, on the next row: first use
+    ACCEPT? Y/N                              key changed (not CA-signed)
     NEW KEY IS CA-SIGNED. ACCEPT? Y/N        key changed, CHAIN OK
     PREVIOUS KEY WAS CA-VERIFIED             key changed, downgrade: no question
-    CONTINUE UNPINNED? Y/N                   key changed, accept refused
+    CONTINUE UNPINNED? Y/N                   after CHAIN FAIL nn + KEY NOT RECORDED
+                                             (first use), or key changed, accept refused
     KEY RECORDED <hash4>  /  KEY NOT RECORDED  /  ACCEPT ARMED: G, SAME HOST
 
 A prompt is OPEN when the last non-blank row ends in "Y/N" (or "A=YES"): the
@@ -50,8 +52,8 @@ VERIFIER_NEEDED = "VERIFIER FILE NEEDED"
 #: prompt id -> the text the row carries while it is open, most specific first.
 PROMPTS: tuple[tuple[str, str], ...] = (
     ("signed", "NEW KEY IS CA-SIGNED. ACCEPT? Y/N"),
-    ("nv_accept", "CA NOT VERIFIED. ACCEPT? Y/N"),
-    ("nv_trust", "CA NOT VERIFIED. TRUST THIS KEY? Y/N"),
+    ("nv_accept", "ACCEPT? Y/N"),                    # row after "CA NOT VERIFIED nn"
+    ("nv_trust", "TRUST THIS KEY? Y/N"),             # row after "CA NOT VERIFIED nn"
     ("unpinned", "CONTINUE UNPINNED? Y/N"),
     ("accept_retry", "ACCEPT ON RETRY? A=YES"),      # the pre-chain image
     ("record_q", "RECORD KEY? A=YES"),               # TRUST_BUNDLE only
@@ -59,6 +61,7 @@ PROMPTS: tuple[tuple[str, str], ...] = (
 
 _OK_RE = re.compile(r"^CHAIN OK (.*?)\s*$")
 _FAIL_RE = re.compile(r"^CHAIN FAIL ([0-9A-F]{2})\s*$")
+_NV_RE = re.compile(r"^CA NOT VERIFIED ([0-9A-F]{2})\s*$")
 _REC_RE = re.compile(r"KEY RECORDED ([0-9A-F]{8})")
 
 
@@ -93,8 +96,8 @@ def verdict_of(lines: list[str]) -> dict | None:
     """The check's outcome as the screen states it, or None if not (yet) shown.
 
     {"kind": "ok"|"fail"|"name"|"not_checked", "text": <the line>, "anchor"/"reason"/"clock_not_set"}
-    "not_checked" is the policy's own prompt ("CA NOT VERIFIED. ...": no line of
-    its own); a name mismatch prints its line first.
+    "not_checked" is the policy's "CA NOT VERIFIED nn" row (reason = nn, hex);
+    a name mismatch prints its own line first.
     """
     for ln in rows(lines):
         s = ln.strip()
@@ -109,10 +112,9 @@ def verdict_of(lines: list[str]) -> dict | None:
             return {"kind": "fail", "text": s, "reason": m.group(1)}
         if s == NOT_FOR_HOST:
             return {"kind": "name", "text": s}
-    pid = open_prompt(lines)
-    text = " ".join(x.strip() for x in rows(lines))
-    if pid in ("nv_trust", "nv_accept") or "CA NOT VERIFIED." in text:
-        return {"kind": "not_checked", "text": "CA NOT VERIFIED."}
+        m = _NV_RE.match(s)
+        if m:
+            return {"kind": "not_checked", "text": s, "reason": m.group(1)}
     return None
 
 
