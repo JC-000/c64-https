@@ -58,8 +58,8 @@ CHAINED = 1                      # TS_F_CHAINED (src/trust_store.inc)
 BODY = b"BODYTEXT"
 TYPED = b"/TYPEDPATH"
 STORE_BANK = 7
-KEYCODE, KEYIDX, KEYN, KEYOVER, KEYS = 0x0380, 0x039F, 0x03A0, 0x03A1, 0x03A2   # stub 31 B; idx; count; overrun flag; up to 8 keys
-CLRSCR = 0x03AA                                       # $03B0.. is _pq_testlib's
+KEYCODE, KEYIDX, KEYN, KEYOVER, KEYS = 0x0380, 0x03A0, 0x03A1, 0x03A2, 0x03A3   # stub 32 B; idx; count; overrun flag; up to 6 keys
+CLRSCR = 0x03A9                                       # 6 B; $03B0.. is _pq_testlib's
 BK_NONE, BK_PRINT = 0, 1
 HOST = "en.wikipedia.org"
 OTHER_SPKI = bytes([0x5A]) * 32
@@ -130,11 +130,11 @@ class PRig(D.Rig):
         return self.reu_get((STORE_BANK << 16) + 0x1000 * i, n) if n else None
 
     def keys(self, ks, typeahead=False):
-        assert len(ks) <= 8
+        assert len(ks) <= 6
         self.wr(KEYIDX, [0])
         self.wr(KEYN, [len(ks)])
         self.wr(KEYOVER, [0])
-        self.wr(KEYS, bytes(ks) + bytes(8 - len(ks)))
+        self.wr(KEYS, bytes(ks) + bytes(6 - len(ks)))
         if typeahead:                       # 'Y' typed before the question was shown
             self.wr(0x0277, [Y, Y, Y])
             self.wr(0x00C6, [3])
