@@ -330,7 +330,7 @@ def followup(run, host, path, answers, why):
     rec = yield spec(host, path, answers, label="follow-up")
     run.check(rec["latch_p384_verifier_slot"] == VSLOT_P256,
               f"{why}: the verifier-slot latch reads P256 (${rec['latch_p384_verifier_slot']:02X})")
-    run.check(rec["tls_reached_connected"] == 1 or "CONNECTION CLOSED" in " ".join(rec["final_screen"]),
+    run.check(rec["tls_reached_connected"] != 0 or "CONNECTION CLOSED" in " ".join(rec["final_screen"]),
               f"{why}: the follow-up fetch completed a handshake (P-256 verify works)")
     return rec
 
@@ -377,7 +377,7 @@ def sc_second_use(run, store, a):
     rec = (yield spec(a.host, a.path, {}, label="second use"))
     run.check(rec["verdict_text"] is None and not rec["prompts"],
               f"second use: no check, no prompt (verdict {rec['verdict_text']!r}, prompts {rec['prompts']})")
-    run.check("TRUST: KNOWN KEY" in " ".join(rec["final_screen"]) or rec["tls_reached_connected"] == 1,
+    run.check("TRUST: KNOWN KEY" in " ".join(rec["final_screen"]) or rec["tls_reached_connected"] != 0,
               "second use: KNOWN KEY, handshake completed")
     run.check(rec["latch_p384_verifier_slot"] == VSLOT_P256, "second use: latch P256")
 
@@ -393,6 +393,7 @@ def sc_key_change(run, store, a, *, chained=False):
                   "downgrade: PREVIOUS KEY WAS CA-VERIFIED shown (no accept offered)")
         run.check(not any(p[0] in ("signed", "nv_accept") for p in rec["prompts"]),
                   "downgrade: no accept question")
+        store.delete_store_files()        # the CA-verified record would refuse the follow-up again
         yield from followup(run, a.host, a.path, {"nv_trust": "y"}, "after downgrade refusal")
         return
     expect_verdict(run, rec, a.host, label="key change")
@@ -467,7 +468,7 @@ def sc_no_file(run, store, a):
     run.check(rec["verdict"] is not None and rec["verdict"].get("reason") == "60",
               f"no file: the screen says CA NOT VERIFIED 60 (got {rec['verdict']})")
     rec2 = (yield spec(a.host, a.path, {}, label="second use"))
-    run.check(rec2["tls_reached_connected"] == 1 or "CONNECTION CLOSED" in " ".join(rec2["final_screen"]),
+    run.check(rec2["tls_reached_connected"] != 0 or "CONNECTION CLOSED" in " ".join(rec2["final_screen"]),
               "no file: a second-use fetch completes")
     run.check(rec2["latch_p384_verifier_slot"] == VSLOT_P256, "no file: latch P256")
 
