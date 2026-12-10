@@ -34,7 +34,7 @@ exercises the whole swap, hash, latch and restore path in seconds.
       VERIFIER FILE NEEDED with no dial; a second complete check in the same
       boot gives the same result.
 
-Usage:  python3 tools/test_p384_driver.py [--product onchip|comb|both] [--only F,K,N,R]
+Usage:  python3 tools/test_p384_driver.py [--product onchip|comb|both] [--only A,N,S,G,P,K,F]
 Env:    C64_SKIP_BUILD=1 reuses build/ (one product); P384_TEST_BUILD_DIR points
         at another build dir (mutant runs); P384_DRIVER_NO_FULL=1 skips [F]
         and the real-verify half of [K]; C64_INIT_WAIT (comb boots precompute).
@@ -81,7 +81,10 @@ NEEDED = ["p384_chain_check", "p384_verdict", "p384_reason", "p384_anchor", "p38
           "p384_slot_restore", "p384_gate", "p384_stash_len", "p384_verifier_slot", "p384_vf_table",
           "p384_vf_entry", "p384_vf_slot", "p384_vf_name", "dos_open", "dos_close", "dos_seek",
           "dos_read", "dos_gettime", "dos_len", "dos_cnt", "cert_pin_status", "tp_got",
-          "ecdsa_verify_256", "ecdsa_verify", "do_https_get", "sqtab_lo", "net_tcp_connect"]
+          "ecdsa_verify_256", "ecdsa_verify", "do_https_get", "sqtab_lo", "net_tcp_connect",
+          "tls_reached_connected", "cert_pin_check", "cert_pin_hs_keys", "zp_ptr", "cert_data_ptr",
+          "cert_data_len_lo", "cert_data_len_hi", "tls_hostname", "tls_hostname_len", "tp_mode",
+          "tp_ovr_armed", "tp_override", "ts_rec", "ecdsa_curve_id", "trust_state_init"]
 
 
 def sha(b):
@@ -101,6 +104,13 @@ def flip_sig_bit(der):
 
 def tp_of(entry):
     return M.tp_model(entry) or bytes(32)
+
+
+FAST_TIMEOUT = float(os.environ.get("P384_FAST_TIMEOUT", "900"))
+
+
+class Abort(Exception):
+    """The VICE session is no longer usable (a call never returned): end this product's run."""
 
 
 class Rig:
@@ -228,13 +238,15 @@ class Rig:
         self.fake = None
 
     # ---- one case ----
-    def reset(self, host_leaf, status=2, clk=CLOCK_OK, clk_mode=0):
+    def reset(self, host_leaf, status=2, clk=CLOCK_OK, clk_mode=0, connected=1, name_ok=1):
+        """connected = tls_reached_connected, name_ok = p384_name_ok (CHANGED's name verdict):
+        the defaults are 'this dial completed and the name matched'."""
         s = self.s
         self.real_module()
         self.wr(self.slot[0], self.pristine)
         self.wr(self.L("p384_verifier_slot"), [P256])
         for n in ("st_open", "st_nopen", "st_nclose", "st_fail_open", "st_fail_seek", "st_fail_read", "st_flip_read",
-                  "st_seeks", "st_reads", "st_slot_wr", "st_clk_mode"):
+                  "st_seeks", "st_reads", "st_slot_wr", "st_clk_mode", "st_badport"):
             self.sset(n, 0)
         self.sset("st_clk_mode", clk_mode)
         self.wr(self.st["st_clock"], clk)
@@ -245,9 +257,15 @@ class Rig:
             self.wr(self.L("p384_need_pre"), [0])
         self.use_file()
         s.wr(self.L("cert_pin_status"), [status])
+        s.wr(self.L("tls_reached_connected"), [connected])
+        if self.has("p384_name_ok"):
+            s.wr(self.L("p384_name_ok"), [name_ok])
         self.stage(host_leaf)
         self.wr(0x0400, b"\x20" * 1000)
         self.wr(self.L("p384_verdict"), [0x77, 0x77, 0x77, 0x77])
+
+    def has(self, name):
+        return name in self.s.labels
 
     def stage(self, der):
         n = len(der)
@@ -255,8 +273,16 @@ class Rig:
         self.wr(self.L("p384_stash_len"), [n & 255, n >> 8])
         self.wr(self.L("tp_got"), tp_of(der))
 
-    def run(self, timeout=14400.0):
-        a, p, port = self.s.call_port("p384_chain_check", 0, timeout=timeout)
+    def run(self, timeout=None):
+        """One p384_chain_check. Fast cases get FAST_TIMEOUT (the real-verify cases pass their
+        own): a call that does not return is a named failure, never an hours-long hang."""
+        timeout = FAST_TIMEOUT if timeout is None else timeout
+        try:
+            a, p, port = self.s.call_port("p384_chain_check", 0, timeout=timeout)
+        except Exception as e:                       # noqa: BLE001 - any harness timeout/transport error
+            self.T.check(False, f"WATCHDOG: p384_chain_check returned within {timeout:.0f} s ({type(e).__name__})",
+                         "a $01 left at $34 after phase A, or a lost return, hangs here")
+            raise Abort()
         v = self.rd(self.L("p384_verdict"), 4)
         return dict(verdict=v[0], reason=v[1], anchor=v[2], clockf=v[3], P=p, port=port,
                     screen=screen(self.s))
@@ -309,6 +335,8 @@ def check_after(R, T, tag, verdict_exp, reason_exp, *, latch_exp=P256, slot_clea
         T.check(R.sget("st_slot_wr") == expect_slot_wr,
                 f"{tag}: reads into the slot = {expect_slot_wr}", str(R.sget("st_slot_wr")))
     if res.get("port") is not None:
+        T.check(R.sget("st_badport") == 0, f"{tag}: every DOS call ran under $01 = $36",
+                f"a DOS entry saw $01 = ${R.sget('st_badport'):02X} (phase A did not restore $01)")
         T.check(res["port"] == 0x36 and not (res["P"] & 4) and not (res["P"] & 8),
                 f"{tag}: $01, I and D as entered", f"$01=${res['port']:02X} P=${res['P']:02X}")
     if trap:
@@ -332,7 +360,7 @@ def boot_checks(R, T):
         T.check(sha(R.pristine) == R.recs[1]["h"] and R.recs[1]["len"] == R.slot[1] and R.recs[1]["off"] == 0,
                 "comb: the table's P-256 record is (0, slot size, SHA-256 of the pristine slot)")
     else:
-        T.check(R.slot_ok() or True, "onchip: (slot after boot is not asserted: the boot never ran P-256)")
+        # (the slot's bytes after boot are deliberately not asserted onchip: boot never ran P-256 there)
         T.check(sha(R.file[R.recs[1]["off"]:R.recs[1]["off"] + R.recs[1]["len"]]) == R.recs[1]["h"],
                 "onchip: the file's P-256 record hashes to the table's")
         T.check(R.file[R.recs[1]["off"]:R.recs[1]["off"] + R.recs[1]["len"]] == R.pristine,
@@ -440,6 +468,135 @@ def case_fast(R, T):
     T.check("CHAIN FAIL" in r["screen"], "expired leaf: the screen says CHAIN FAIL")
 
 
+SPKI_PREFIX = bytes.fromhex("3059301306072a8648ce3d020106082a8648ce3d030107034200" + "04")
+TP_M_STORE, TP_M_FIRST = 1, 2
+ST_FIRST, ST_ACCEPT, ST_CHANGED = 2, 3, 0x80
+PR_NAME = 0x66
+
+
+def run_hook(R, der, host, mode, *, override=None, stale_name_ok=1):
+    """The REAL trust hook (cert_pin_check, with the real x509_verify_hostname) on a real
+    leaf, as x509_extract_pubkey's success exit calls it. mode = TP_M_FIRST, or TP_M_STORE with
+    an empty store record (a mismatch: CHANGED), or with `override` = the armed hash (ACCEPT).
+    p384_name_ok starts at `stale_name_ok`, standing for the previous connection's value."""
+    s, L = R.s, R.L
+    i = der.find(SPKI_PREFIX)
+    assert i >= 0, "no P-256 SPKI in the leaf"
+    cb = L("cert_buf")
+    s.wr(cb, der)
+    s.wr(L("cert_data_ptr"), [cb & 255, cb >> 8])
+    s.wr(L("cert_data_len_lo"), [len(der) & 255])
+    s.wr(L("cert_data_len_hi"), [len(der) >> 8])
+    q = cb + i + 59                                   # the extractor's pointer: Qy
+    s.wr(L("zp_ptr"), [q & 255, q >> 8])
+    h = host.encode()
+    s.wr(L("tls_hostname"), h + b"\x00")
+    s.wr(L("tls_hostname_len"), [len(h)])
+    s.wr(L("ecdsa_curve_id"), [0])
+    s.wr(L("tp_mode"), [mode])
+    s.wr(L("ts_rec") + 16, bytes(32))                 # TS_REC_SPKI: the store's pin: all zero
+    s.wr(L("tp_ovr_armed"), [1 if override else 0])
+    if override:
+        s.wr(L("tp_override"), override)
+    s.wr(L("cert_pin_status"), [0])
+    if R.has("p384_name_ok"):
+        s.wr(L("p384_name_ok"), [stale_name_ok])
+    a, p = s.call("cert_pin_check", timeout=600.0)
+    return dict(carry=p & 1, status=s.rd(L("cert_pin_status"), 1)[0],
+                name_ok=s.rd(L("p384_name_ok"), 1)[0] if R.has("p384_name_ok") else None,
+                got=s.rd(L("tp_got"), 32))
+
+
+def case_gate(R, T):
+    """[G]: the chain check runs only for a certificate whose name was checked and whose handshake
+    completed: FIRST/ACCEPT need tls_reached_connected; CHANGED (refused before CertificateVerify,
+    and before the name check unless cert_pin.s records one) needs p384_name_ok."""
+    print(f"\n[G] gates: name checked, handshake completed ({R.prod})")
+    wiki = leaf("en.wikipedia.org")
+    T.check(R.has("p384_name_ok"), "p384_name_ok exists (CHANGED's recorded name verdict)")
+
+    def silent(r, tag):
+        T.check(r["verdict"] == PV_NONE and r["reason"] == 0 and r["anchor"] == 0 and r["clockf"] == 0,
+                f"{tag}: verdict/reason/anchor/clockf all cleared (nothing carried from before)",
+                f"{r['verdict']}/{r['reason']:02X}/{r['anchor']}/{r['clockf']}")
+        T.check(R.sget("st_nopen") == 0, f"{tag}: the verifier file was never opened")
+        T.check("CHAIN" not in r["screen"] and "NOT CHECKED" not in r["screen"], f"{tag}: nothing printed")
+
+    # --- the driver alone, state injected ---
+    for st, nm in ((ST_FIRST, "FIRST"), (ST_ACCEPT, "ACCEPT")):
+        R.reset(wiki, status=st, connected=0)
+        R.serve(R.fake_module(True))            # a leaking gate then fails fast, not in a 75 min real verify
+        R.wr(R.L("p384_verdict"), [0x77] * 4)
+        silent(R.run(), f"{nm}, handshake not completed")
+        R.reset(wiki, status=st, connected=1)
+        R.serve(R.fake_module(True))
+        r = R.run()
+        T.check(r["verdict"] == PV_OK, f"{nm}, handshake completed: the check runs")
+        R.reset(wiki, status=st, connected=0, name_ok=1)           # name_ok is CHANGED's: it must not open this gate
+        R.serve(R.fake_module(True))
+        silent(R.run(), f"{nm}, not completed, name_ok set")
+    R.reset(wiki, status=ST_CHANGED, connected=0, name_ok=0)
+    R.serve(R.fake_module(True))
+    r = R.run()
+    T.check(r["verdict"] == PV_NC and r["reason"] == PR_NAME and R.sget("st_nopen") == 0 and "NOT CHECKED 66" in r["screen"],
+            "CHANGED, name did not match: NOT CHECKED 66, the file never opened", f"{r['verdict']}/{r['reason']:02X}")
+    R.reset(wiki, status=ST_CHANGED, connected=0, name_ok=1)
+    R.serve(R.fake_module(True))
+    r = R.run()
+    T.check(r["verdict"] == PV_OK,
+            "CHANGED, name matched: the check runs although the handshake was refused (connected = 0)")
+    R.reset(wiki, status=ST_CHANGED, connected=1, name_ok=0)       # connected must not open CHANGED's gate
+    R.serve(R.fake_module(True))
+    r = R.run()
+    T.check(r["verdict"] == PV_NC and r["reason"] == PR_NAME, "CHANGED, name did not match, connected set: still NOT CHECKED 66")
+
+    # --- the real hook, then the driver (a fake accepting module: fast) ---
+    def hooked(host, mode, status_exp, carry_exp, name_exp, connected, override=None, stale=1):
+        R.reset(wiki, status=0, connected=connected)
+        R.serve(R.fake_module(True))
+        h = run_hook(R, wiki, host, mode, override=override, stale_name_ok=stale)
+        T.check(h["status"] == status_exp and h["carry"] == carry_exp,
+                f"{host!r} mode {mode}: hook status ${status_exp:02X}, carry {carry_exp}", f"${h['status']:02X} C={h['carry']}")
+        if name_exp is not None and h["name_ok"] is not None:
+            T.check(h["name_ok"] == name_exp, f"{host!r} mode {mode}: p384_name_ok = {name_exp}", str(h["name_ok"]))
+        R.s.wr(R.L("tls_reached_connected"), [connected])
+        return h, R.run()
+
+    good, bad = "en.wikipedia.org", "bank.example"
+    # CHANGED
+    h, r = hooked(good, TP_M_STORE, ST_CHANGED, 1, 1, 0)
+    T.check(r["verdict"] == PV_OK and "CHAIN OK" in r["screen"], "CHANGED + right name: the check runs, CHAIN OK (refusal unchanged: C=1)")
+    h, r = hooked(bad, TP_M_STORE, ST_CHANGED, 1, 0, 0)
+    T.check(r["verdict"] == PV_NC and r["reason"] == PR_NAME and "CHAIN OK" not in r["screen"] and R.sget("st_nopen") == 0,
+            "CHANGED + WRONG name (stale name_ok = 1 from before): NOT CHECKED 66, never CHAIN OK")
+    # FIRST
+    h, r = hooked(good, TP_M_FIRST, ST_FIRST, 0, None, 1)
+    T.check(r["verdict"] == PV_OK and "CHAIN OK" in r["screen"], "FIRST + right name + completed handshake: CHAIN OK")
+    h, r = hooked(good, TP_M_FIRST, ST_FIRST, 0, None, 0)
+    silent(r, "FIRST + right name, handshake NOT completed")
+    h, r = hooked(bad, TP_M_FIRST, ST_FIRST, 1, None, 0)
+    silent(r, "FIRST + WRONG name (the hook refused at the name check; status is still FIRST)")
+    # ACCEPT: the operator armed exactly this leaf's hash
+    got = run_hook(R, wiki, good, TP_M_STORE)["got"]
+    h, r = hooked(good, TP_M_STORE, ST_ACCEPT, 0, None, 1, override=got)
+    T.check(r["verdict"] == PV_OK, "ACCEPT + right name + completed handshake: the check runs")
+    h, r = hooked(bad, TP_M_STORE, ST_ACCEPT, 1, None, 0, override=got)
+    silent(r, "ACCEPT + WRONG name")
+    h, r = hooked(good, TP_M_STORE, ST_ACCEPT, 0, None, 0, override=got)
+    silent(r, "ACCEPT + right name, handshake NOT completed")
+
+    # --- per-connection latches ---
+    s = R.s
+    s.wr(R.L("p384_name_ok"), [1])
+    s.wr(R.L("p384_stash_len"), [0x34, 0x02])
+    s.call("cert_pin_hs_keys", timeout=900.0)
+    T.check(s.rd(R.L("p384_name_ok"), 1)[0] == 0 and s.rd(R.L("p384_stash_len"), 2) == bytes(2),
+            "cert_pin_hs_keys (every handshake) clears p384_name_ok and the stash length")
+    s.wr(R.L("p384_name_ok"), [1])
+    s.call("trust_state_init")
+    T.check(s.rd(R.L("p384_name_ok"), 1)[0] == 0, "trust_state_init (boot) clears p384_name_ok")
+
+
 def case_fake_swap(R, T):
     """[S]: the swap/restore path with a fake module, both verdicts, twice."""
     print(f"\n[S] swap, latch and restore with a fake module ({R.prod})")
@@ -451,7 +608,7 @@ def case_fake_swap(R, T):
         tag = "fake accept" if accept else "fake reject"
         check_after(R, T, tag, PV_OK if accept else PV_FAIL, 0 if accept else 0x70, res=r, expect_slot_wr=1 + (R.prod == "onchip"))
         T.check(("CHAIN OK" if accept else "CHAIN FAIL") in r["screen"], f"{tag}: status line on screen")
-        T.check("CHECKING CERTIFICATE" in r["screen"] or True, f"{tag}: (the 90 s notice is printed before the verify)")
+        T.check("CHECKING CERTIFICATE" in r["screen"], f"{tag}: the 90 s notice is printed before the verify")
         # onchip: ring + 17 streamed parts + module + restore; comb: ring + module (the restore is the REU)
         T.check(R.sget("st_reads") == (20 if R.prod == "onchip" else 2), f"{tag}: the expected number of DOS reads",
                 str(R.sget("st_reads")))
@@ -669,6 +826,7 @@ def run(prod, T, only):
         T.check(False, "this build has the step-4b symbols", "missing: " + ", ".join(missing))
         return
     with Session(prg=PRG) as s:
+      try:
         R = Rig(s, T, prod)
         s.call("sqtab_init")
         if "A" in only:
@@ -677,12 +835,16 @@ def run(prod, T, only):
             case_fast(R, T)
         if "S" in only:
             case_fake_swap(R, T)
+        if "G" in only:
+            case_gate(R, T)
         if "P" in only:
             case_precompute(R, T)
         if "K" in only and not os.environ.get("P384_DRIVER_NO_FULL"):
             case_kind1(R, T)
         if "F" in only and not os.environ.get("P384_DRIVER_NO_FULL"):
             case_full(R, T)
+      except Abort:
+        print("  (the VICE session is unusable after a call that never returned; this product's run ends here)")
 
 
 def main():
@@ -690,7 +852,7 @@ def main():
     which = "both"
     if "--product" in sys.argv:
         which = sys.argv[sys.argv.index("--product") + 1]
-    only = set("ANSPKF")
+    only = set("ANSGPKF")
     if "--only" in sys.argv:
         only = set(sys.argv[sys.argv.index("--only") + 1].replace(",", ""))
     prods = ["onchip", "comb"] if which == "both" else [which]

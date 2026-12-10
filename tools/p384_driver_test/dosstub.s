@@ -17,8 +17,23 @@ REU_LEN  = $DF07
 REU_ACTL = $DF0A
 FILE_BANK = 6
 
+; A DOS entry runs only under the driver's own $01 = $36. One entered with any
+; other value means phase A's caller left $01 = $34 (the contract says restore):
+; on real code that is a hang of hours, here it is recorded in st_badport and
+; $01 is put back, so the suite ends with a NAMED failure.
+.macro CHKPORT
+        pha
+        lda $01
+        cmp #$36
+        beq :+
+        sta st_badport
+        lda #$36
+        sta $01
+:       pla
+.endmacro
+
 .export s_open, s_close, s_seek, s_read, s_time
-.export st_open, st_nopen, st_nclose, st_fail_open, st_fail_seek, st_fail_read, st_flip_read, st_seeks, st_reads, st_clk_mode, st_flen, st_pos, st_slot_lo, st_slot_hi, st_slot_wr, st_dst, st_name, st_n, st_clock
+.export st_badport, st_open, st_nopen, st_nclose, st_fail_open, st_fail_seek, st_fail_read, st_flip_read, st_seeks, st_reads, st_clk_mode, st_flen, st_pos, st_slot_lo, st_slot_hi, st_slot_wr, st_dst, st_name, st_n, st_clock
 .segment "STATE"
 st_open:      .res 1      ; a handle is open
 st_nopen:     .res 1      ; dos_open calls
@@ -39,9 +54,11 @@ st_dst:       .res 2
 st_name:      .res 2      ; the name pointer dos_open was last given
 st_n:         .res 2
 st_clock:     .res 19
+st_badport:   .res 1      ; the $01 a DOS entry saw when it was not $36 (0 = always $36)
 
 .segment "CODE"
 s_open:
+        CHKPORT
         sta st_name
         stx st_name+1
         inc st_nopen
@@ -69,6 +86,7 @@ s_close:
         rts
 
 s_seek:
+        CHKPORT
         sta st_pos
         stx st_pos+1
         inc st_seeks
@@ -83,6 +101,7 @@ s_seek:
         rts
 
 s_read:
+        CHKPORT
         sta st_dst
         stx st_dst+1
         inc st_reads

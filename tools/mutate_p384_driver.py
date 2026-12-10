@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """mutate_p384_driver.py - does tools/test_p384_driver.py notice each defect?
 
-Five one-edit mutants of src/p384_driver.s, each built in a PRIVATE COPY of the
+Nine one-edit mutants of src/p384_driver.s and src/cert_pin.s, each built in a PRIVATE COPY of the
 working tree (uci-onchip) and run through the driver suite; every one must turn
 the suite red, and the unmutated copy (control) must stay green:
 
@@ -10,6 +10,16 @@ the suite red, and the unmutated copy (control) must stay green:
   restore-hash  the restored slot is not hashed
   latch-nohash  the latch goes to P256 without the restore ever reading the slot
   phase-a       phase A's outputs are used whatever its verdict
+  no-connected  FIRST/ACCEPT run although the handshake never completed
+  no-name-gate  CHANGED runs although the leaf's name did not match
+  name-always   cert_pin.s records "name matched" without running the check
+  port-left     phase A's caller does not restore $01 (left at $34): caught by the DOS
+                stand-in (every entry must see $01 = $36) or, on a path with no DOS call
+                after phase A, by the suite's call watchdog (P384_FAST_TIMEOUT)
+
+A mutant the suite cannot finish (the call never returns, or the run exceeds its
+bound) is reported HUNG and counted as a PROBLEM, not as a kill: only a suite that
+goes red AND exits is a kill.
 
 Same-second relink precaution (make 3.81, 1 s mtime): the copy is cold-built,
 the objects and the PRG are unlinked before every build, and each mutant's PRG
@@ -31,27 +41,45 @@ import _private_uci_build as pb  # noqa: E402
 REPO = HERE.parent
 ARGS = ["BACKEND=uci", "USE_NISTCURVES_ONCHIP=1", "TRUST_STORE=1", "TRUST_RELEASE=1", "PQ_HYBRID=1"]
 
+PD = "src/p384_driver.s"
+CP = "src/cert_pin.s"
 MUTANTS = {
     "ring-hash": (
         "        ; falls into the hash\n",
         "        lda p384_rec\n        bne p_hash\n        clc\n        rts\n        ; falls into the hash\n",
-        "N"),
+        "N", PD),
     "p384-hash": (
         "        ; falls into the hash\n",
         "        lda p384_rec\n        cmp #REC_P384\n        bne p_hash\n        clc\n        rts\n        ; falls into the hash\n",
-        "N"),
+        "N", PD),
     "restore-hash": (
         "        ; falls into the hash\n",
         "        lda p384_rec\n        cmp #REC_P256\n        bne p_hash\n        clc\n        rts\n        ; falls into the hash\n",
-        "S"),
+        "S", PD),
     "latch-nohash": (
         "        ldy p384_vf_slot+1\n        jsr p_load\n.endif\n        bcs @bad\n",
         "        ldy p384_vf_slot+1\n        clc\n.endif\n        bcs @bad\n",
-        "S"),
+        "S", PD),
     "phase-a": (
         "        lda RING_VERDICT\n        beq @cont\n",
         "        lda RING_VERDICT\n        jmp @cont\n",
-        "N"),
+        "N", PD),
+    "no-connected": (
+        "        rts                     ;  handshake that completed is checked\n",
+        "        jmp @go\n",
+        "G", PD),
+    "no-name-gate": (
+        "        bne @go                 ;  key is not proven held; the name must at least match\n",
+        "        jmp @go                 ;  key is not proven held; the name must at least match\n",
+        "G", PD),
+    "name-always": (
+        "        jsr x509_verify_hostname        ; C=0 matched; clobbers A,X,Y,zp_ptr,der_len\n",
+        "        clc\n",
+        "G", CP),
+    "port-left": (
+        "        pla\n        sta $01\n        plp\n        rts\n",
+        "        pla\n        plp\n        rts\n",
+        "N", PD),
 }
 
 
@@ -76,13 +104,22 @@ def build(root):
     return sha(prg)
 
 
+SUITE_BOUND = float(os.environ.get("P384_MUTANT_TIMEOUT", "2400"))   # s; well under an hour
+
+
 def suite(root, only):
     env = dict(os.environ)
     env["P384_TEST_BUILD_DIR"] = str(root / "build")
     env.setdefault("P384_BUILD_DATE", "20260101")
     env["P384_DRIVER_NO_FULL"] = "1"
-    r = subprocess.run([sys.executable, str(REPO / "tools/test_p384_driver.py"), "--product", "onchip",
-                        "--only", only], env=env, capture_output=True, text=True)
+    env.setdefault("P384_FAST_TIMEOUT", "300")
+    try:
+        r = subprocess.run([sys.executable, str(REPO / "tools/test_p384_driver.py"), "--product", "onchip",
+                            "--only", only], env=env, capture_output=True, text=True, timeout=SUITE_BOUND)
+    except subprocess.TimeoutExpired as e:
+        out = (e.stdout or b"")
+        out = out.decode(errors="replace") if isinstance(out, bytes) else out
+        return None, [], out + "\nHUNG: the suite exceeded %.0f s" % SUITE_BOUND
     fails = [ln.strip() for ln in r.stdout.splitlines() if ln.strip().startswith("FAIL")]
     return r.returncode, fails, r.stdout + r.stderr
 
@@ -99,9 +136,9 @@ def main():
             root = work / name
             root.mkdir()
             pb._sync(root)
-            src = root / "src" / "p384_driver.s"
             if name != "control":
-                old, new, _ = MUTANTS[name]
+                old, new, _, mfile = MUTANTS[name]
+                src = root / mfile
                 text = src.read_text()
                 if text.count(old) != 1:
                     sys.exit("mutant %s: pattern occurs %d times" % (name, text.count(old)))
@@ -112,9 +149,13 @@ def main():
                 base_hash = h
             else:
                 assert h != base_hash, "the mutant built the control's bytes (stale link?)"
-            only = "ANS" if name == "control" else {"N": "AN", "S": "ANS"}[MUTANTS[name][2]]
+            only = "ANSG" if name == "control" else {"N": "AN", "S": "ANS", "G": "AG"}[MUTANTS[name][2]]
             rc, fails, out = suite(root, only)
-            if name == "control":
+            hung = rc is None or "HUNG" in out
+            if hung and name != "control":
+                print("  %s: HUNG (a call or the suite did not finish): NOT counted as a kill" % name, flush=True)
+                bad += 1
+            elif name == "control":
                 ok = rc == 0
                 print("  control: suite %s" % ("GREEN" if ok else "RED (%d fails)" % len(fails)), flush=True)
                 if not ok:
@@ -123,6 +164,8 @@ def main():
             else:
                 ok = rc != 0                   # failed checks, or the CPU jammed / hung (also a kill)
                 how = fails[0] if fails else (out.strip().splitlines() or ["-"])[-1][:140]
+                if "WATCHDOG" in out:
+                    how = "(call watchdog) " + how
                 print("  %s: suite %s, %d failed checks; first: %s" % (
                     name, "RED (killed)" if ok else "GREEN (SURVIVED)", len(fails), how), flush=True)
                 if not ok:

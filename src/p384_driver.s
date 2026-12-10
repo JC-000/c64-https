@@ -9,9 +9,18 @@
 ;
 ; p384_chain_check   boot.s calls it right before trust_post, after the socket
 ;                    is closed. It runs only when the trust hook just saw a key
-;                    the policy may RECORD: cert_pin_status = FIRST, ACCEPT or
-;                    CHANGED, and the stash holds the leaf. Otherwise it does
-;                    nothing and prints nothing. Result, resident:
+;                    the policy may RECORD and the leaf names the typed host:
+;                      FIRST / ACCEPT  and tls_reached_connected (this dial's
+;                                      handshake completed: name, signature and
+;                                      Finished all passed; the latch is cleared
+;                                      per dial by https_target_prompt/tls_connect)
+;                      CHANGED         and p384_name_ok (cert_pin.s @changed runs
+;                                      the name check before it refuses). There
+;                                      the server's possession of the key is NOT
+;                                      proven: no CertificateVerify ran.
+;                    and the stash holds the leaf. Otherwise it does
+;                    nothing and prints nothing (CHANGED with a wrong name prints
+;                    NOT CHECKED 66). Result, resident:
 ;                      p384_verdict  PV_OK / PV_FAIL / PV_NC (0 = did not run)
 ;                      p384_reason   the ring's RR_/RN_ code or one of ours (PR_*)
 ;                      p384_anchor, p384_clockf   (PV_OK)
@@ -57,7 +66,7 @@
 .import ecdsa_verify, ecdsa_curve_id
 .import ecdsa_sig_r, ecdsa_sig_s, ecdsa_hash, ecdsa_pubkey_x, ecdsa_pubkey_y
 .import vic_blank, vic_unblank, print_string, print_hexn
-.import cert_pin_status, tp_got
+.import cert_pin_status, tp_got, p384_name_ok, tls_reached_connected
 .importzp sha2_src, sha2_len
 .ifdef USE_NISTCURVES_COMB
 .import reu_execute, reu_dma_timeout, ec_precompute_256
@@ -78,6 +87,7 @@ PR_RING_HASH    = $62           ; ring image != its compiled SHA-256
 PR_P256_HASH    = $63           ; pristine P-256 image != its compiled SHA-256
 PR_P384_HASH    = $64           ; P-384 slot image != its compiled SHA-256
 PR_SLOT         = $65           ; the slot does not hold the P-256 verifier
+PR_NAME         = $66           ; CHANGED: the leaf does not name the typed host
 PR_NOSTASH      = $67           ; comb: no hashed pristine copy in the REU
 PR_VERIFY       = $70           ; signature did not verify
 
@@ -107,15 +117,28 @@ P384_PRISTINE_REU = $02B000     ; bank 2 past the cold bank ($02A000-$02AFFF)
 ; p384_chain_check -- see the header.
 ; =============================================================================
 p384_chain_check:
-        lda #PV_NONE
-        sta p384_verdict
+        lda #PV_NONE            ; every output cleared: no earlier run's values
+        sta p384_verdict        ;  survive into a NOT CHECKED / FAIL
+        sta p384_reason
+        sta p384_anchor
+        sta p384_clockf
         lda cert_pin_status
-        cmp #TP_ST_FIRST
-        beq @go
-        cmp #TP_ST_ACCEPT
-        beq @go
         cmp #TP_ST_CHANGED
+        beq @chg
+        cmp #TP_ST_FIRST
+        beq @conn
+        cmp #TP_ST_ACCEPT
         bne @out
+@conn:  lda tls_reached_connected ; FIRST/ACCEPT are set BEFORE the name check,
+        bne @go                 ;  CertificateVerify and Finished: only a
+        rts                     ;  handshake that completed is checked
+@chg:   lda p384_name_ok        ; CHANGED refuses before CertificateVerify, so the
+        bne @go                 ;  key is not proven held; the name must at least match
+        lda #PR_NAME
+        sta p384_reason
+        lda #PV_NC
+        sta p384_verdict
+        bne @show               ; always
 @go:    lda #PV_NC
         sta p384_verdict
         lda #RN_NOSTASH

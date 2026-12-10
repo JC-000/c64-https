@@ -520,6 +520,7 @@ The knobs, all read straight from the Makefile:
 | `HTTPS_PIN_SPKI_SHA256=` | pin the server's leaf key (SHA-256 of its SPKI; `tools/spki_pin.py <host>`). Aborts on any other key. Unset = no pin. |
 | `HTTPS_PIN_WARN=1` | with a pin: report a mismatch on screen and continue instead of aborting. |
 | `HTTPS_PORT=` | default 443. |
+| `P384_BUILD_DATE=YYYYMMDD` | the P-384 chain check's build date (`TRUST_STORE=1 PQ_HYBRID=1` products only). Default: HEAD's commit date, so a build outside a git checkout must set it (the build fails with that message otherwise). |
 | `HTTPS_BODY_TO_REU=1` | stream the response body into the REU instead of `http_resp_buf`. UCI only. |
 | `VIC_BLANK=0` | degrade `vic_blank`/`vic_unblank` to `RTS`. A/B measurement control. |
 | `CA65`, `LD65`, `VICE` | toolchain overrides. |

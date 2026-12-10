@@ -21,6 +21,10 @@ for each, from the bytes alone (own parser, own hashlib; not the build's check):
   - VERIFIERS_VERSION changes the compiled name and the file's name, and the old
     file is gone;
   - make -n / -q write nothing under build/;
+  - the effective build date (P384_BUILD_DATE, else HEAD's commit date) is part of
+    build/flags.stamp: a new date relinks without make clean, the same date builds
+    nothing, make -n/-q on a new date write nothing; with no date and no git the
+    build fails loudly and says what to set;
   - a failing build_verifiers.sh removes the PRG it was asked to produce;
   - the name limit (uci_dos.s: a name under 256 B) is enforced.
 
@@ -54,10 +58,13 @@ def sha(b):
     return hashlib.sha256(b).hexdigest()
 
 
-def make(root, args, *extra, check=True):
-    # the private copy has no .git: the ring's build date must be given
-    r = subprocess.run(["make"] + args + list(extra), cwd=root, capture_output=True, text=True,
-                       env=dict(os.environ, P384_BUILD_DATE="20260101"))
+def make(root, args, *extra, check=True, date="20260101"):
+    # the private copy has no .git: the ring's build date must be given (date=None: not given)
+    env = dict(os.environ)
+    env.pop("P384_BUILD_DATE", None)
+    if date:
+        env["P384_BUILD_DATE"] = date
+    r = subprocess.run(["make"] + args + list(extra), cwd=root, capture_output=True, text=True, env=env)
     if check and r.returncode != 0:
         print(r.stdout[-2500:], r.stderr[-2500:])
         raise SystemExit("build failed in %s" % root)
@@ -193,6 +200,31 @@ def run_product(prod, T):
         T.check(tree_state(root) == before, "make -n / -q write nothing under build/")
         r = make(root, ARGS[prod])
         T.check("build_verifiers" not in r.stdout, "a second make has nothing to do")
+
+        # the build date is in flags.stamp: a new date relinks with no make clean
+        prgp = root / "build/c64-https.prg"
+        h0 = sha(prgp.read_bytes())
+        stamp0 = (root / "build/flags.stamp").read_text()
+        T.check("P384_BUILD_DATE=20260101" in stamp0, "flags.stamp carries the effective build date")
+        before = tree_state(root)
+        for flag in ("-n", "-q"):
+            make(root, ARGS[prod], flag, "P384_BUILD_DATE=20991231", check=False)
+        T.check(tree_state(root) == before, "make -n / -q on a NEW date write nothing under build/")
+        r = make(root, ARGS[prod], "P384_BUILD_DATE=20991231")
+        h1 = sha(prgp.read_bytes())
+        T.check("Nothing to be done" not in r.stdout and h1 != h0, "a new P384_BUILD_DATE relinks without make clean: the PRG hash moves")
+        T.check(json.load(open(root / "build/p384/p384-ring.json"))["build_date"] == "20991231", "the new date is in the ring")
+        r = make(root, ARGS[prod], "P384_BUILD_DATE=20991231")
+        T.check("build_verifiers" not in r.stdout and sha(prgp.read_bytes()) == h1, "the same date again: nothing rebuilds, same PRG")
+        make(root, ARGS[prod])
+        T.check(sha(prgp.read_bytes()) == h0, "back to the first date: the first PRG, byte for byte")
+        # no date and no git (this copy has no .git): a loud failure that says what to set
+        r = make(root, ARGS[prod], check=False, date=None)
+        T.check(r.returncode != 0 and "P384_BUILD_DATE=YYYYMMDD" in (r.stdout + r.stderr) and not prgp.exists(),
+                "no P384_BUILD_DATE and no git: the build fails, names P384_BUILD_DATE=YYYYMMDD, leaves no PRG",
+                (r.stdout + r.stderr)[-200:])
+        make(root, ARGS[prod])
+        T.check(sha(prgp.read_bytes()) == h0, "with the date given again: the first PRG again")
 
         # one byte of the ring source: unlink the PRG and the objects, rebuild
         ring = root / "src/ring/ring.s"

@@ -136,7 +136,7 @@ floats. Pass 1 uses a same-size placeholder under `build/p384/pass1/` (deleted o
 name); the final PRG is the only `build/c64-https.prg` and it is removed if any check fails. Writes
 `build/p384/VERIFIERS-<ONCHIP|COMB>-<VERIFIERS_VERSION>.BIN` = ring | P-256 pristine slot (onchip) | P-384 slot
 image; `make verifiers` re-checks it. `VERIFIERS_VERSION` (default 0.6.1, in the flags stamp) is the only version
-string in the tree. The ring's build date needs git or `P384_BUILD_DATE=YYYYMMDD`.
+string in the tree. The ring's build date is `P384_BUILD_DATE=YYYYMMDD`, else HEAD's commit date (needs git; outside a checkout the build fails loudly and says to set it). The effective date rides `build/flags.stamp` on these two products only: a new date relinks without `make clean`.
 `p384_verifier_slot` (`src/p384_chain.s`, initialised data: a reloaded PRG is P256; boot and `Q` never reset it) is
 what the slot holds; anything but P256 makes `ecdsa_verify` return C=1 without entering the slot, `do_https_get`
 print `VERIFIER FILE NEEDED` and not dial, and comb's boot skip `ec_precompute_256`. `p384_slot_restore` makes one
@@ -145,8 +145,7 @@ latch says P256). `p384_stash_leaf` copies the leaf to `$D000` and its length to
 2,048 B; the `$C000-$CFFF` ring overwrites `RING_LEN`, so the loader copies the length there).
 `tools/test_p384_chain.py` (VICE), `tools/test_p384_verifiers.py` (build, private copy).
 `src/p384_driver.s` (step 4b; resident, `P384_DRV_CODE` in `NET_BSS_TAIL`'s unused tail) is the post-close driver:
-`do_https_get` calls `p384_chain_check` right before `trust_post`; it runs only for `cert_pin_status` FIRST/ACCEPT/CHANGED
-with a stash, sets `p384_verdict`/`p384_reason` and prints one line (`CHAIN OK`, `CHAIN FAIL nn`, `NOT CHECKED nn`;
+`do_https_get` calls `p384_chain_check` right before `trust_post`; it runs only for FIRST/ACCEPT with `tls_reached_connected` (this dial's handshake completed) or CHANGED with `p384_name_ok` (`cert_pin.s` @changed runs the name check before it refuses; on CHANGED no CertificateVerify ran, so the server is NOT shown to hold the key), and a stash, sets `p384_verdict`/`p384_reason` and prints one line (`CHAIN OK`, `CHAIN FAIL nn`, `NOT CHECKED nn`;
 `nn` = the ring's RR_/RN_ code or the driver's `PR_*` `$60-$70`), and changes nothing else. It reads the file's ring
 image to `$C000`, hashes it BEFORE running it, runs phase A, and for a P-384 anchor swaps the module over the slot
 (latch EMPTY, image hashed in place, latch P384, `ecdsa_verify_384`, restore hash-checked, latch P256); a P-256
@@ -156,7 +155,7 @@ file has no P-256 image; `uci_dos.s` is resident `TRUST_DOS_CODE` in NET_CODE th
 the driver must not run from `cert_buf`, which `ecdsa_verify_256`/`ec_precompute_256` use as scratch). Code that runs
 while the slot is not P256 must stay outside the slot, `$A000-$BFFF` and `$D000+`. `tools/test_p384_driver.py` (VICE,
 DOS stand-in `tools/p384_driver_test/dosstub.s`; `P384_DRIVER_NO_FULL=1` skips the ~75 min-emulated real verifies),
-`tools/mutate_p384_driver.py` (five mutants, onchip).
+`tools/mutate_p384_driver.py` (nine mutants, onchip; a mutant run that hangs is reported HUNG, not as a kill).
 `make p384-module` (uci onchip/comb only; the same steps, re-run against the final PRG) links the P-384 verifier
 at the PRG's `LIB_NISTCURVES_P256_CODE` slot into `build/p384/` (slot image, ring image,
 pristine slot, JSON); `tools/test_p384_module.py` swaps it in under VICE and checks both curves.
@@ -219,6 +218,9 @@ Variables:
     DER-parsed SPKI — see the header of `src/cert_pin.s` before changing it.
     Under `TRUST_STORE=1` it binds only a typed host equal to `HTTPS_HOST`
     (the trust policy, `src/net/uci/trust_policy.s`).
+  - `P384_BUILD_DATE=YYYYMMDD` — the P-384 chain ring's build date (the two
+    `TRUST_STORE=1 PQ_HYBRID=1` products only); unset = HEAD's commit date, so a
+    build outside a git checkout must pass it (loud failure otherwise).
   - `HTTPS_HOST` / `HTTPS_PATH` / `HTTPS_SNI` / `HTTPS_PORT` /
     `HTTPS_BODY_TO_REU=1` — build-time target. Hosts >63 chars are a build
     error. The strings live in their own `HTTPS_TARGET_RODATA` segment
@@ -314,14 +316,16 @@ fixed buffers in crypto BSS.
     -D values in `build_mlkem.sh`, pinned in `mlkem_link.s`). Upstream's
     `$30-$3F` default hits `tls_hs_ptr $3E-$3F` and ECDSA/nistcurves. Only
     co-tenant is X25519's per-call `fe_wide` ($40-$7F); ML-KEM never nests
-    in X25519, fp_mul or ECDSA, nor they in it. Other users of `$40-$7F`: none.
+    in X25519, fp_mul or ECDSA, nor they in it. The P-384 module and the chain ring
+    (PQ_HYBRID + TRUST_STORE, post-close only) also use `$40-$73` (ring `$40`,
+    `$46-$73`); they run after the session, never nested in the others.
 
     | range | owner |
     |---|---|
     | `$22-$3C`, `$39/$3A/$3D` | ECDSA bignum; nistcurves fp_mul_i/j, ptr2 |
     | `$3E-$3F` | `tls_hs_ptr` (live across handlers) |
     | `$14-$16`,`$1C`,`$1E-$2F` | X25519 / ChaCha / Poly1305, time-shared |
-    | `$40-$7F` | X25519 `fe_wide`; ML-KEM `$40-$4F` |
+    | `$40-$7F` | X25519 `fe_wide`; ML-KEM `$40-$4F`; P-384 module + chain ring `$40-$73` (post-close) |
     | `$0A-$0D` | libs/sha2 `sha2_src`, `sha2_len` |
   - c64-lib-contract is a **prose dependency, not a submodule** — nothing
     in `make` reads it, so a contract release can never break a build.

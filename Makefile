@@ -493,12 +493,19 @@ endif
 # string anywhere else in the tree to take it from.
 P384_CHAIN :=
 P384_DEPS :=
+P384_STAMP_TAIL :=
 ifeq ($(TRUST_STORE)$(PQ_HYBRID),11)
 P384_CHAIN := 1
 VERIFIERS_VERSION ?= 0.6.1
 ifneq ($(shell printf '%s' '$(VERIFIERS_VERSION)' | grep -Eqx '[0-9]+\.[0-9]+\.[0-9]+' && echo ok),ok)
 $(error VERIFIERS_VERSION must be X.Y.Z (got '$(VERIFIERS_VERSION)'))
 endif
+# The ring carries the build date (tools/integration/build_p384_ring.sh): the
+# explicit P384_BUILD_DATE, else HEAD's commit date. Both ride flags.stamp, on
+# these two products only (every other profile's stamp is unchanged), so a new
+# date or a new commit relinks; an empty date is the loud failure in that script.
+P384_EFFECTIVE_DATE := $(or $(P384_BUILD_DATE),$(shell git -C '$(CURDIR)' log -1 --format=%cd --date=format:%Y%m%d HEAD 2>/dev/null))
+P384_STAMP_TAIL := ;P384_BUILD_DATE=$(or $(P384_EFFECTIVE_DATE),none)
 P384_VF_PRODUCT := $(if $(filter 1,$(USE_NISTCURVES_ONCHIP_COMB)),COMB,ONCHIP)
 CA65FLAGS += -D P384_CHAIN=1 -D P384_VF_V1=$(word 1,$(subst ., ,$(VERIFIERS_VERSION))) \
     -D P384_VF_V2=$(word 2,$(subst ., ,$(VERIFIERS_VERSION))) -D P384_VF_V3=$(word 3,$(subst ., ,$(VERIFIERS_VERSION)))
@@ -598,7 +605,8 @@ endif
 # path by name (tools/uci/rig_https_wiki.py:135). The operator then runs a
 # stale image carrying the OLD HTTPS_HOST and reports "the build knob did
 # nothing" instead of "the build failed". Absence is the honest state after a
-# failure.
+# failure. (-rf, not -f: after a FAILED chain build pass1/mod holds directories,
+# which a plain `rm -f` refuses, and the next build died on its own cleanup.)
 #
 # Kept OUT of the recipe deliberately: make echoes recipe comment lines, so
 # prose sitting there lands in every build's stdout — and this prose contains
@@ -606,7 +614,7 @@ endif
 # for. That cost me a full five-profile false FAIL while writing this.
 $(PRG): $(PRG_DEPS) $(P384_DEPS)
 	@mkdir -p build
-	@rm -f $@ $(P384_OUTPUTS)
+	@rm -rf $@ $(P384_OUTPUTS)
 ifdef P384_CHAIN
 	CA65='$(CA65)' LD65='$(LD65)' CA65FLAGS='$(CA65FLAGS)' LD65_BASE='-C $(CFG)' \
 	  LD65FLAGS='$(LD65FLAGS)' PRG='$@' LABELS='$(LABELS)' LINK_MAP='$(LINK_MAP)' LINK_DBG='$(LINK_DBG)' \
@@ -861,7 +869,7 @@ FLAGS_STAMP_BODY := printf '%s\n' \
     'X25519_SEG_FE25519=$(X25519_SEG_FE25519)' \
     'X25519_SEG_LADDER=$(X25519_SEG_LADDER)' \
     'X25519_SEG_REU=$(X25519_SEG_REU)' \
-    'DEPFILES=ca65 --create-dep'
+    'DEPFILES=ca65 --create-dep$(P384_STAMP_TAIL)'
 
 ifeq ($(STAMP_SKIP),)
 ifeq ($(MAKE_DRY_RUN),)
