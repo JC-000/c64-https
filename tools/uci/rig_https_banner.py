@@ -51,6 +51,16 @@ Device state is `_device_prep.prepare_device` (48 MHz, plus the REU when
 the build needs one), with `preflight_reu` behind it — the same two steps,
 in the same order, as the other five crypto-path rigs.
 
+P-384 chain-check images (TRUST_STORE=1 PQ_HYBRID=1): the policy decides after the
+response and before the body is shown, so the fetch ends with the check's
+screen. The rig uploads the image's verifier file (build/p384/VERIFIERS-*.BIN)
+into the TEST directory the image was built for (TRUST_STORE_DIR=/<vol>/c64https-test;
+anything else is refused: never the real folder), verifies its sha256 after
+upload, empties the store, walks the chain line and answers the policy's
+questions (CHAIN_ANSWER=y|n, default y: accept / trust), prints what the screen
+showed, and only then sends the 'Q' below. NO_VERIFIER_FILE=1 leaves the file
+out (the NOT CHECKED prompt). Everything it wrote there is deleted at the end.
+
 Exit: 0 pass, 1 fail, 78 inconclusive (framing that says nothing about
 length, or a poll budget that expired mid-body — never promoted to a
 pass), 2 fatal, 3 DeviceLock timeout, 4 device prep / REU preflight. The codes come from
@@ -77,7 +87,9 @@ from _device_lock_helper import (  # noqa: E402
     LockTimeoutConfigError, acquire_device_lock,
 )
 from _prg_load import PrgLoadError, load_verified_and_run  # noqa: E402
+from _trust_storage import clean_up  # noqa: E402
 from _device_prep import DevicePrepError, prepare_device  # noqa: E402
+from _device_restore import restore_device_state  # noqa: E402
 from _reu_preflight import ReuPreflightError, preflight_reu  # noqa: E402
 from boot_check import decode_screen, screen_text  # noqa: E402
 # Run-dir helpers, imported rather than copied: `rig_https_wiki.py` already
@@ -97,6 +109,7 @@ from http_body_checks import (  # noqa: E402
 )
 from ip65_hw_checks import check_shadow_ram_readable  # noqa: E402
 from _rig_lifecycle import guard_socket_teardown  # noqa: E402
+import _chain_screen as chain_screen  # noqa: E402
 from _petscii_keys import push_keys, target_keys  # noqa: E402
 
 HOST = os.environ.get("U64_HOST", "192.168.1.81")
@@ -196,6 +209,100 @@ def dump(lines: list[str], title: str) -> None:
     print("--- end ---\n")
 
 
+# --- P-384 chain-check images ---------------------------------------------------------
+
+CHAIN_ANSWER = os.environ.get("CHAIN_ANSWER", "y").lower()
+CHAIN_TIMEOUT = float(os.environ.get("CHAIN_TIMEOUT", str(400 * _SCALE)))
+
+
+def _is_chain_image() -> bool:
+    try:
+        label_addr("p384_chain_check")
+        return True
+    except KeyError:
+        return False
+
+
+def _chain_store_setup(prg: bytes):
+    """(TrustFiles, note) with an empty store and the verifier file uploaded, or (None, why)."""
+    import hashlib
+    from _trust_storage import (CANNOT_RUN_ERRORS, StoreUnavailable, TrustFiles,
+                                image_dir, select_store_dir)
+    from rig_trust_store import image_store_path, load_labels
+    L = load_labels()
+    path = image_store_path(prg, L)
+    try:
+        image_dir(path)
+    except StoreUnavailable as exc:
+        print(f"[fatal] {exc} -- a chain-check image must be built with "
+              f"TRUST_STORE_DIR=/<volume>/c64https-test (the rig never writes the real folder)",
+              file=sys.stderr)
+        return None, ""
+    off = L["p384_vf_name"] - (prg[0] | prg[1] << 8) + 2
+    full = prg[off:prg.index(b"\0", off)].decode("ascii")      # the full path the image opens
+    vf_dir, _, name = full.rpartition("/")
+    vf = PRG_PATH.parent / "p384" / name
+    if vf_dir.casefold() != image_dir(path).casefold():
+        print(f"[fatal] the image opens its verifier file at {full!r} but keeps its store in "
+              f"{image_dir(path)!r}", file=sys.stderr)
+        return None, ""
+    try:
+        store = TrustFiles(HOST, select_store_dir(HOST, path, os.environ.get("TRUST_STORE_DIR")))
+        store.prepare()
+    except CANNOT_RUN_ERRORS as exc:
+        print(f"[fatal] trust store unavailable on {HOST}: {exc}", file=sys.stderr)
+        return None, ""
+    if os.environ.get("NO_VERIFIER_FILE") == "1":
+        return store, f"chain image: {store.dir} emptied; verifier file NOT uploaded (NO_VERIFIER_FILE=1)"
+    data = vf.read_bytes()
+    store.put_verifier(name, data)
+    back = store.get_verifier(name)
+    want = hashlib.sha256(data).hexdigest()
+    if back is None or hashlib.sha256(back).hexdigest() != want:
+        print(f"[fatal] {name}: sha256 after upload differs from the build's", file=sys.stderr)
+        return None, ""
+    return store, f"chain image: {store.dir} emptied; {name} uploaded, sha256 {want} read back"
+
+
+def _walk_chain(client) -> dict:
+    """Walk the policy's screen to its end, answering with CHAIN_ANSWER."""
+    names = ("tp_mode", "net_tcp_state")
+    addrs = {n: label_addr(n) for n in names}
+
+    def r8(n):
+        return bytes(client.read_mem(addrs[n], 1))[0]
+
+    def lines():
+        return decode_screen(bytes(client.read_mem(0x0400, 1000)))
+
+    walker = chain_screen.ChainWalker(
+        lines, lambda k: push_keys(client, target_keys(k)),
+        {"nv_trust": CHAIN_ANSWER, "nv_accept": CHAIN_ANSWER, "signed": CHAIN_ANSWER, "unpinned": "n"})
+    state = {"active": False}
+
+    def done(tl):
+        # The policy may already be over before the first poll (the fetch loop above ran
+        # while it did): then tp_mode is never seen non-zero, but its output is on the
+        # screen. Either one means "it ran"; without the second this waited out CHAIN_TIMEOUT.
+        if r8("tp_mode") != 0 or any(k in tl.t for k in ("verdict", "prompt", "recorded")):
+            state["active"] = True
+        return state["active"] and r8("tp_mode") == 0 and r8("net_tcp_state") != 1
+
+    print("Walking the chain check's screen...")
+    settled = walker.run(done, CHAIN_TIMEOUT)
+    tl = walker.tl
+    verdict = chain_screen.verdict_of(walker.last_lines) or chain_screen.verdict_of(
+        [r.lower() for r in walker.seen_rows])
+    if verdict and verdict.get("reason"):
+        print(f"  chain: reason code on the screen: {verdict['kind']} {verdict['reason']}")
+    print(f"  chain: settled={settled} verdict={tl.texts.get('verdict')!r} "
+          f"prompts={[p[0] for p in tl.prompts]} answers={[(a[0], a[1]) for a in tl.answers]} "
+          f"durations={tl.durations()} (poll gap max {tl.max_gap():.2f}s)")
+    for r in walker.seen_rows[-12:]:
+        print(f"    | {r}")
+    return {"settled": settled, "verdict": verdict}
+
+
 def main() -> int:
     if not PRG_PATH.is_file():
         print(f"ERROR: no PRG at {PRG_PATH}", file=sys.stderr)
@@ -258,8 +365,17 @@ def main() -> int:
 
     client = None
     uci_on = False
+    device_before = None      # the lock-time config prepare_device found, restored at exit
     fetch_in_flight = False
+    store = None
+    chain = False
     try:
+        chain = _is_chain_image()
+        if chain:
+            store, vf_note = _chain_store_setup(prg)
+            if store is None:
+                return 2
+            print(vf_note)
         client = Ultimate64Client(host=HOST, timeout=20.0)
         enable_uci(client)
         uci_on = True
@@ -283,8 +399,8 @@ def main() -> int:
         _prune_old_run_dirs(DEBUG_BASE_DIR, keep=DEBUG_KEEP)
         print(f"Device-state record dir: {prep_dir} (device_state.json)")
         try:
-            prepare_device(client, LABELS_PATH, turbo_mhz=TURBO_MHZ,
-                           artifact_dir=prep_dir)
+            device_before = prepare_device(client, LABELS_PATH, turbo_mhz=TURBO_MHZ,
+                                           artifact_dir=prep_dir).get("before")
         except DevicePrepError as exc:
             print(str(exc), file=sys.stderr)
             return 4
@@ -500,6 +616,11 @@ def main() -> int:
                 tracker.frozen_for(now) < STALL_GRACE_S,
                 now - started, FETCH_TIMEOUT)
 
+        chain_report = None
+        if chain:
+            chain_report = _walk_chain(client)
+            fetch_in_flight = False if chain_report["settled"] else fetch_in_flight
+
         print("Sending 'Q' to leave the viewer so the socket closes...")
         client.send_text("Q", finish_with_return=False)
 
@@ -581,6 +702,13 @@ def main() -> int:
                 disable_uci(client)
             except Exception as exc:
                 print(f"WARNING: disable_uci failed: {exc}")
+        if client is not None and device_before is not None:
+            try:
+                restore_device_state(client, device_before)
+            except Exception as exc:  # noqa: BLE001
+                print(f"WARNING: device restore: {exc}")
+        if store is not None:
+            print(clean_up(store)[1])
         lock.release()
         print(f"Released DeviceLock({HOST})")
 

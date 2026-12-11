@@ -30,3 +30,18 @@ TP_ST_REFUSED   = $81           ; anything else refused (no accept flow)
 .assert TP_ST_FIRST = TP_M_FIRST .and TP_ST_UNPINNED = TP_M_UNPINNED, error, "the hook stores those modes as their verdicts"
 
 TP_HASH_LEN     = 32            ; SPKI SHA-256
+
+; The P-384 chain check's verdict and reasons (src/p384_driver.s; read by the
+; policy, src/net/uci/trust_policy.s). Reasons the ring or the loader set pass
+; through; this one is the policy's own to recognise.
+PV_NONE         = 0             ; the check did not run
+PV_OK           = 1             ; CHAIN OK
+PV_FAIL         = 2             ; CHAIN FAIL
+PV_NC           = 3             ; NOT CHECKED
+PR_NAME         = $66           ; CHANGED: the leaf does not name the typed host
+
+; boot.s p384_body_kind: what the last dial's response holds.
+BK_NONE         = 0             ; nothing to show (no response)
+BK_PRINT        = 1             ; print_resp_body
+BK_VIEW         = 2             ; the viewer (HTTPS_BODY_TO_REU)
+BK_FULL         = 3             ; the sink outgrew the REU

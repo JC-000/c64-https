@@ -2,6 +2,9 @@
 ; Converted from ACME to ca65 in Phase 3 Batch D.
 
         .include "constants.inc"
+        .ifdef P384_CHAIN
+        .include "trust_policy.inc"
+        .endif
 
         ; HTTPS target port. Overridable at build time for test rigs
         ; whose TLS listener cannot bind the privileged default (e.g.
@@ -35,6 +38,13 @@ SINK_PROBE = 1
         .include "cold_bank.inc"
         .import cold_bank_init, cold_call, cold_err
         .export cold_target_prompt, cold_call_ui
+.endif
+.ifdef P384_CHAIN
+        .import p384_gate, p384_slot_check, p384_chain_check
+        .import p384_body_kind, p384_body_deny, p384_dial_reset
+.ifdef USE_NISTCURVES_COMB
+        .import p384_stash_pristine, p384_note_skip
+.endif
 .endif
 .ifdef TRUST_STORE
         ; #155 phase 2 (L3): the trust policy, src/net/uci/trust_policy.s
@@ -82,6 +92,9 @@ SINK_PROBE = 1
         .export do_net_init
         .export do_http_get
         .export do_https_get
+        .ifdef P384_CHAIN
+        .export https_finish
+        .endif
 
         ; ---- exports: banner / menu / status strings ----
         .export banner_msg
@@ -399,6 +412,15 @@ boot_zbss_first:
         ; ec_precompute_256 returns no value and boot consumes no flag
         ; from it. vic_blank/vic_unblank clobber only A, which is dead
         ; across both calls, as is the A used for the border writes.
+.ifdef P384_CHAIN
+        jsr p384_stash_pristine ; the slot's pristine bytes into the REU, hashed
+                                ;  first: the precompute below makes it data-dependent
+        jsr p384_slot_check     ; not the P-256 verifier in the slot: no precompute
+        bcc @pre_ok             ;  (it would run that code); do_https_get refuses,
+        jsr p384_note_skip      ;  and a restore runs the precompute it skipped
+        jmp @no_precompute
+@pre_ok:
+.endif
         lda #<comb_precompute_msg
         ldy #>comb_precompute_msg
         jsr print_string
@@ -416,6 +438,7 @@ boot_zbss_first:
         sta border_color
 @pq_ok:
 .endif
+@no_precompute:
         .endif
 
 .endif ; BACKEND_UCI_M3
@@ -692,6 +715,12 @@ do_https_get:
         rts
 
 @net_ok:
+.ifdef P384_CHAIN
+        jsr p384_gate           ; the P-256 verifier must be in its slot
+        bcc :+
+        rts                     ; VERIFIER FILE NEEDED: nothing dialled
+:
+.endif
         jsr http_resp_init      ; no http_status etc. from the last fetch
 .ifdef BACKEND_UCI
         ; #155 phase 2: the operator types the target (https_target_prompt,
@@ -713,7 +742,12 @@ do_https_get:
         jsr trust_bundle        ; advisory pins; never refuses
 .endif
 .ifdef TRUST_STORE
-@redial:                        ; trust_post's one-fetch UNPINNED retry
+https_redial:                   ; trust_post's one-fetch UNPINNED retry
+.ifdef P384_CHAIN
+        lda #BK_NONE            ; this dial has shown no response yet
+        sta p384_body_kind
+        jsr p384_dial_reset     ; and no stash / verdict of an earlier dial
+.endif
 .endif
         ; --- DNS resolve (UCI: stages the name for TCP_CONNECT) ---
         lda #<tls_hostname
@@ -794,7 +828,7 @@ do_https_get:
         ldy #>dns_fail_msg
         jsr print_string
 .ifdef TRUST_STORE
-        jmp @finish             ; every exit after trust_pre: trust_post
+        jmp https_finish             ; every exit after trust_pre: trust_post
 .else
         rts
 .endif
@@ -814,7 +848,7 @@ do_https_get:
         ldy #>tcp_fail_msg
         jsr print_string
 .ifdef TRUST_STORE
-        jmp @finish
+        jmp https_finish
 .else
         rts
 .endif
@@ -844,7 +878,7 @@ do_https_get:
 @tls_failed:
         jsr net_tcp_close
 .ifdef TRUST_STORE
-        jmp @finish
+        jmp https_finish
 .else
         rts
 .endif
@@ -892,6 +926,20 @@ do_https_get:
 .endif
         jsr http_recv_body
 
+.ifdef P384_CHAIN
+        ; The policy decides what the operator may see (trust_post, below):
+        ; remember WHAT arrived, show it after the verdict (show_body_gated).
+        lda #BK_PRINT
+.if .defined(BACKEND_UCI) .and .defined(VIEWER_LINKED)
+        ldx http_body_sink
+        beq @kind
+        lda #BK_FULL
+        ldx http_sink_full
+        bne @kind
+        lda #BK_VIEW
+.endif
+@kind:  sta p384_body_kind
+.else
 .if .defined(BACKEND_UCI) .and .defined(VIEWER_LINKED)
         ; Lane G stretch-goal hook: when the body sink routed the
         ; response into the REU (http_body_sink != 0), drop into the
@@ -914,6 +962,7 @@ do_https_get:
         ; display response body
         jsr print_resp_body
 
+.endif
 @close:
         jsr tls_close
         jsr net_tcp_close
@@ -922,13 +971,23 @@ do_https_get:
         ldy #>done_msg
         jsr print_string
 .ifdef TRUST_STORE
-@finish:
+https_finish:                   ; (global: tools/test_p384_policy.py enters here)
         ; The socket is closed on every path that reaches here, so the
         ; store may be written and the operator asked (trust_post).
+.ifdef P384_CHAIN
+        jsr p384_chain_check    ; the verdict (src/p384_driver.s); trust_post prints it
+.endif
+.ifdef P384_CHAIN
+        lda #1                  ; fail closed: a policy that never ran (a cold
+        sta p384_body_deny      ;  bank refusal) shows nothing; trust_post clears it
+.endif
         jsr trust_post
         bcs :+
-        jmp @redial             ; C=0: once more, unpinned
+        jmp https_redial             ; C=0: once more, unpinned
 :
+.ifdef P384_CHAIN
+        jmp show_body_gated
+.endif
 .endif
         rts
 ; In LOADER proper (after the rts above), not RODATA (CRYPTO_OVERLAY under
@@ -940,13 +999,43 @@ tls_closed_msg:
         .include "m3_https_get.inc"     ; src/net/uci-m3/: do_https_get
 .endif ; BACKEND_UCI_M3
 
+.ifdef P384_CHAIN
+; show_body_gated - the response, once the trust policy has decided (P384_CHAIN).
+; Nothing is shown when the policy withheld it (p384_body_deny) or when this
+; dial received no response (p384_body_kind = BK_NONE: on those exits
+; http_resp_buf holds the typed path, not a body).
+show_body_gated:
+        lda p384_body_deny
+        bne @wipe
+        lda p384_body_kind
+        cmp #BK_PRINT
+        beq print_resp_body
+.if .defined(BACKEND_UCI) .and .defined(VIEWER_LINKED)
+        cmp #BK_VIEW
+        beq viewer_enter
+        cmp #BK_FULL
+        bne @out
+        lda #<sink_full_msg
+        ldy #>sink_full_msg
+        jmp print_string
+.endif
+@out:   rts
+@wipe:  lda #0                  ; withheld: it must not linger. A later fetch
+        sta http_resp_buf       ;  prints the buffer up to ITS length
+        sta http_resp_len       ;  (print_resp_body), and the kind is spent
+        sta http_resp_len+1
+        sta p384_body_kind
+        rts
+.endif
+
 .if .defined(BACKEND_UCI) .and .defined(VIEWER_LINKED)
 sink_full_msg:
         .byte "BODY TOO BIG FOR THE REU", $0d, 0
 .endif
 
 ; =============================================================================
-; print_resp_body - print up to 200 bytes of http_resp_buf to screen.
+; print_resp_body - print up to 200 bytes of http_resp_buf to screen (P384_CHAIN:
+; and no further than http_resp_len, this body's own length).
 ; Bytes originate from the network as ASCII, so they are fed through
 ; ascii_chrout (below) which translates ASCII -> PETSCII before CHROUT.
 ; =============================================================================
@@ -955,6 +1044,13 @@ print_resp_body:
 @loop:
         cpx #200
         beq @done
+.ifdef P384_CHAIN
+        lda http_resp_len+1     ; the buffer is not cleared between fetches and
+        bne @in                 ;  body_append writes no NUL: stop at THIS
+        cpx http_resp_len       ;  body's length, not at an earlier body's tail
+        beq @done
+@in:
+.endif
         lda http_resp_buf,x
         beq @done               ; stop at null
         jsr ascii_chrout

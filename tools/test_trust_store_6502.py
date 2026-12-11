@@ -408,6 +408,10 @@ class Machine:
         self.labels = labels
         self.dos = dos
         self.mem = Memory(image, load_addr, dos)
+        # boot.s zeroes $A000-$BFFF before anything runs (the shadow BSS). The PRG's file bytes
+        # there are NOT zero on a PQ_HYBRID image (ML-KEM's code loads at $A000), so tls_state
+        # held junk and cold_call refused every call as busy (reason 9).
+        self.mem.ram[0xA000:0xC000] = bytes(0x2000)
         for n in ("uci_status_len", "uci_status_force", "net_last_error",
                   "net_tcp_state"):
             self.mem.write(labels[n], 0)

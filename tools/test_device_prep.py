@@ -646,7 +646,7 @@ def _crypto_path_rigs():
 def test_the_discovery_rule_finds_the_known_rigs() -> None:
     """The rule must not quietly narrow to nothing (or to everything)."""
     names = {p.name for p in _crypto_path_rigs()}
-    expected = {"bench_ecdsa_u64e.py", "rig_https_bad_finished.py",
+    expected = {"bench_ecdsa_u64e.py", "rig_chain_check.py", "rig_https_bad_finished.py",
                 "rig_https_live.py", "rig_https_local.py",
                 "rig_https_wiki.py", "rig_https_banner.py",
                 "rig_close_retry.py", "rig_https_refetch.py",

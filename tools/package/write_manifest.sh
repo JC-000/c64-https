@@ -32,8 +32,10 @@ echo "TLS 1.3 / HTTPS client for the Commodore 64. Everything here is prebuilt:"
 echo "you need no assembler, no cc65, no Python packages and no build step."
 echo
 echo "DEMONSTRATION AND EDUCATIONAL USE ONLY. This client is not cryptographically"
-echo "secure (weak entropy, no certificate chain validation), including the"
-echo "post-quantum hybrid key exchange the UCI images offer."
+echo "secure (weak entropy, no certificate chain validation during the"
+echo "handshake; the UCI images run an optional check on the chain afterwards,"
+echo "see VERIFIER FILES below), including the post-quantum hybrid key exchange"
+echo "the UCI images offer."
 echo
 echo "generated : $(info generated)"
 echo "git HEAD  : $(info git_head)"
@@ -41,6 +43,7 @@ if [ "$(info git_dirty)" = "yes" ]; then
 echo "            WARNING: built from a DIRTY working tree, not a clean checkout"
 fi
 echo "ip65 blob : $(info ip65_blob_bytes) bytes, sha256 $(info ip65_blob_sha256)"
+echo "P-384 pins: build date $(info p384_build_date) ($(info p384_build_date_source)), verifier version $(info verifiers_version) ($(info verifiers_version_source))"
 echo
 # A partial release must announce itself at the top, not bury the gap in a
 # checksum list that simply has fewer lines than it should. Anyone diffing two
@@ -160,6 +163,48 @@ echo
 echo "  Each variant is built on its own, from a clean tree, against the submodule"
 echo "  pins listed above. What identifies the one you have is its sha256 in the"
 echo "  checksum list at the end of this file — check your download against it."
+echo
+echo "------------------------------------------------------------------------------"
+echo " VERIFIER FILES (UCI images only)"
+echo "------------------------------------------------------------------------------"
+echo
+echo "  The two UCI images check the server's certificate chain after the"
+echo "  session, using code and anchor keys that live in a separate file beside"
+echo "  the PRG, not inside it. Each image names the exact file it needs and"
+echo "  refuses any other: the PRG carries the SHA-256 of every part of it."
+echo
+echo "  YOU MUST COPY THE FILE TO THE USB DRIVE, in the same folder as the"
+echo "  trusted-hosts store:"
+echo
+echo "      /USB1/C64-HTTPS/<file name below>"
+echo
+echo "  The program reads it from there through the Ultimate's DOS. The copy on"
+echo "  the .d64 (a SEQ file named verifiers) is for distribution only: the"
+echo "  C64 never reads it from the 1541 drive. Without the file on the USB drive"
+echo "  the image still works for ordinary fetches, but the chain check cannot"
+echo "  run: a first-use connection prints CA NOT VERIFIED 60 (the 60 says the"
+echo "  file is missing) and asks TRUST THIS KEY? Y/N. If the file is damaged or from another build,"
+echo "  the image refuses the check; it never runs unverified code. Keep the"
+echo "  file in place: after a check it is also what puts the P-256 verifier"
+echo "  back (VERIFIER FILE NEEDED on the screen means it is missing or wrong)."
+echo
+printf '  %-32s %8s  %-8s %s\n' "file" "bytes" "image" "sha256"
+grep '^variant=' "$BUILD_INFO" | while read -r rec; do
+    case "$rec" in *" verifiers_file="*) ;; *) continue ;; esac
+    vkey="${rec#variant=}"; vkey="${vkey%% *}"
+    vf=""; vb=""; vs=""
+    for kv in $rec; do
+        case "$kv" in
+            verifiers_file=*)   vf="${kv#verifiers_file=}" ;;
+            verifiers_bytes=*)  vb="${kv#verifiers_bytes=}" ;;
+            verifiers_sha256=*) vs="${kv#verifiers_sha256=}" ;;
+        esac
+    done
+    printf '  %-32s %8s  %-8s %s\n' "$vf" "$vb" "$vkey" "$vs"
+done
+echo
+echo "  Build date $(info p384_build_date) and version $(info verifiers_version) are fixed for this release, so"
+echo "  the file is byte-for-byte reproducible from the same commit."
 echo
 echo "------------------------------------------------------------------------------"
 echo " DISK IMAGES (.d64)"

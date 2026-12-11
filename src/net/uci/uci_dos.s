@@ -41,6 +41,9 @@
 
 .export dos_open, dos_close, dos_read, dos_write
 .export dos_len, dos_cnt
+.ifdef P384_CHAIN
+.export dos_seek, dos_gettime
+.endif
 
 DOS_TARGET      = $01
 DOS_CMD_OPEN    = $02
@@ -48,9 +51,18 @@ DOS_CMD_CLOSE   = $03
 DOS_CMD_READ    = $04
 DOS_CMD_WRITE   = $05
 DOS_CMD_MKDIR   = $16           ; CREATE_DIR: the last component only
+DOS_CMD_SEEK    = $06           ; FILE_SEEK: 4 B little-endian position
+DOS_CMD_TIME    = $26           ; GET_TIME: 19 B "YYYY/MM/DD HH:MM:SS"
 DOS_WCHUNK_PAGES = 1            ; 256 B per WRITE_DATA (S1: 891 B max)
 
+.if .defined(P384_CHAIN) .and .defined(USE_NISTCURVES_COMB)
+; P384_CHAIN comb: the cold bank's TRUST group has no byte left, and the chain
+; check's driver (src/p384_driver.s, resident) needs DOS while the group is not
+; running, so the DOS primitives sit in resident NET_CODE (cfg TRUST_DOS_CODE).
+.segment "TRUST_DOS_CODE"
+.else
 .segment "TRUST_STORE_CODE"
+.endif
 
 ; dos_open — A/X = zero-terminated name (< 256 B), Y = mode.
 ; Out: C=0 opened; C=1 failed (reason line in uci_status_buf) or timed out.
@@ -211,6 +223,44 @@ dos_write:
 @done:  clc
         rts
 
+.ifdef P384_CHAIN
+; dos_seek — A/X = new file position (16 bit; the position's upper two bytes
+; are sent as zero). C=0 done; C=1 failure line, timeout, or no file open.
+dos_seek:
+        sta dos_pos
+        stx dos_pos+1
+        lda #DOS_CMD_SEEK
+        jsr dos_hdr
+        bcs @out
+        lda dos_pos
+        jsr uci_put_byte
+        lda dos_pos+1
+        jsr uci_put_byte
+        lda #$00
+        jsr uci_put_byte
+        lda #$00
+        jsr uci_put_byte
+        jmp dos_finish
+@out:   rts
+
+; dos_gettime — A/X = destination of the 19 reply bytes. Out: dos_cnt = bytes
+; stored; C=1 on a timeout, a failure line, or a longer reply. Compare
+; dos_cnt with 19 as with dos_read.
+dos_gettime:
+        sta dos_store+1
+        stx dos_store+2
+        lda #DOS_CMD_TIME
+        jsr dos_hdr
+        bcs @out
+        lda #19
+        sta dos_cap
+        lda #$00
+        sta dos_cnt
+        sta dos_cnt+1
+        jmp dos_finish
+@out:   rts
+.endif
+
 ; dos_hdr — wait idle, then send target + command A. C=1: timed out.
 dos_hdr:
         pha
@@ -232,3 +282,6 @@ dos_hdr:
 dos_len:  .res 2
 dos_cnt:  .res 2
 dos_cap:  .res 2
+.ifdef P384_CHAIN
+dos_pos:  .res 2
+.endif

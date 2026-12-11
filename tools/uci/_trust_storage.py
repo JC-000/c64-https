@@ -49,11 +49,24 @@ from c64_test_harness import (
     storage_writable_volumes,
 )
 
+import re
+
 TEST_DIR_NAME = "c64https-test"
+#: The same test directory under a name 3 characters shorter. The uci-onchip image has
+#: no spare bytes in CRYPTO_OVERLAY: every character of TRUST_STORE_DIR is a byte
+#: there, and "/USB1/c64https-test" (19) overflows it by 3 where "/USB1/C64-HTTPS"
+#: (15) builds. Build the rig image with TRUST_STORE_DIR=/USB1/c64https-t (16, which
+#: links with none to spare) and the rigs use that directory. Both names are
+#: dedicated test directories, never the real store's.
+TEST_DIR_ALIASES = ("c64https-t",)
 OURS = ("TRUSTED-HOSTS.A", "TRUSTED-HOSTS.B")
 #: Read by the image when present (TRUST_BUNDLE=1), so it must not be.
 PROBED = ("TRUSTED-HOSTS.P",)
 SLOT_SUFFIX = "/TRUSTED-HOSTS."
+#: The P-384 chain check's verifier file (tools/p384_verifiers.py name_of). It
+#: lives beside the store; a rig that uploads one deletes exactly the names it
+#: put there, never a pattern.
+VERIFIER_RE = re.compile(r"VERIFIERS-(ONCHIP|COMB)-[0-9]+\.[0-9]+\.[0-9]+\.BIN")
 
 
 class StoreUnavailable(Exception):
@@ -97,7 +110,7 @@ def image_dir(store_path: str) -> str:
                                f"{SLOT_SUFFIX!r}")
     d = store_path[: -len(SLOT_SUFFIX)]
     parts = d.split("/")
-    if len(parts) != 3 or parts[0] != "" or not parts[1] or parts[2] != TEST_DIR_NAME:
+    if len(parts) != 3 or parts[0] != "" or not parts[1] or parts[2] not in (TEST_DIR_NAME, *TEST_DIR_ALIASES):
         raise StoreUnavailable(
             f"the image stores at {store_path!r}; the trust rigs only run against "
             f"TRUST_STORE_DIR=/<volume>/{TEST_DIR_NAME} (they delete TRUSTED-HOSTS.A/TRUSTED-HOSTS.B there)")
@@ -125,7 +138,7 @@ def select_store_dir(host: str, store_path: str, explicit: str | None = None) ->
     writable = storage_writable_volumes(host)
     for v in writable:
         if v.casefold() == vol.casefold():
-            return f"/{v}/{TEST_DIR_NAME}"
+            return f"/{v}/{want.split('/')[2]}"
     volumes = storage_volumes(host)                # only to name them
     if not writable:
         raise StoreUnavailable(
@@ -143,6 +156,10 @@ class TrustFiles:
     def __init__(self, host: str, directory: str) -> None:
         self.host, self.dir = host, directory
         self.a, self.b = f"{directory}/TRUSTED-HOSTS.A", f"{directory}/TRUSTED-HOSTS.B"
+        #: verifier files this object uploaded (the only ones it will delete)
+        self.verifiers: list[str] = []
+        #: full paths of copies placed elsewhere on purpose (put_verifier_at)
+        self.extra_verifiers: list[str] = []
 
     def get(self, path: str) -> bytes | None:
         """The file's bytes, or None when it does not exist. Every other
@@ -164,14 +181,78 @@ class TrustFiles:
             raise ValueError(f"{path} is not one of this rig's files ({self.a}, {self.b})")
         storage_put_file(self.host, path, bytes(data), overwrite=True)
 
+    def put_verifier(self, name: str, data: bytes) -> None:
+        """Upload the verifier file `name` into the test directory and read it
+        back: the bytes on the device must be the bytes sent."""
+        if not VERIFIER_RE.fullmatch(name):
+            raise ValueError(f"{name!r} is not a verifier file name")
+        if not data:
+            raise ValueError("refusing a zero-byte verifier file")
+        path = f"{self.dir}/{name}"
+        storage_put_file(self.host, path, bytes(data), overwrite=True)
+        if name not in self.verifiers:
+            self.verifiers.append(name)
+        back = self.get(path)
+        if back != bytes(data):
+            raise StoreUnavailable(f"{path}: read-back differs from what was uploaded "
+                                   f"({None if back is None else len(back)} B vs {len(data)} B)")
+
+    def put_verifier_at(self, directory: str, name: str, data: bytes) -> str:
+        """DIAGNOSTIC: a copy of the verifier file in another directory of the same
+        volume (a program that opens the bare name finds it only where the DOS's
+        current directory is). The rig deletes exactly this path at the end; a
+        directory inside the real store's folder is refused."""
+        if not VERIFIER_RE.fullmatch(name):
+            raise ValueError(f"{name!r} is not a verifier file name")
+        d = directory.rstrip("/")
+        if d.casefold().endswith("/c64-https") or "/c64-https/" in d.casefold() + "/":
+            raise ValueError(f"{directory} is the real store's folder: refused")
+        if d.split("/")[1:2] != self.dir.split("/")[1:2]:
+            raise ValueError(f"{directory} is not on the test directory's volume")
+        path = f"{d}/{name}"
+        if self.get(path) is not None:
+            raise StoreUnavailable(f"{path} already exists and is not the rig's: not overwritten")
+        storage_put_file(self.host, path, bytes(data), overwrite=False)
+        self.extra_verifiers.append(path)
+        return path
+
+    def get_verifier(self, name: str) -> bytes | None:
+        if not VERIFIER_RE.fullmatch(name):
+            raise ValueError(f"{name!r} is not a verifier file name")
+        return self.get(f"{self.dir}/{name}")
+
+    def delete_leftover_verifiers(self) -> None:
+        """Delete verifier-named files a dead run left in the test directory."""
+        try:
+            names = [e.name for e in storage_list_dir(self.host, self.dir)]
+        except FileNotFoundError:
+            return
+        for n in names:
+            if VERIFIER_RE.fullmatch(n):
+                storage_delete_file(self.host, f"{self.dir}/{n}", missing_ok=True)
+
+    def delete_verifiers(self) -> None:
+        for path in list(self.extra_verifiers):
+            storage_delete_file(self.host, path, missing_ok=True)
+            self.extra_verifiers.remove(path)
+        for n in list(self.verifiers):
+            storage_delete_file(self.host, f"{self.dir}/{n}", missing_ok=True)
+            self.verifiers.remove(n)
+
     def delete(self, name: str) -> None:
         if name not in OURS:
             raise ValueError(f"{name} is not one of this rig's files {OURS}")
         storage_delete_file(self.host, f"{self.dir}/{name}", missing_ok=True)
 
+    def delete_store_files(self) -> None:
+        """TRUSTED-HOSTS.A/B only: the verifier file uploaded for the image stays."""
+        for n in OURS:
+            self.delete(n)
+
     def delete_ours(self) -> None:
         for n in OURS:
             self.delete(n)
+        self.delete_verifiers()
 
     def check_only_ours(self) -> None:
         """StoreUnavailable if the directory exists and holds anything but
@@ -180,7 +261,10 @@ class TrustFiles:
             names = [e.name for e in storage_list_dir(self.host, self.dir)]
         except FileNotFoundError:
             return
-        foreign = sorted(set(names) - set(OURS))
+        # A verifier file is the rig's own kind of file (a copy of a build
+        # artifact), so one left by a run that died is not a stranger: prepare()
+        # deletes it (prepare_verifiers) along with the store files.
+        foreign = sorted(n for n in set(names) - set(OURS) if not VERIFIER_RE.fullmatch(n))
         for n in PROBED:
             if n not in foreign and self.get(f"{self.dir}/{n}") is not None:
                 foreign.append(n)
@@ -217,6 +301,7 @@ class TrustFiles:
         device is touched, not a phase-14 failure later); recreate it."""
         self.check_only_ours()
         self.delete_ours()
+        self.delete_leftover_verifiers()
         try:
             self.remove_dir()
         except StoreLeftovers as exc:

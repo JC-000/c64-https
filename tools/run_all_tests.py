@@ -80,6 +80,12 @@ SUITE_ORDER = (
 #   tools/test_pq_keyschedule.py    hybrid IKM mlkem_ss || x25519_ss + zeroing (P5)
 #   tools/mutate_pq_sh.py           breaks each P4 check, expects red   (P4)
 #   tools/test_pq_keylog_check.py   the hardware oracle (pytest, no VICE)
+# P384_CHAIN suites (TRUST_STORE=1 PQ_HYBRID=1; onchip and comb; same reason):
+#   tools/test_p384_chain.py        slot latch, stash, gate
+#   tools/test_p384_verifiers.py    the verifier file's build
+#   tools/test_p384_driver.py       the post-close driver (--product onchip|comb)
+#   tools/test_p384_policy.py       the trust policy's use of the verdict (step 5)
+#   tools/mutate_p384_driver.py, tools/mutate_p384_policy.py   break each, expect red
 
 # Suites that define run_tests() but are deliberately NOT dispatched here,
 # as {module: why}. Anything absent from both this and SUITE_ORDER fails

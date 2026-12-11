@@ -62,7 +62,8 @@
 ; directly (a cold tenant must never call cold_call: the fetch would
 ; overwrite it). TRUST_PROMPT_CODE (the shared question, the key reader,
 ; the hex helpers) rides the same group on comb; under TRUST_BUNDLE the
-; group is full, so it is TRUST_PROMPT_RES, resident. The policy's state is
+; group is full, so it is TRUST_PROMPT_RES, resident; under P384_CHAIN (which
+; wins over TRUST_BUNDLE) it is TRUST_PROMPT_CRES, resident too. The policy's state is
 ; resident: TRUST_POLICY_BSS (_RES under TRUST_BUNDLE), in src/cert_pin.s.
 
 .include "constants.inc"
@@ -75,6 +76,9 @@
 .import tp_mode, tp_bwarn, tp_ovr_armed, tp_got, tp_override, tp_ovr_key
 .import ts_state, ts_reason, ts_key, ts_rec
 .import trust_store_lookup
+.ifdef P384_CHAIN
+.import p384_verdict, p384_reason, p384_print_verdict, p384_body_deny, p384_chained
+.endif
 .ifdef HTTPS_PIN_SPKI
 .import http_host_target
 .endif
@@ -269,6 +273,11 @@ cold_tp_post:
 .else
 trust_post:
 .endif
+.ifdef P384_CHAIN
+        lda #0                  ; this run decides; boot set 1 in case it never runs
+        sta p384_body_deny
+        sta p384_chained
+.endif
         lda tp_mode
         cmp #TP_M_UNPINNED
         bne @not_unpinned
@@ -286,9 +295,23 @@ trust_post:
         beq @refused
         lda cert_pin_status
         cmp #TP_ST_ACCEPT
+.ifdef P384_CHAIN
+        beq @acc_chain
+.else
         beq @accepted
+.endif
         cmp #TP_ST_FIRST
         bne @done               ; MATCH / PINWARN: nothing to write
+.ifdef P384_CHAIN
+        jsr tp_chain_gate       ; the check's verdict decides whether to record
+        bcc @allowed
+        inc p384_body_deny      ; denied: no record, no body
+        lda #<tp_notrec_msg
+        ldy #>tp_notrec_msg
+        jsr print_string
+        jmp @done
+@allowed:
+.endif
 .ifdef TRUST_BUNDLE
         lda tp_bwarn
         beq @tofu
@@ -310,6 +333,15 @@ trust_post:
         lda #TS_MODE_ACCEPTED
         jsr tp_record
         jmp @done
+
+.ifdef P384_CHAIN
+@acc_chain:                     ; armed under CHAIN OK (2) records as CA-verified
+        lda tp_ovr_armed
+        and #2
+        lsr
+        sta p384_chained
+        jmp @accepted
+.endif
 
 @refused:
         lda cert_pin_status
@@ -341,12 +373,17 @@ tp_changed:
         lda #<(tp_got + TP_HASH_LEN/2)
         ldy #>(tp_got + TP_HASH_LEN/2)
         jsr @half
+.ifdef P384_CHAIN
+        jsr tp_chain_offer      ; the verdict, and the accept question if it allows one
+        bcc :+                  ; C=0: Y
+.else
         lda #<tp_accept_q_msg   ; "ACCEPT ON RETRY? A=YES"
         ldy #>tp_accept_q_msg
         jsr print_string
         jsr tp_getkey
         cmp #KEY_A
         beq :+
+.endif
         jmp tp_ask_unpinned
 :
         ldx #TP_HASH_LEN-1      ; arm: exactly the hash just shown...
@@ -360,6 +397,13 @@ tp_changed:
         dex
         bpl @armk
         inc tp_ovr_armed
+.ifdef P384_CHAIN
+        lda p384_verdict        ; armed under CHAIN OK: 2, so the redial records it as such
+        cmp #PV_OK
+        bne :+
+        inc tp_ovr_armed
+:
+.endif
         lda #<tp_armed_ok_msg
         ldy #>tp_armed_ok_msg
         jsr print_string
@@ -368,6 +412,85 @@ tp_changed:
 @half:  ldx #TP_HASH_LEN/2
         jsr print_hexn
         jmp tp_cr
+
+.ifdef P384_CHAIN
+.segment "TRUST_CHAIN_CODE"
+; tp_chain_gate — first use, handshake completed: print the check's outcome and
+; decide. C=0 record the key; C=1 do not. CHAIN OK records; CHAIN FAIL never
+; does; NOT CHECKED (anything else, a check that did not run included) asks,
+; and only Y records: RETURN or any other key is N.
+tp_chain_gate:
+        jsr p384_print_verdict  ; A = verdict
+        cmp #PV_OK
+        beq @yes
+        cmp #PV_FAIL
+        beq @no
+        jsr tp_nv_head
+        lda #<tp_trust_q_msg
+        ldy #>tp_trust_q_msg
+        bne tp_ask_yn           ; always
+@yes:   inc p384_chained        ; recorded as CA-verified
+        clc
+        rts
+@no:    sec
+        rts
+
+; tp_chain_offer — KEY CHANGED: print the outcome and, where one is allowed,
+; ask whether to accept. C=0 Y; C=1 no question was asked, or not Y. CHAIN OK
+; here means only that a CA-signed certificate for this name carries the new
+; key: the handshake stopped at the pin check, so the server has not proven it
+; holds it. The redial does.
+tp_chain_offer:
+        jsr p384_print_verdict
+        cmp #PV_OK
+        beq @ok
+        cmp #PV_FAIL
+        beq @no                 ; a failed check offers no accept
+        lda p384_reason
+        cmp #PR_NAME
+        beq @no                 ; neither does a certificate for another host
+        ; the stored key was CA-verified: an unchecked replacement is a downgrade
+        lda ts_rec + TS_REC_FLAGS
+        and #TS_F_CHAINED
+        beq @plain
+        lda #<tp_prevca_msg
+        ldy #>tp_prevca_msg
+        jsr print_string
+        sec
+        rts
+@plain: jsr tp_nv_head
+        lda #<tp_acc_q_msg
+        ldy #>tp_acc_q_msg
+        bne tp_ask_yn           ; always
+@ok:    lda #<tp_signed_msg
+        ldy #>tp_signed_msg
+        bne tp_ask_yn           ; always
+@no:    sec
+        rts
+
+; tp_nv_head — "CA NOT VERIFIED nn" and RETURN, nn = why it was not (RN_*, as
+; "CHAIN FAIL nn" shows RR_*: a missing file, a bad ring hash and an unpinned
+; issuer must not look alike). The question follows on its own line.
+tp_nv_head:
+        lda #<tp_nv_msg
+        ldy #>tp_nv_msg
+        jsr print_string
+        lda #<p384_reason
+        ldy #>p384_reason
+        jmp tp_hex1_cr
+
+; tp_ask_yn — A/Y = the question: ask it, one key. C=0 only for Y.
+tp_ask_yn:
+        jsr print_string
+        jsr tp_getkey
+        cmp #KEY_Y
+        beq @y
+        sec
+        rts
+@y:     clc
+        rts
+.segment "TRUST_POLICY_CODE"
+.endif
 
 ; tp_record — A = TS_MODE_*: build ts_rec for this host from tp_got, stage
 ; it and save it; report the outcome. The store's load from trust_pre is
@@ -380,9 +503,15 @@ tp_record:
         dex
         bpl @spki
         lda #0
+.ifndef P384_CHAIN
         sta ts_rec + TS_REC_FLAGS
+.endif
         sta ts_rec + TS_REC_USES
         sta ts_rec + TS_REC_USES+1
+.ifdef P384_CHAIN
+        lda p384_chained        ; TS_F_CHAINED iff recorded under CHAIN OK
+        sta ts_rec + TS_REC_FLAGS
+.endif
         ldx #0                  ; display: the host's first 12 bytes,
         ldy #0                  ;  zero-padded (Y = 0 once it ends)
 @disp:  lda tls_hostname,x
@@ -446,14 +575,27 @@ tp_notrec_msg:  .byte "KEY NOT RECORDED", $0d, 0
 tp_nobundle_msg: .byte "NO BUNDLE", $0d, 0
 tp_bundle_rd_msg: .byte "BUNDLE READ FAIL ", 0
 .endif
+.ifdef P384_CHAIN
+tp_nv_msg:      .byte "CA NOT VERIFIED ", 0
+tp_trust_q_msg: .byte "TRUST THIS KEY? Y/N ", 0
+tp_acc_q_msg:   .byte "ACCEPT? Y/N ", 0
+tp_prevca_msg:  .byte "PREVIOUS KEY WAS CA-VERIFIED", $0d, 0
+tp_signed_msg:  .byte "NEW KEY IS CA-SIGNED. ACCEPT? Y/N ", 0
+.ifndef TRUST_BUNDLE
+tp_notrec_msg:  .byte "KEY NOT RECORDED", $0d, 0
+.endif
+.endif
 
 ; =============================================================================
 ; TRUST_PROMPT_CODE: the shared question, the key reader and the hex
 ; helpers. Called only from trust_pre / trust_post, so on comb they can
 ; ride the cold TRUST group with them; under TRUST_BUNDLE that group is
-; full and they are TRUST_PROMPT_RES, resident (the cfgs place both).
+; full and they are TRUST_PROMPT_RES, resident; under P384_CHAIN they are
+; TRUST_PROMPT_CRES instead (the cfgs place all three).
 ; =============================================================================
-.ifdef TRUST_BUNDLE
+.ifdef P384_CHAIN
+.segment "TRUST_PROMPT_CRES"
+.elseif .defined(TRUST_BUNDLE)
 .segment "TRUST_PROMPT_RES"
 .else
 .segment "TRUST_PROMPT_CODE"

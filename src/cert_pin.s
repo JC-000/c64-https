@@ -101,6 +101,10 @@
 .endif
 .endif
 
+.ifdef P384_CHAIN
+.import p384_stash_leaf
+.export p384_stash_len, p384_name_ok
+.endif
 .import sha256_init
 .import sha256_update
 .import sha256_final
@@ -142,6 +146,9 @@ cert_pin_check:
         bcs :+
         dec zp_ptr+1
 :
+.ifdef P384_CHAIN
+        jsr p384_stash_leaf             ; the chain check's copy of the leaf (p384_chain.s)
+.endif
         jsr sha256_init
         lda zp_ptr                      ; the library pads and counts the window
         sta sha2_src
@@ -227,6 +234,19 @@ cert_pin_check:
         sta cert_pin_status
         ldx #TP_REP_CHANGED
         jsr tp_report
+.ifdef P384_CHAIN
+        ; The chain check may run on this refusal only for a leaf that names
+        ; the typed host, and the refusal returns before the name check at
+        ; @pass: run it here, record the verdict, refuse exactly as before.
+        ; NOT proof of possession: no CertificateVerify has run, so the
+        ; server is NOT shown to hold this key (step 5's prompt depends on it).
+        jsr x509_verify_hostname        ; C=0 matched; clobbers A,X,Y,zp_ptr,der_len and
+                                        ;  x509_name's own this_end/limit storage
+        lda #0
+        bcs :+
+        lda #1
+:       sta p384_name_ok                ; cleared per connection (cert_pin_hs_keys)
+.endif
         sec
         rts
 
@@ -343,6 +363,11 @@ cert_pin_status:
 cert_pin_hs_keys:
         lda #0
         sta cert_pin_status             ; new handshake: nothing pinned yet
+.ifdef P384_CHAIN
+        sta p384_stash_len              ; ...and nothing stashed
+        sta p384_stash_len+1
+        sta p384_name_ok                ; ...and no name verdict from an earlier dial
+.endif
         jmp tls_derive_handshake_keys
 
 cert_pin_send_finished:
@@ -528,6 +553,10 @@ tp_ovr_armed: .res 1            ; != 0: tp_override applies to tp_ovr_key
 tp_got:       .res TP_HASH_LEN  ; the server's SPKI hash, this connection
 tp_override:  .res TP_HASH_LEN  ; the one hash the operator accepted
 tp_ovr_key:   .res TS_KEY_SIZE  ; ...for this host key (ts_key)
+.ifdef P384_CHAIN
+p384_stash_len: .res 2          ; leaf stash length at $D000; 0 = no stash (p384_chain.s)
+p384_name_ok:   .res 1          ; != 0: on CHANGED, the presented leaf names the typed host
+.endif
 .ifdef TRUST_BUNDLE
 tb_found:     .res 1            ; != 0: tb_spki is the bundle's pin
 tb_spki:      .res TP_HASH_LEN

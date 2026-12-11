@@ -242,6 +242,76 @@ otherwise, and nothing here said it before:
   `TRUST.B`. The new images do not read those. Move them into
   `/USB1/C64-HTTPS/` and rename them `TRUSTED-HOSTS.A` / `TRUSTED-HOSTS.B`, or
   simply let the hosts be recorded again.
+- **A CA check before a key is remembered (UCI images with the verifier file).**
+  When the client is about to record a key (the first fetch of a host, or a key
+  change you accept), it checks, after the connection is closed, that the
+  leaf certificate the server presented was signed by a CA key built into the
+  verifier file `VERIFIERS-<product>-<version>.BIN` (`ONCHIP` or `COMB`; it goes
+  in `/USB1/C64-HTTPS/`, next to the store, and is built with the image) and is
+  inside its dates. The anchors are Let's Encrypt's YE2 (P-384) and Sectigo DV
+  E36 (P-256). It prints one of three outcomes:
+  - `CHAIN OK <CA>`: the key is recorded and the response is shown. If the
+    Ultimate's clock was not set, ` CLOCK NOT SET` follows: with no usable clock
+    (none, an unreadable one, or one earlier than the image's build date) the
+    **expiry** is still tested, against the build date as "today" (so a
+    certificate that expired before this image was built is `CHAIN FAIL 09`),
+    but `notBefore` is not tested and a certificate that expires after the build
+    date passes whatever the real date is.
+  - `CHAIN FAIL <nn>`: the key is **not** recorded and the response is never
+    shown (`KEY NOT RECORDED`). The client sets the response's length to zero
+    and its first byte to NUL; the rest of the buffer is not cleared, but a
+    later fetch prints only up to its own length. `nn` is a hex reason code:
+    the certificate does not parse, does not carry the key it was presented with, a pinned CA's
+    signature on it is wrong, or it is outside its dates. The ones a user can
+    act on: `09` expired (or the Ultimate's clock is far ahead of the real
+    date), `0A` not yet valid (the clock is behind), `08` the validity field is
+    malformed, `70` the CA's signature did not verify (a certificate that is not
+    this CA's, or a damaged one), `06` the certificate does not carry the key the
+    handshake used. The rest (`01`-`05`, `07`, `0B`, `0C`) mean the certificate
+    is not well-formed DER of the shape the check accepts. **A first use with
+    `CHAIN FAIL` stops there:** nothing is recorded, nothing is shown, and no
+    question is asked. Fix the clock (`09`/`0A`) and fetch again. A legitimate
+    certificate this strict parser rejects makes that host unreachable on first
+    use until the parser changes. The stop covers only a certificate the check
+    could read and found wrong. A certificate from an issuer that is not one of
+    the two anchors, or a missing or bad verifier file, is `CA NOT VERIFIED`
+    (below) and gets the ordinary `TRUST THIS KEY? Y/N` question, so the hard
+    stop is not by itself protection against interception. (A key *change* that
+    fails still offers `CONTINUE UNPINNED? Y/N`, which fetches once without
+    any key check and records nothing.)
+  - `CA NOT VERIFIED <nn>` followed by `TRUST THIS KEY? Y/N`: the issuer is not
+    one of the two anchors (`42`), the verifier file is missing (`60`),
+    unreadable (`61`) or does not match the image (`62`, `65`, `67`), or the
+    handshake kept no certificate to check (`41`). Only `Y` records the key and
+    shows the response; RETURN or any other key is `N`. The key is then
+    recorded **without** the CA-verified flag. A missing verifier file therefore
+    asks on every first use; it never falls back to recording silently. (A
+    separate `VERIFIER FILE NEEDED` stops a fetch when the check's own code
+    could not be put back after a check.) A key typed before a question was
+    shown never answers it.
+
+  On a **key change** the same check runs on the new key's certificate and the
+  result is part of the accept question: `NEW KEY IS CA-SIGNED. ACCEPT? Y/N`
+  after `CHAIN OK <CA>`, `CA NOT VERIFIED <nn>` then `ACCEPT? Y/N`, and no question at all
+  after `CHAIN FAIL <nn>` or `CERTIFICATE NOT FOR THIS HOST`. The default is `N`.
+  A key change stops the connection before the server proves it holds the key,
+  so `CHAIN OK` there means only that a CA-signed certificate for this host
+  carries that key; accepting arms the next fetch, which must then pass the
+  full handshake with it. A key that was recorded under `CHAIN OK` is
+  remembered as CA-verified (a flag in the record's spare byte; older store
+  files read as not verified): its change is offered only on `CHAIN OK`, and
+  otherwise `PREVIOUS KEY WAS CA-VERIFIED` is printed and no accept question is
+  asked. **A missing or empty trust store drops this memory:** every host is
+  then a first use again (`TRUST STORE EMPTY` is printed on every fetch), the
+  CA-verified flags are gone, and a recorded key's later change is no longer
+  treated as a downgrade until the host has been recorded under `CHAIN OK`
+  again. A host whose stored key matches never runs the
+  check, and neither does the fetch that records an accepted key (the check
+  already ran when you were asked). The check is one signature verification,
+  about 90 s for a P-384 CA at 48 MHz. **Not covered:** revocation, the chain
+  from an intermediate to a root, and the request already sent (it went out
+  before the check: `CHAIN FAIL` means you did not see the answer, not that
+  the server never got the request).
 
 What the client *does* prove is that the peer holds the private key for the
 leaf certificate it presented (the CertificateVerify signature is genuinely
@@ -520,6 +590,7 @@ The knobs, all read straight from the Makefile:
 | `HTTPS_PIN_SPKI_SHA256=` | pin the server's leaf key (SHA-256 of its SPKI; `tools/spki_pin.py <host>`). Aborts on any other key. Unset = no pin. |
 | `HTTPS_PIN_WARN=1` | with a pin: report a mismatch on screen and continue instead of aborting. |
 | `HTTPS_PORT=` | default 443. |
+| `P384_BUILD_DATE=YYYYMMDD` | the P-384 chain check's build date (`TRUST_STORE=1 PQ_HYBRID=1` products only). Default: HEAD's commit date, so a build outside a git checkout must set it (the build fails with that message otherwise). |
 | `HTTPS_BODY_TO_REU=1` | stream the response body into the REU instead of `http_resp_buf`. UCI only. |
 | `VIC_BLANK=0` | degrade `vic_blank`/`vic_unblank` to `RTS`. A/B measurement control. |
 | `CA65`, `LD65`, `VICE` | toolchain overrides. |

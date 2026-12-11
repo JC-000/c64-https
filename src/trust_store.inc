@@ -37,10 +37,12 @@ TS_FILE_MAX     = TS_HDR_SIZE + TS_MAX_RECS * TS_REC_SIZE + TS_SUM_SIZE
 TS_REC_KEY      = 0             ; 16 B: SHA-256(lowercased host)[0..15]
 TS_REC_SPKI     = 16            ; 32 B: SHA-256 of the leaf SPKI
 TS_REC_MODE     = 48            ; 1 B:  TS_MODE_*
-TS_REC_FLAGS    = 49            ; 1 B
+TS_REC_FLAGS    = 49            ; 1 B: TS_F_*; files written before the chain check hold 0
 TS_REC_USES     = 50            ; 2 B:  use count, little-endian
 TS_REC_DISPLAY  = 52            ; 12 B: display prefix, non-authoritative
 TS_KEY_SIZE     = 16
+
+TS_F_CHAINED    = $01           ; the key was recorded under CHAIN OK (P-384 chain check)
 
 TS_MODE_TOFU     = 1
 TS_MODE_ACCEPTED = 2

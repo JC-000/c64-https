@@ -118,6 +118,9 @@
         .import __LIB_MLKEM_POLY_BSS_RUN__, __LIB_MLKEM_POLY_BSS_SIZE__
         .import tls_pq_seed, tls_mlkem_ss
         .endif
+        .ifdef P384_CHAIN
+        .import p384_stash_len
+        .endif
         .import drbg_init_entropy
 
 ; SPAN first, end, len: zero [first, end), which must be len bytes long.
@@ -200,5 +203,8 @@ scrub_spans:
         SPAN tls_pq_seed,       tls_mlkem_ss + 32,      96
         .else
         SPAN mul_dma_lo,        mul_dma_hi + 256,       512
+        .endif
+        .ifdef P384_CHAIN
+        SPAN p384_stash_len,    p384_stash_len + 2,     2       ; chain-check stash length: not to outlive 'Q'
         .endif
 scrub_spans_end:

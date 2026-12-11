@@ -23,8 +23,8 @@
 # and every downstream script picks it up with no further edits.
 PACKAGE_VARIANTS=(
   "ip65-onchip|c64-https-ip65-onchip.prg|BACKEND=ip65 USE_NISTCURVES_ONCHIP=1|ip65-noreu|ip65|MAXIMUM COMPATIBILITY. Bone-stock C64 + RR-Net / cs8900a cartridge. No REU, no turbo, nothing optional at all — the only image a completely unmodified machine can run end to end. Slowest: ~36 min per handshake at 1 MHz."
-  "uci-onchip|c64-https-uci-onchip.prg|BACKEND=uci USE_NISTCURVES_ONCHIP=1 TRUST_STORE=1 PQ_HYBRID=1|uci-noreu|uci|TURBO, NO REU. Ultimate 64 / C64 Ultimate at 32/48/64 MHz with the REU disabled or absent. Boots straight to the menu. Offers the hybrid X25519MLKEM768 key exchange (post-quantum, with X25519 as the fallback the server may choose): about +2.5 s to client Finished vs the same image without it (U64E at 48 MHz, n=3). Remembers each server's key on first use (TRUSTED-HOSTS.A / .B in /USB1/C64-HTTPS) and refuses a changed one unless you accept it."
-  "uci-comb|c64-https-uci-comb.prg|BACKEND=uci USE_NISTCURVES_ONCHIP_COMB=1 TRUST_STORE=1 PQ_HYBRID=1|uci-comb|uci|TURBO + REU — FASTEST. Ultimate 64 / C64 Ultimate at 32/48/64 MHz with the REU enabled. ~1.7x faster verify than the no-REU turbo image (measured: 16.4 s vs 28.4 s on a U64E at 48 MHz). Costs a one-time table build at every boot: ~34 s at 64 MHz, ~45 s at 48 MHz. Needs REU bank 2. Offers the hybrid X25519MLKEM768 key exchange (post-quantum, with X25519 as the fallback the server may choose): about +2.5 s to client Finished vs the same image without it (U64E at 48 MHz, n=3). Remembers each server's key on first use (TRUSTED-HOSTS.A / .B in /USB1/C64-HTTPS) and refuses a changed one unless you accept it."
+  "uci-onchip|c64-https-uci-onchip.prg|BACKEND=uci USE_NISTCURVES_ONCHIP=1 TRUST_STORE=1 PQ_HYBRID=1|uci-noreu|uci|TURBO, NO REU. Ultimate 64 / C64 Ultimate at 32/48/64 MHz with the REU disabled or absent. Boots straight to the menu. Offers the hybrid X25519MLKEM768 key exchange (post-quantum, with X25519 as the fallback the server may choose): about +2.5 s to client Finished vs the same image without it (U64E at 48 MHz, n=3). Remembers each server's key on first use (TRUSTED-HOSTS.A / .B in /USB1/C64-HTTPS) and refuses a changed one unless you accept it. Checks the server's certificate chain after the session when its VERIFIERS-*.BIN file is in /USB1/C64-HTTPS (see the VERIFIER FILE section)."
+  "uci-comb|c64-https-uci-comb.prg|BACKEND=uci USE_NISTCURVES_ONCHIP_COMB=1 TRUST_STORE=1 PQ_HYBRID=1|uci-comb|uci|TURBO + REU — FASTEST. Ultimate 64 / C64 Ultimate at 32/48/64 MHz with the REU enabled. ~1.7x faster verify than the no-REU turbo image (measured: 16.4 s vs 28.4 s on a U64E at 48 MHz). Costs a one-time table build at every boot: ~34 s at 64 MHz, ~45 s at 48 MHz. Needs REU bank 2. Offers the hybrid X25519MLKEM768 key exchange (post-quantum, with X25519 as the fallback the server may choose): about +2.5 s to client Finished vs the same image without it (U64E at 48 MHz, n=3). Remembers each server's key on first use (TRUSTED-HOSTS.A / .B in /USB1/C64-HTTPS) and refuses a changed one unless you accept it. Checks the server's certificate chain after the session when its VERIFIERS-*.BIN file is in /USB1/C64-HTTPS (see the VERIFIER FILE section)."
 )
 
 # Field accessors — `variant_field <line> <1-based index>`.
@@ -37,7 +37,35 @@ variant_field() { printf '%s' "$1" | cut -d'|' -f"$2"; }
 # this in build-info, so verify_release.py rebuilds with it too. The
 # bundle stays out of the matrix until a production key exists
 # (DECISIONS 11, Q1).
-variant_make_args() { printf '%s TRUST_RELEASE=1' "$(variant_field "$1" 3)"; }
+#
+# A P-384 chain-check variant (TRUST_STORE=1 and PQ_HYBRID=1: the two UCI
+# products) also gets the build date and verifier-file version pinned on its
+# make line, so the PRG, the verifier file and a rebuild all agree. The pins
+# come from PKG_P384_DATE / PKG_VERIFIERS_VERSION (resolve_p384_pins below);
+# asking for such a line without them is an error, never a silent default.
+variant_is_chain() {
+    case " $(variant_field "$1" 3) " in
+        *" TRUST_STORE=1 "*) case " $(variant_field "$1" 3) " in *" PQ_HYBRID=1 "*) return 0 ;; esac ;;
+    esac
+    return 1
+}
+# The verifier file's product tag (the Makefile's P384_VF_PRODUCT).
+variant_vf_product() {
+    case " $(variant_field "$1" 3) " in
+        *" USE_NISTCURVES_ONCHIP_COMB=1 "*) printf COMB ;;
+        *) printf ONCHIP ;;
+    esac
+}
+variant_make_args() {
+    local a
+    a="$(variant_field "$1" 3) TRUST_RELEASE=1"
+    if variant_is_chain "$1"; then
+        : "${PKG_P384_DATE:?variant_make_args: PKG_P384_DATE unset (call resolve_p384_pins first)}"
+        : "${PKG_VERIFIERS_VERSION:?variant_make_args: PKG_VERIFIERS_VERSION unset (call resolve_p384_pins first)}"
+        a="$a P384_BUILD_DATE=$PKG_P384_DATE VERIFIERS_VERSION=$PKG_VERIFIERS_VERSION"
+    fi
+    printf '%s' "$a"
+}
 
 # --- Paths --------------------------------------------------------------------
 # PROJECT_ROOT must be set by the caller before sourcing (it knows its own $0).
@@ -89,4 +117,52 @@ submodule_pins() {
         fi
         printf '%s %s %s\n' "$sub" "$built_sha" "$tag"
     done
+}
+
+# --- P-384 chain-check pins ---------------------------------------------------
+# The ring inside both the PRG and the verifier file carries a build date, and
+# the file's name carries a version, so a release must fix both or a rebuild on
+# another day is a different artifact.
+#
+#   date    P384_BUILD_DATE (YYYYMMDD) if set; otherwise HEAD's commit date,
+#           which is the same on every machine for one commit. No date at all
+#           (no git, no override) is a hard error.
+#   version VERIFIERS_VERSION (X.Y.Z) if set; otherwise the vX.Y.Z tag that
+#           points exactly at HEAD. Neither is a hard error: the Makefile's own
+#           default is for development builds and would silently name a
+#           release's verifier file after an older version.
+#
+# Sets PKG_P384_DATE, PKG_P384_DATE_SOURCE, PKG_VERIFIERS_VERSION and
+# PKG_VERIFIERS_VERSION_SOURCE; exits 1 with the reason on failure.
+resolve_p384_pins() {
+    if [ -n "${P384_BUILD_DATE:-}" ]; then
+        PKG_P384_DATE="$P384_BUILD_DATE"; PKG_P384_DATE_SOURCE="P384_BUILD_DATE"
+    else
+        PKG_P384_DATE="$(git -C "$PROJECT_ROOT" log -1 --format=%cd --date=format:%Y%m%d HEAD 2>/dev/null || true)"
+        PKG_P384_DATE_SOURCE="HEAD commit date"
+    fi
+    case "$PKG_P384_DATE" in
+        [0-9][0-9][0-9][0-9][0-1][0-9][0-3][0-9]) ;;
+        *) echo "ERROR: package: no usable build date for the P-384 ring ('${PKG_P384_DATE:-}')." >&2
+           echo "       Set P384_BUILD_DATE=YYYYMMDD (or build from a git checkout)." >&2
+           exit 1 ;;
+    esac
+    if [ -n "${VERIFIERS_VERSION:-}" ]; then
+        PKG_VERIFIERS_VERSION="$VERIFIERS_VERSION"; PKG_VERIFIERS_VERSION_SOURCE="VERIFIERS_VERSION"
+    else
+        local tag
+        tag="$(git -C "$PROJECT_ROOT" describe --tags --exact-match --match 'v[0-9]*' HEAD 2>/dev/null || true)"
+        PKG_VERIFIERS_VERSION="${tag#v}"; PKG_VERIFIERS_VERSION_SOURCE="git tag $tag at HEAD"
+    fi
+    case "$PKG_VERIFIERS_VERSION" in
+        [0-9]*.[0-9]*.[0-9]*) ;;
+        *) echo "ERROR: package: no verifier-file version. Set VERIFIERS_VERSION=X.Y.Z, or build from a" >&2
+           echo "       commit tagged vX.Y.Z (got '${PKG_VERIFIERS_VERSION:-}')." >&2
+           exit 1 ;;
+    esac
+    if ! printf '%s' "$PKG_VERIFIERS_VERSION" | grep -Eqx '[0-9]+\.[0-9]+\.[0-9]+'; then
+        echo "ERROR: package: VERIFIERS_VERSION must be X.Y.Z (got '$PKG_VERIFIERS_VERSION')" >&2
+        exit 1
+    fi
+    export PKG_P384_DATE PKG_P384_DATE_SOURCE PKG_VERIFIERS_VERSION PKG_VERIFIERS_VERSION_SOURCE
 }

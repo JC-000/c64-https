@@ -16,21 +16,29 @@ Build with the test store directory and the listener's port:
         TRUST_STORE_DIR=/USB1/c64https-test HTTPS_PORT=4433
     U64_HOST=... python3 tools/uci/rig_trust_policy.py
 
-  1  first use, EMPTY store, key K1      TRUST STORE EMPTY, NEW HOST, KEY
-                                        RECORDED; TRUSTED-HOSTS.A = the mirror's
-                                        TOFU record for (host, K1)
+  1  first use, EMPTY store, key K1      TRUST STORE EMPTY, NEW HOST; the
+                                        check cannot run (no verifier file in
+                                        the test directory), so the policy
+                                        prints CA NOT VERIFIED 60 and asks
+                                        TRUST THIS KEY? Y/N; Y: KEY RECORDED; TRUSTED-HOSTS.A =
+                                        the mirror's TOFU record for (host, K1)
   2  same key                           KNOWN KEY; the GET completes; the
                                         store is not written
-  3  listener RESTARTED with a NEW key  KEY CHANGED; the full hash; no
-     K2; RETURN, then N                 client Finished (the listener never
-                                        completes its handshake); store
-                                        unchanged
-  4  K2 again; A (accept on retry)      ACCEPT ARMED
+  3  listener RESTARTED with a NEW key  KEY CHANGED; the full hash; CA NOT
+     K2; N, then N                      VERIFIED 60, ACCEPT? Y/N, then CONTINUE
+                                        UNPINNED? Y/N; no client Finished (the
+                                        listener never completes its
+                                        handshake); store unchanged
+  4  K2 again; Y (accept)               ACCEPT ARMED
   5  K2, 'G' again                      the GET completes; TRUSTED-HOSTS.B =
                                         ACCEPTED/K2, generation 2
   6  listener restarted with K1;        KEY CHANGED, then UNPINNED: the
-     RETURN, then Y                     rig sees a second connection that
+     N, then Y                          rig sees a second connection that
                                         completes; the store is unchanged
+
+The P-384 chain check's verifier file is deliberately NOT uploaded: this rig
+certifies the policy's no-check arm on hardware. The check itself, with the
+file, is rig_chain_check.py.
 
 LIVE (RIG_MODE=live): one GET of the build-time host, first use, on the
 comb Wikipedia demo:
@@ -88,7 +96,9 @@ from cryptography.x509.oid import NameOID                                       
 
 from _device_lock_helper import LockTimeoutConfigError, acquire_device_lock        # noqa: E402
 from _device_prep import DevicePrepError, prepare_device                          # noqa: E402
+from _device_restore import restore_device_state                                    # noqa: E402
 from _petscii_keys import push_keys, target_keys                                 # noqa: E402
+from _chain_screen import open_prompt                                           # noqa: E402
 from _prg_load import PrgLoadError, load_verified_and_run                         # noqa: E402
 from _reu_preflight import ReuPreflightError, preflight_reu                       # noqa: E402
 from _rig_lifecycle import guard_socket_teardown                                  # noqa: E402
@@ -255,6 +265,23 @@ class Run:
         self.seen = ""
 
 
+def answer_prompt(run, prompt_id: str, key: str, budget: float, what: str) -> bool:
+    """Wait for the open prompt `prompt_id` (src/net/uci/trust_policy.s) and answer it
+    once. A check either way: a question that never comes is a failure, not a hang."""
+    end = time.monotonic() + budget
+    while time.monotonic() < end:
+        rows = decode_screen(bytes(run.client.read_mem(0x0400, 1000)))
+        if open_prompt(rows) == prompt_id:
+            run.seen += "\n" + screen_text(rows)   # the screen that asked is evidence too: keys() may scroll it away
+            run.keys(key)
+            run.check(True, f"{what}: asked {prompt_id}, answered {key!r}")
+            return True
+        run.screen()                      # keeps run.seen current
+        time.sleep(0.25)
+    run.check(False, f"{what}: the {prompt_id} question never appeared within {budget:.0f}s")
+    return False
+
+
 def await_closed(run, what) -> str | None:
     """Wait for done_msg and record the wait as a check: a fetch that never
     closes is a failure, not a silent 240 s timeout."""
@@ -291,7 +318,8 @@ def phases_local(run, ftp, ip, port, out, listener_box, fetch_in_flight_box):
     print("\n[1] first use, EMPTY store, K1")
     lst = restart(c1, k1)
     press_g(ip)
-    s = run.wait("KEY RECORDED", FETCH_TIMEOUT)
+    answer_prompt(run, "nv_trust", "y", FETCH_TIMEOUT, "first use")
+    s = run.wait("KEY RECORDED", 60)
     run.check(s is not None and "TRUST STORE EMPTY" in run.seen and "TRUST: NEW HOST" in run.seen,
               "first use: EMPTY + NEW HOST + KEY RECORDED on screen")
     run.check(s is not None and f"KEY RECORDED {hx(h1)}" in s, "first use: the recorded hash is K1's")
@@ -317,27 +345,25 @@ def phases_local(run, ftp, ip, port, out, listener_box, fetch_in_flight_box):
     run.check((ftp.get(ftp.a), ftp.get(ftp.b)) == snap, "match: the store was not written")
 
     # 3 -- restarted with a NEW key: refused
-    print("\n[3] listener restarted with K2; RETURN, N")
+    print("\n[3] listener restarted with K2; N, N")
     lst = restart(c2, k2)
     press_g(ip)
-    s = run.wait("ACCEPT ON RETRY? A=YES", FETCH_TIMEOUT)
+    answer_prompt(run, "nv_accept", "n", FETCH_TIMEOUT, "changed")
+    s = run.seen
     full = h2.hex().upper()
     run.check(f"KEY CHANGED EXP {hx(h1)} GOT {hx(h2)}" in run.seen,
               "changed: KEY CHANGED EXP K1 GOT K2")
-    run.check(s is not None and full[:32] in s and full[32:] in s, "changed: the full hash shown")
-    run.keys("\r")
-    run.wait("CONTINUE UNPINNED? Y/N", 30)
-    run.keys("n")
+    run.check(full[:32] in s and full[32:] in s, "changed: the full hash shown")
+    answer_prompt(run, "unpinned", "n", 30, "changed")
     run.check(run.settled(), "changed: settled")
     run.check(all(not c["handshake"] for c in lst.conns) and len(lst.conns) == 1,
               f"changed: no client Finished reached the listener ({lst.conns})")
     run.check((ftp.get(ftp.a), ftp.get(ftp.b)) == snap, "changed: the store was not written")
 
     # 4 -- arm the accept
-    print("\n[4] K2 again; A")
+    print("\n[4] K2 again; Y")
     press_g(ip)
-    run.wait("ACCEPT ON RETRY? A=YES", FETCH_TIMEOUT)
-    run.keys("a")
+    answer_prompt(run, "nv_accept", "y", FETCH_TIMEOUT, "accept")
     s = run.wait("ACCEPT ARMED: G, SAME HOST", 30)
     run.check(s is not None, "accept: ACCEPT ARMED")
     run.check(run.settled(), "accept: settled")
@@ -360,13 +386,11 @@ def phases_local(run, ftp, ip, port, out, listener_box, fetch_in_flight_box):
     snap = (ftp.get(ftp.a), ftp.get(ftp.b))
 
     # 6 -- override
-    print("\n[6] listener restarted with K1; RETURN, Y")
+    print("\n[6] listener restarted with K1; N, Y")
     lst = restart(c1, k1)
     press_g(ip)
-    run.wait("ACCEPT ON RETRY? A=YES", FETCH_TIMEOUT)
-    run.keys("\r")
-    run.wait("CONTINUE UNPINNED? Y/N", 30)
-    run.keys("y")
+    answer_prompt(run, "nv_accept", "n", FETCH_TIMEOUT, "override")
+    answer_prompt(run, "unpinned", "y", 30, "override")
     s = await_closed(run, "override")
     run.check(run.seen.count("** UNPINNED: KEY NOT CHECKED **") >= 1, "override: UNPINNED banner")
     run.check(run.settled(), "override: settled")
@@ -387,17 +411,27 @@ def phase_live(run, ftp, host, fetch_in_flight_box):
     run.keys("\r\r")
     s = run.wait("TRUST: NEW HOST", 60)
     run.check(s is not None and "TRUST STORE EMPTY" in run.seen, "live: EMPTY + NEW HOST")
-    # the viewer takes the screen once the body is in; Q leaves it, and
-    # only then does do_https_get close the socket and run trust_post
+    # the body goes into the REU; the policy decides (and may ask) first, and only
+    # then does the viewer open (show_body_gated); Q leaves it
     end = time.monotonic() + FETCH_TIMEOUT
+    answered = False
     while time.monotonic() < end and "KEY RECORDED" not in run.screen():
-        if run.r8("http_body_sink") and run.r8("net_tcp_state") != NET_CONNECTED:
-            run.client.send_text("Q", finish_with_return=False)
-            time.sleep(3)
-        time.sleep(2)
+        # the policy decides before the viewer opens: no verifier file here, so
+        # the check cannot run and it asks whether to trust the key
+        if not answered and open_prompt(decode_screen(bytes(run.client.read_mem(0x0400, 1000)))) == "nv_trust":
+            run.keys("y")
+            answered = True
+            time.sleep(1)
+            continue
+        time.sleep(0.5)
+    run.check(answered, "live: asked CA NOT VERIFIED nn / TRUST THIS KEY? Y/N, answered y")
     s = run.wait("KEY RECORDED", 30)
     run.check(s is not None, "live: KEY RECORDED")
     run.check(run.settled(), "live: settled")
+    if run.r8("http_body_sink"):
+        time.sleep(3)                   # the viewer opens after the policy; Q leaves it
+        run.client.send_text("Q", finish_with_return=False)
+        time.sleep(2)
     rec = record_of(ftp, host)
     shown = s.split("KEY RECORDED ", 1)[1][:8] if s else ""
     run.check(rec is not None and rec.mode == ts.MODE_TOFU and rec.spki[:4].hex().upper() == shown,
@@ -458,6 +492,7 @@ def main() -> int:
     out.mkdir(parents=True, exist_ok=True)
     client = run = store = None
     uci_on = False
+    device_before = None      # the lock-time config prepare_device found, restored at exit
     fetch_in_flight = False
     box = [False]
     listener_box = [None]
@@ -490,7 +525,8 @@ def main() -> int:
         enable_uci(client)
         uci_on = True
         try:
-            prepare_device(client, LABELS_PATH, turbo_mhz=TURBO_MHZ, artifact_dir=out)
+            device_before = prepare_device(client, LABELS_PATH, turbo_mhz=TURBO_MHZ,
+                                           artifact_dir=out).get("before")
             preflight_reu(client, LABELS_PATH)
         except (DevicePrepError, ReuPreflightError) as exc:
             print(str(exc), file=sys.stderr)
@@ -550,6 +586,11 @@ def main() -> int:
                     disable_uci(client)
             except Exception as exc:    # noqa: BLE001
                 print(f"WARNING: teardown: {exc}")
+            if device_before is not None:
+                try:
+                    restore_device_state(client, device_before)
+                except Exception as exc:    # noqa: BLE001
+                    print(f"WARNING: device restore: {exc}")
         lock.release()
     print(f"\n{run.passed} passed, {len(run.failed)} failed")
     return final_exit(verdict(run.passed, len(run.failed), certifies=CERTIFIES), cleanup)

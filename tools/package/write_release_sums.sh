@@ -9,6 +9,7 @@
 #     c64-https-ip65-onchip.{prg,d64}  c64-https-uci-onchip.{prg,d64}
 #     c64-https-uci-comb.{prg,d64}     MANIFEST.txt  build-info.txt
 #     c64-https-listener.py
+#     VERIFIERS-ONCHIP-<ver>.BIN  VERIFIERS-COMB-<ver>.BIN
 #   from the M3 demo directory (carried forward or `make package-m3-demo`):
 #     c64-https-uci-m3-demo.{prg,d64}  c64-https-uci-m3-demo-README.txt
 #     c64-https-uci-m3-demo-SHA256SUMS
@@ -42,6 +43,17 @@ ASSETS=(
   MANIFEST.txt
   build-info.txt
 )
+
+# The two verifier files carry the release version in their names, so they are
+# found by pattern; exactly one of each is required.
+for prod in ONCHIP COMB; do
+    set -- VERIFIERS-"$prod"-*.BIN
+    if [ "$#" -ne 1 ] || [ ! -f "$1" ]; then
+        echo "write_release_sums: need exactly one VERIFIERS-$prod-*.BIN in $DIR (found $*)" >&2
+        exit 1
+    fi
+    ASSETS+=("$1")
+done
 
 missing=0
 for f in "${ASSETS[@]}"; do

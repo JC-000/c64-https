@@ -179,8 +179,14 @@ def _run_to_lock(modname: str, labels_text: str | None = None):
         # the trust rigs: the fake PRG carries no store path to read.
         if hasattr(mod, "image_store_path"):
             patch("image_store_path", lambda prg, L: "/USB1/c64https-test/TRUSTED-HOSTS.")
+        # the chain rig: the fake PRG carries no verifier path; hand back a consistent one.
+        patch("load_image_files", lambda prg, L: ("/USB1/c64https-test/TRUSTED-HOSTS.",
+                                                  "/USB1/c64https-test/VERIFIERS-X.BIN",
+                                                  "VERIFIERS-X.BIN", b"x"))
         if orig_bind is not None:
             patch("_try_bind", lambda ip, port: orig_bind("127.0.0.1", 0))
+        saved_argv = sys.argv
+        sys.argv = [modname, *RIG_ARGV.get(modname, [])]
         try:
             with contextlib.redirect_stdout(out), \
                     contextlib.redirect_stderr(out):
@@ -190,6 +196,7 @@ def _run_to_lock(modname: str, labels_text: str | None = None):
         except Exception as exc:                          # noqa: BLE001
             err = f"{type(exc).__name__}: {exc}"
         finally:
+            sys.argv = saved_argv
             for k, v in saved.items():
                 setattr(mod, k, v)
         regions = _declared_regions(labels)
@@ -351,6 +358,10 @@ PROFILES = {
     "uci-comb-trust": "BACKEND=uci USE_NISTCURVES_ONCHIP_COMB=1 TRUST_STORE=1",
     # PQ_HYBRID links (rig_mlkem_hw.py runs only against these).
     "uci-onchip-pq": "BACKEND=uci USE_NISTCURVES_ONCHIP=1 PQ_HYBRID=1",
+    # the shipped UCI products carry the P-384 chain check (rig_chain_check.py,
+    # rig_clock_probe.py run only against these; dos_gettime is linked only here).
+    "uci-onchip-pq-trust": "BACKEND=uci USE_NISTCURVES_ONCHIP=1 TRUST_STORE=1 PQ_HYBRID=1",
+    "uci-comb-pq-trust": "BACKEND=uci USE_NISTCURVES_ONCHIP_COMB=1 TRUST_STORE=1 PQ_HYBRID=1",
     "uci-comb-pq": "BACKEND=uci USE_NISTCURVES_ONCHIP_COMB=1 PQ_HYBRID=1",
     "uci-comb-demo-trust": (
         "BACKEND=uci USE_NISTCURVES_ONCHIP_COMB=1 TRUST_STORE=1 "
@@ -367,7 +378,12 @@ REQUIRES = {
     "rig_trust_store": "NEEDED",           # TRUST_STORE=1
     "rig_https_wiki": "CONTRACT_LABELS",   # HTTPS_BODY_TO_REU=1
     "rig_mlkem_hw": "NEEDED",              # PQ_HYBRID=1
+    "rig_chain_check": "NEEDED",           # TRUST_STORE=1 PQ_HYBRID=1 (+ the clock stub's labels)
+    "rig_clock_probe": "NEEDED",           # TRUST_STORE=1
 }
+
+#: argv a rig's main() needs to get as far as the DeviceLock (it parses sys.argv)
+RIG_ARGV = {"rig_chain_check": ["first-use"]}
 
 #: The allocators that hand out a tail of a linked region — what broke
 #: here, three times over. No tools/uci script may call them.
