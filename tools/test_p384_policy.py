@@ -354,6 +354,11 @@ def case_first(R, T):
     T.check(o.keys_used == 0 and "TRUST THIS KEY" not in o.screen and has(o, "KEY NOT RECORDED"),
             "CHAIN FAIL: no question, 'KEY NOT RECORDED'")
     post(R, T, "CHAIN FAIL", o)
+    # a first-use CHAIN FAIL entered with an armed accept spends it (the deny exit must not keep it)
+    o = play(R, module="fail", armed=1)
+    T.check(o.verdict == PV_FAIL and o.written == 0 and o.rec is None and o.deny == 1 and o.armed == 0,
+            "CHAIN FAIL with an armed accept: nothing recorded, no body, and the armed accept is cleared",
+            f"verdict {o.verdict} written {o.written} deny {o.deny} armed {o.armed}")
 
     # --- NOT CHECKED, every cause x every key ---
     causes = (("issuer not pinned", dict(leaf=D.leaf("letsencrypt.org"), host="letsencrypt.org", module=None), 0x42),
