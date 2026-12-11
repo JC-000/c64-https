@@ -23,7 +23,8 @@ deliberate — see "Why not pytest" below.
 | `rig_https_refetch.py` | several menu-driven HTTPS fetches in ONE boot — per-connection state a second `tls_connect` would inherit |
 | `rig_trust_store.py` | the trust store's UCI DOS I/O against a real volume (#155) |
 | `rig_trust_policy.py` | the trust policy end to end through the menu (#155); no verifier file, so the check's NOT CHECKED arm |
-| `rig_chain_check.py` | the P-384 post-session chain check through the menu, with wall times (scenarios in its docstring); needs an image built with `TRUST_STORE_DIR=/<vol>/c64https-t` |
+| `rig_chain_check.py` | the P-384 post-session chain check through the menu, with wall times (scenarios in its docstring); needs an image built with `TRUST_STORE_DIR=/<vol>/c64https-t`. `--clock as-is|correct|<timestamp>` sets the Ultimate's clock for the run (date cases) and restores it at exit with a read-back; every run records the clock and the client's clock flag |
+| `rig_clock_probe.py` | reads and sets the Ultimate's clock over UCI DOS GET_TIME/SET_TIME from the C64 side (the REST interface exposes no clock) and watches whether a set value sticks |
 | `bench_ecdsa_u64e.py` | ECDSA-P256 verify wall-clock across a clock sweep |
 
 Files with a leading underscore are helper modules, not entry points:
