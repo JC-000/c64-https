@@ -10,6 +10,7 @@ PROBLEM, not a kill (same rule as mutate_p384_driver.py).
 
   record-on-fail     CHAIN FAIL still records the key
   body-on-fail       the withheld body is shown anyway (the deny flag is never set)
+  deny-keeps-armed   a first-use CHAIN FAIL leaves an armed accept armed
   default-yes        RETURN / any other key answers the prompts as Y
   accept-on-fail     KEY CHANGED + CHAIN FAIL still offers the accept question
   accept-on-name     KEY CHANGED + certificate for another host still offers it
@@ -62,6 +63,10 @@ MUTANTS = {
     "body-on-fail": (
         "        inc p384_body_deny      ; denied: no record, no body\n",
         "        nop\n        nop\n        nop\n",
+        "F", TP),
+    "deny-keeps-armed": (
+        "        jsr print_string\n        jmp @done\n@allowed:",
+        "        jsr print_string\n        jmp @keep_armed\n@allowed:",
         "F", TP),
     "default-yes": (
         "        cmp #KEY_Y\n        beq @y\n        sec\n        rts\n@y:     clc",
