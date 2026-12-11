@@ -62,7 +62,8 @@
 ; directly (a cold tenant must never call cold_call: the fetch would
 ; overwrite it). TRUST_PROMPT_CODE (the shared question, the key reader,
 ; the hex helpers) rides the same group on comb; under TRUST_BUNDLE the
-; group is full, so it is TRUST_PROMPT_RES, resident. The policy's state is
+; group is full, so it is TRUST_PROMPT_RES, resident; under P384_CHAIN (which
+; wins over TRUST_BUNDLE) it is TRUST_PROMPT_CRES, resident too. The policy's state is
 ; resident: TRUST_POLICY_BSS (_RES under TRUST_BUNDLE), in src/cert_pin.s.
 
 .include "constants.inc"
@@ -589,7 +590,8 @@ tp_notrec_msg:  .byte "KEY NOT RECORDED", $0d, 0
 ; TRUST_PROMPT_CODE: the shared question, the key reader and the hex
 ; helpers. Called only from trust_pre / trust_post, so on comb they can
 ; ride the cold TRUST group with them; under TRUST_BUNDLE that group is
-; full and they are TRUST_PROMPT_RES, resident (the cfgs place both).
+; full and they are TRUST_PROMPT_RES, resident; under P384_CHAIN they are
+; TRUST_PROMPT_CRES instead (the cfgs place all three).
 ; =============================================================================
 .ifdef P384_CHAIN
 .segment "TRUST_PROMPT_CRES"
