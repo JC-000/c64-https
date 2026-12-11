@@ -115,7 +115,9 @@ from c64_test_harness import Ultimate64StorageError                             
 
 import _chain_screen as cs                                                         # noqa: E402
 import _clock_model as cm                                                          # noqa: E402
-from _device_clock import ClockStubError, boot_to_basic, new_clock                 # noqa: E402
+from _device_clock import (ClockStubError, DeviceClock, NEED as CLOCK_NEEDED, boot_to_basic,   # noqa: E402
+                           read_labels)
+from _memory_policy import build_policy_and_low_ram_arbiter                        # noqa: E402
 from _device_lock_helper import LockTimeoutConfigError, acquire_device_lock        # noqa: E402
 from _device_prep import (DevicePrepError, format_state, prepare_device,           # noqa: E402
                           read_device_state)
@@ -128,7 +130,7 @@ from _skip_policy import cannot_run, verdict                                    
 from _trust_storage import (CANNOT_RUN_ERRORS, StoreUnavailable, TrustFiles,       # noqa: E402
                             clean_up, final_exit, image_dir, select_store_dir)
 from boot_check import decode_screen                                               # noqa: E402
-from rig_trust_store import image_store_path, load_labels                          # noqa: E402
+from rig_trust_store import image_store_path                                       # noqa: E402
 import trust_store as ts                                                           # noqa: E402
 
 HOST = os.environ.get("U64_HOST", "192.168.1.81")
@@ -143,6 +145,10 @@ LABELS_PATH = REPO / "build" / "labels.txt"
 CERTIFIES = "the P-384 post-session chain check on the U64E"
 NET_CONNECTED = 1
 EXIT_INCONCLUSIVE = 78
+
+#: labels this rig reads (test_rig_scratch gates on it)
+NEEDED = ("p384_chain_check", "p384_vf_name", "p384_verifier_slot", "p384_verdict", "tp_mode", "tls_hostname",
+            "tls_hostname_len", "http_resp_buf", "net_tcp_state", "tls_state", "tls_reached_connected") + tuple(CLOCK_NEEDED)
 
 #: host -> the anchor its verdict names at capture time (issuers rotate)
 EXPECT_ANCHOR = {
@@ -548,6 +554,32 @@ def sc_bad_file(run, store, a, good: bytes, name: str):
 
 # --- main ----------------------------------------------------------------------------
 
+class CannotRun(Exception):
+    pass
+
+
+def load_image_files(prg: bytes, L: dict):
+    """-> (store path, verifier path in the image, verifier file name, verifier bytes); CannotRun if the
+    image and its files do not fit this rig."""
+    load = prg[0] | prg[1] << 8
+    off = L["p384_vf_name"] - load + 2
+    vf_full = prg[off:prg.index(b"\0", off)].decode("ascii")      # TRUST_STORE_DIR/VERIFIERS-...BIN
+    vf_dir, _, vf_name = vf_full.rpartition("/")
+    vf_path = REPO / "build" / "p384" / vf_name
+    if not vf_path.is_file():
+        raise CannotRun(f"{vf_path} missing: build with TRUST_STORE=1 PQ_HYBRID=1 (it is written by the link)")
+    vf_bytes = vf_path.read_bytes()
+    path = image_store_path(prg, L)
+    try:
+        image_dir(path)
+    except StoreUnavailable as exc:
+        raise CannotRun(f"{exc} -- rebuild with TRUST_STORE_DIR=/USB1/c64https-test (never the real folder)")
+    if vf_dir.casefold() != image_dir(path).casefold():
+        raise CannotRun(f"the image opens its verifier file at {vf_full!r} but stores TRUSTED-HOSTS in "
+                        f"{image_dir(path)!r}: the file would be uploaded where the image does not look")
+    return path, vf_full, vf_name, vf_bytes
+
+
 def utc_now() -> dt.datetime:
     return dt.datetime.now(dt.timezone.utc).replace(tzinfo=None, microsecond=0)
 
@@ -635,32 +667,18 @@ def main() -> int:
 
     if not PRG_PATH.is_file() or not LABELS_PATH.is_file():
         return cannot_run("build/c64-https.prg or labels.txt missing (see the docstring)", certifies=CERTIFIES)
-    L = load_labels()
-    need = ("p384_chain_check", "p384_vf_name", "p384_verifier_slot", "p384_verdict", "tp_mode", "tls_hostname",
-            "tls_hostname_len", "http_resp_buf", "net_tcp_state", "tls_state", "tls_reached_connected")
-    missing = [n for n in need if n not in L]
+    L = read_labels(LABELS_PATH)
+    missing = [n for n in NEEDED if n not in L]
     if missing:
         return cannot_run(f"not a P384_CHAIN build (missing {missing})", certifies=CERTIFIES)
     prg = PRG_PATH.read_bytes()
-    load = prg[0] | prg[1] << 8
-    off = L["p384_vf_name"] - load + 2
-    vf_full = prg[off:prg.index(b"\0", off)].decode("ascii")      # TRUST_STORE_DIR/VERIFIERS-...BIN
-    vf_dir, _, vf_name = vf_full.rpartition("/")
-    vf_path = REPO / "build" / "p384" / vf_name
-    if not vf_path.is_file():
-        return cannot_run(f"{vf_path} missing: build with TRUST_STORE=1 PQ_HYBRID=1 (it is written by the link)",
-                          certifies=CERTIFIES)
-    vf_bytes = vf_path.read_bytes()
-    path = image_store_path(prg, L)
     try:
-        image_dir(path)
-    except StoreUnavailable as exc:
-        return cannot_run(f"{exc} -- rebuild with TRUST_STORE_DIR=/USB1/c64https-test (never the real folder)",
-                          certifies=CERTIFIES)
-    if vf_dir.casefold() != image_dir(path).casefold():
-        return cannot_run(f"the image opens its verifier file at {vf_full!r} but stores TRUSTED-HOSTS in "
-                          f"{image_dir(path)!r}: the file would be uploaded where the image does not look",
-                          certifies=CERTIFIES)
+        path, vf_full, vf_name, vf_bytes = load_image_files(prg, L)
+    except CannotRun as exc:
+        return cannot_run(str(exc), certifies=CERTIFIES)
+    # the clock stub's scratch: page 3 (and nothing else), allocated here, before the lock
+    _, arbiter = build_policy_and_low_ram_arbiter(LABELS_PATH, PRG_PATH)
+    clk = DeviceClock(None, L, arbiter.alloc)
     sha = hashlib.sha256(prg).hexdigest()
     product = "comb" if "ec_precompute_256" in L else "onchip"
     print(f"PRG sha256 {sha}\nmake line: {os.environ.get('BUILD_LINE', '(set BUILD_LINE to record it)')}\n"
@@ -688,7 +706,6 @@ def main() -> int:
     fetch_in_flight = False
     before = None
     restore = None
-    clk = None
     clock = {"mode": a.clock, "changed": False}
     clock_rc = 0
     try:
@@ -718,7 +735,7 @@ def main() -> int:
             print(str(exc), file=sys.stderr)
             return 4
         try:
-            clk = new_clock(client, L, LABELS_PATH, PRG_PATH)
+            clk.client = client
             clock_phase(client, clk, prg, a, clock, product)
         except (ClockStubError, cm.ClockError, PrgLoadError) as exc:
             print(f"[fatal] device clock: {exc}", file=sys.stderr)

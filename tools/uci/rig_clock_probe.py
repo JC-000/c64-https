@@ -36,11 +36,11 @@ from c64_test_harness.backends.ultimate64_client import Ultimate64Client        
 from c64_test_harness.uci_network import disable_uci, enable_uci                   # noqa: E402
 
 import _clock_model as cm                                                          # noqa: E402
-from _device_clock import boot_to_basic, new_clock                                  # noqa: E402
+from _device_clock import NEED as NEEDED, DeviceClock, boot_to_basic, read_labels   # noqa: E402
+from _memory_policy import build_policy_and_low_ram_arbiter                        # noqa: E402
 from _device_lock_helper import LockTimeoutConfigError, acquire_device_lock        # noqa: E402
 from _device_prep import DevicePrepError, format_state, prepare_device, read_device_state  # noqa: E402
 from _device_restore import restore_device_state                                   # noqa: E402
-from rig_trust_store import load_labels                                            # noqa: E402
 
 HOST = os.environ.get("U64_HOST", "192.168.1.81")
 TURBO_MHZ = int(os.environ.get("TURBO_MHZ", "64"))
@@ -63,7 +63,13 @@ def main() -> int:
         print("--wrong needs a timestamp", file=sys.stderr)
         return 2
     prg = PRG_PATH.read_bytes()
-    L = load_labels()
+    L = read_labels(LABELS_PATH)
+    missing = [n for n in NEEDED if n not in L]
+    if missing:
+        print(f"not a TRUST_STORE UCI build (missing {missing})", file=sys.stderr)
+        return 2
+    _, arbiter = build_policy_and_low_ram_arbiter(LABELS_PATH, PRG_PATH)
+    clk = DeviceClock(None, L, arbiter.alloc)
     sha = hashlib.sha256(prg).hexdigest()
     print(f"PRG sha256 {sha}; device {HOST}; wrong time {wrong}; watch {a.watch:.0f} s; "
           f"SNTP_OFF={os.environ.get('SNTP_OFF', '')!r}")
@@ -83,7 +89,6 @@ def main() -> int:
     before = None
     sntp_before = None
     offset = None
-    clk = None
     try:
         client = Ultimate64Client(host=HOST, timeout=20.0)
         info = client.get_info()
@@ -102,7 +107,7 @@ def main() -> int:
         except DevicePrepError as exc:
             print(str(exc), file=sys.stderr)
             return 4
-        clk = new_clock(client, L, LABELS_PATH, PRG_PATH)
+        clk.client = client
         boot_to_basic(client, prg)
         clk.install()
 

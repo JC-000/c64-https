@@ -89,18 +89,20 @@ def build_stub(L: dict[str, int], at: int, op: int, tm: int, resp: int, res: int
     return bytes(c)
 
 
-def new_clock(client: Any, L: dict[str, int], labels_path, prg_path, *,
-              out: Callable[[str], None] = print) -> "DeviceClock":
-    """A DeviceClock whose stub and cells sit in the low-RAM scratch (page 3), never in a linked
-    region. Lives here, not in the rigs, so the rigs' own scratch is unchanged."""
-    from _memory_policy import build_policy_and_low_ram_arbiter
-    _, arbiter = build_policy_and_low_ram_arbiter(labels_path, prg_path)
-    return DeviceClock(client, L, arbiter.alloc, out=out)
+def read_labels(path) -> dict[str, int]:
+    """name -> address from an ld65 labels.txt."""
+    out = {}
+    for line in open(path).read().splitlines():
+        p = line.split()
+        if len(p) >= 3 and p[0] == "al" and p[2].startswith("."):
+            out[p[2][1:]] = int(p[1].split(":")[-1], 16)
+    return out
 
 
 class DeviceClock:
     """The stub installed in page 3 and the calls into it. `client` is an Ultimate64Client
-    (read_mem / write_mem / send_text); `alloc` is the arbiter's allocator."""
+    (read_mem / write_mem / send_text; may be set after construction); `alloc` is the arbiter's
+    allocator, which the RIG obtains from build_policy_and_low_ram_arbiter (page 3 only)."""
 
     def __init__(self, client: Any, L: dict[str, int], alloc: Callable[..., int], *,
                  out: Callable[[str], None] = print):

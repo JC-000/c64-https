@@ -118,7 +118,8 @@ def test_stub_fits_the_low_ram_window_and_calls_what_it_should():
         lp, pp = Path(td) / "labels.txt", Path(td) / "c64-https.prg"
         lp.write_text(labels)
         pp.write_bytes(b"\x01\x08" + bytes(64))
-        clk = dc.new_clock(None, L, lp, pp)
+        _, arb = mp.build_policy_and_low_ram_arbiter(lp, pp)
+        clk = dc.DeviceClock(None, L, arb.alloc)
     lo = min(w[0] for w in (mp.LOW_RAM_SCRATCH, mp.LOW_RAM_SCRATCH_PAGE2))
     hi = max(w[1] for w in (mp.LOW_RAM_SCRATCH, mp.LOW_RAM_SCRATCH_PAGE2))
     for addr in (clk.at, clk.op, clk.tm, clk.resp, clk.res, clk.cnt, clk.sent):
