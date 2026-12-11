@@ -67,6 +67,18 @@ handshake, which proves the P-256 slot was restored, and reads the
                    half): each first use must stop at the NOT CHECKED prompt, and the
                    next fetch must complete.
 
+CLOCK (--clock as-is|correct|YYYY-MM-DD[ HH:MM[:SS]]): the device clock is read through the UCI DOS
+GET_TIME the product itself uses (the REST API has no clock item; see _device_clock.py) and
+recorded at the start of EVERY run, next to the verdict and p384_clockf. `as-is` (default) leaves
+it; `correct` sets it to the host's UTC plus the device's own offset (learned from the lock-time
+read); a timestamp is a device-local value to set (a deliberately wrong clock). A clock the rig
+changed is put back at exit, in the finally, and read back: more than 60 s from the host is a
+non-zero exit (6). On a first-use run of a listed host the rig derives, from the leaf's dates
+(openssl at run time), the build date (P384_BUILD_DATE in BUILD_LINE) and the clock it set, the
+verdict src/ring/ring.s must give (_clock_model.expected_verdict), and checks the screen and
+p384_clockf against it. Where the clock stands in for "now" is the device's GET_TIME value
+(local time; the date part only).
+
 Output: result.json under build/rig_chain_check/<time>/ and a one-line summary.
 TIMING: every time is when a screen poll first SAW the text, so it is late by up to
 one poll gap; the largest gap seen is reported as the uncertainty.
@@ -77,6 +89,7 @@ prep/preflight/load refused, 78 inconclusive (a listed host's issuer rotated).
 from __future__ import annotations
 
 import argparse
+import datetime as dt
 import hashlib
 import json
 import os
@@ -101,6 +114,8 @@ from c64_test_harness.uci_network import disable_uci, enable_uci                
 from c64_test_harness import Ultimate64StorageError                                # noqa: E402
 
 import _chain_screen as cs                                                         # noqa: E402
+import _clock_model as cm                                                          # noqa: E402
+from _device_clock import ClockStubError, boot_to_basic, new_clock                 # noqa: E402
 from _device_lock_helper import LockTimeoutConfigError, acquire_device_lock        # noqa: E402
 from _device_prep import (DevicePrepError, format_state, prepare_device,           # noqa: E402
                           read_device_state)
@@ -190,6 +205,7 @@ class Run:
         self.client, self.L, self.sha = client, L, prg_sha
         self.passed, self.failed, self.notes, self.fetches = 0, [], {}, []
         self.inconclusive: list[str] = []
+        self.clock_expect = None
 
     def check(self, cond, what):
         if cond:
@@ -321,6 +337,7 @@ def fetch(run, store, typed_host, path, answers, *, label, patch=None):
         "p384_verdict": run.r8("p384_verdict"), "p384_reason": run.r8("p384_reason"),
         "diag": run.diag(),
         "p384_anchor": run.r8("p384_anchor"), "p384_clockf": run.r8("p384_clockf"),
+        "device_clock_before_run": run.notes.get("clock", {}).get("before_run"),
         "tls_reached_connected": run.r8("tls_reached_connected"),
         "body_needle": st["needle"], "tls_hostname_patched": st["patched"],
     }
@@ -365,12 +382,38 @@ def expect_verdict(run, rec, host, *, label):
               f"{label}: CHAIN OK {anchor} (got {rec['verdict_text']!r})")
 
 
+def expect_clock_verdict(run, rec, host, exp):
+    """The verdict the date rules give for the clock this run set (see _clock_model)."""
+    v, label = rec["verdict"], "first use (clock)"
+    print(f"  expected from the date rules: {cm.format_expected(exp)}")
+    run.notes["clock_expected"] = cm.format_expected(exp)
+    if exp.kind == "ok":
+        anchor = EXPECT_ANCHOR[host]
+        run.check(v is not None and v["kind"] == "ok" and v["anchor"] == anchor
+                  and bool(v.get("clock_not_set")) == bool(exp.suffix),
+                  f"{label}: CHAIN OK {anchor}{exp.suffix} (got {rec['verdict_text']!r})")
+        run.check(rec["p384_clockf"] == exp.clockf, f"{label}: p384_clockf == {exp.clockf} (got {rec['p384_clockf']})")
+    else:
+        run.check(v is not None and v["kind"] == "fail" and v["reason"].upper() == f"{exp.reason:02X}",
+                  f"{label}: CHAIN FAIL {exp.reason:02X} (got {rec['verdict_text']!r}, "
+                  f"p384_reason ${rec['p384_reason']:02X})")
+        run.check(rec["store_record"] is None, f"{label}: the key is not recorded ({rec['store_record']})")
+        run.check("body" not in rec["t_rel"], f"{label}: no body shown (t_rel {sorted(rec['t_rel'])})")
+
+
 # --- scenarios ----------------------------------------------------------------------
 
 def sc_first_use(run, store, a):
     store.delete_store_files()
     rec = (yield spec(a.host, a.path, {"nv_trust": a.answer}, label="first use"))
-    expect_verdict(run, rec, a.host, label="first use")
+    exp = run.clock_expect
+    if exp is not None and a.host in EXPECT_ANCHOR:
+        expect_clock_verdict(run, rec, a.host, exp)
+        if exp.kind == "fail":
+            yield from followup(run, a.host, a.path, {"nv_trust": "y"}, "after first use")
+            return
+    else:
+        expect_verdict(run, rec, a.host, label="first use")
     ok = rec["verdict"] and rec["verdict"]["kind"] == "ok"
     if ok:
         r = rec["store_record"]
@@ -505,13 +548,88 @@ def sc_bad_file(run, store, a, good: bytes, name: str):
 
 # --- main ----------------------------------------------------------------------------
 
+def utc_now() -> dt.datetime:
+    return dt.datetime.now(dt.timezone.utc).replace(tzinfo=None, microsecond=0)
+
+
+def leaf_dates(host: str):
+    """(notBefore, notAfter) of the leaf `host` presents now (openssl, UTC)."""
+    p = subprocess.run(["openssl", "x509", "-noout", "-dates"], input=leaf_pem(host), capture_output=True,
+                       timeout=30)
+    return cm.parse_openssl_dates(p.stdout.decode())
+
+
+def clock_phase(client, clk, prg, a, clock, product) -> None:
+    """Read the device clock (UCI GET_TIME), learn its offset from UTC, and set it if asked.
+    `clock` is filled in place and lands in result.json. The C64 is booted to BASIC for this
+    (no socket is open) and reset again by the caller."""
+    boot_to_basic(client, prg)
+    clk.install()
+    t_host = utc_now()
+    t_dev = clk.get()
+    clock["lock_time"] = {"device": str(t_dev), "host_utc": str(t_host)}
+    off = dt.timedelta(minutes=a.device_offset_minutes) if a.device_offset_minutes is not None else None
+    if off is None:
+        try:
+            off = cm.derive_offset(t_dev, t_host)
+        except cm.ClockError as exc:
+            clock["offset_error"] = str(exc)
+    clock["offset_s"] = None if off is None else int(off.total_seconds())
+    print(f"device clock at lock time: {t_dev} (host UTC {t_host}; offset {off})")
+    mode = a.clock_mode
+    if mode != "as-is":
+        if off is None:
+            raise cm.ClockError(f"cannot set the clock: {clock['offset_error']}")
+        target = utc_now() + off if mode == "correct" else mode
+        clock["changed"] = True                 # from here a restore is owed, even if the set fails
+        got = clk.set_reads_as(target)
+        clock["set"] = {"target": str(target), "read_back": str(got)}
+        print(f"device clock set to {target}; GET_TIME reads {got}")
+        t_dev = got
+    clock["before_run"] = str(t_dev)
+    if mode != "as-is" and a.scenario == "first-use" and a.host in EXPECT_ANCHOR:
+        m = re.search(r"P384_BUILD_DATE=(\d{8})", os.environ.get("BUILD_LINE", ""))
+        if m:
+            b = m.group(1)
+            nb, na = leaf_dates(a.host)
+            clock["leaf_dates"] = [str(nb), str(na)]
+            clock["expect"] = cm.expected_verdict(t_dev.date(), nb.date(), na.date(),
+                                                  dt.date(int(b[:4]), int(b[4:6]), int(b[6:])))
+            clock["build_date"] = b
+        else:
+            print("NOTE: BUILD_LINE has no P384_BUILD_DATE=: no expectation derived from the date rules")
+
+
+def clock_restore(client, clk, prg, clock) -> None:
+    """Put the clock back to what the device showed at lock time (host UTC + its offset) and read
+    it back. Fills clock["restore"]; ok only when within 60 s of the host."""
+    boot_to_basic(client, prg)
+    clk.install()
+    clock["at_end"] = str(clk.get())
+    off = dt.timedelta(seconds=clock["offset_s"])
+    got = clk.set_reads_as(utc_now() + off)
+    err = cm.clock_error_s(got, utc_now(), off)
+    ok = cm.restore_ok(got, utc_now(), off)
+    clock["restore"] = {"read_back": str(got), "error_s": err, "ok": ok}
+    print(f"RESTORE clock: at end {clock['at_end']}; set host UTC + {off}; read back {got} "
+          f"({err:+.0f} s from host) {'ok' if ok else 'FAILED'}")
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("scenario", choices=SCENARIOS)
     ap.add_argument("--host", default=os.environ.get("TARGET_HOST", "en.wikipedia.org"))
     ap.add_argument("--path", default=os.environ.get("TARGET_PATH", "/"))
     ap.add_argument("--answer", choices=("y", "n"), default=None)
+    ap.add_argument("--clock", default="as-is", help="as-is | correct | device-local YYYY-MM-DD[ HH:MM[:SS]]")
+    ap.add_argument("--device-offset-minutes", type=int, default=None,
+                    help="the device clock's offset from UTC, when it cannot be learned from the lock-time read")
     a = ap.parse_args()
+    try:
+        a.clock_mode = cm.parse_clock_arg(a.clock)
+    except cm.ClockError as exc:
+        print(f"[fatal] {exc}", file=sys.stderr)
+        return 2
     if a.answer is None:
         a.answer = "n" if a.scenario == "first-use" else "y"
 
@@ -570,6 +688,9 @@ def main() -> int:
     fetch_in_flight = False
     before = None
     restore = None
+    clk = None
+    clock = {"mode": a.clock, "changed": False}
+    clock_rc = 0
     try:
         try:
             store = TrustFiles(HOST, select_store_dir(HOST, path, os.environ.get("TRUST_STORE_DIR")))
@@ -596,6 +717,13 @@ def main() -> int:
         except (DevicePrepError, ReuPreflightError) as exc:
             print(str(exc), file=sys.stderr)
             return 4
+        try:
+            clk = new_clock(client, L, LABELS_PATH, PRG_PATH)
+            clock_phase(client, clk, prg, a, clock, product)
+        except (ClockStubError, cm.ClockError, PrgLoadError) as exc:
+            print(f"[fatal] device clock: {exc}", file=sys.stderr)
+            clock_rc = 4
+            return 4
         client.reset()
         time.sleep(2.5)
         try:
@@ -607,7 +735,8 @@ def main() -> int:
         run.notes.update(prg_sha256=sha, firmware=info, product=product, scenario=a.scenario, host=a.host,
                          turbo_mhz=TURBO_MHZ, poll_s=POLL, verifier_file=vf_name, verifier_path_in_image=vf_full,
                          verifier_sha256=hashlib.sha256(vf_bytes).hexdigest(),
-                         build_line=os.environ.get("BUILD_LINE"), device_before=before)
+                         build_line=os.environ.get("BUILD_LINE"), device_before=before, clock=clock)
+        run.clock_expect = clock.get("expect")
         t0 = time.monotonic()
         end = t0 + INIT_WAIT + 30
         while time.monotonic() < end and "Q=QUIT" not in " ".join(cs.rows(run.lines())):
@@ -681,6 +810,18 @@ def main() -> int:
             print(f"\nartifacts: {out}")
         cleanup = clean_up(store)
         print(cleanup[1])
+        if clk is not None and clock.get("changed"):
+            try:
+                clock_restore(client, clk, prg, clock)
+            except Exception as exc:                      # noqa: BLE001
+                clock["restore"] = {"ok": False, "error": repr(exc)}
+                print(f"CLOCK RESTORE FAILED: {exc!r}", file=sys.stderr)
+            if run is not None:
+                run.notes["clock"] = clock
+                if not clock["restore"]["ok"]:
+                    run.failed.append("device clock not restored (within 60 s of the host)")
+            elif not clock["restore"]["ok"]:
+                clock_rc = 6
         if client is not None:
             try:
                 if uci_on:
@@ -702,6 +843,8 @@ def main() -> int:
         lock.release()
     for f in run.fetches:
         d = f["durations"]
+        print(f"SUMMARY clock={clock.get('mode')} device_clock={f.get('device_clock_before_run')} "
+              f"p384_clockf={f['p384_clockf']} reason=${f['p384_reason']:02X}")
         print(f"SUMMARY prg={sha[:8]} fw={run.notes['firmware'].get('firmware_version', '?')} "
               f"product={product} {TURBO_MHZ}MHz host={f['typed_host']} [{f['label']}] "
               f"verdict={f['verdict_text']!r} handshake+GET={d['handshake_get']}s check={d['check']}s "
