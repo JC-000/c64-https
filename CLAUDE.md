@@ -543,6 +543,9 @@ stdout.
   rig_trust_store.py / rig_trust_policy.py  — TRUSTED-HOSTS.A/B on `/<vol>/c64https-test`
                                               via harness `storage_*`; no
                                               writable volume = exit 2
+  rig_chain_check.py                        — P-384 chain check through the menu, wall
+                                              times; `--clock` sets the device clock
+                                              (UCI DOS SET_TIME; restored at exit)
   rig_https_bad_finished.py                 — forged server Finished must abort
                                               (`FINISHED_MODE=good` control first)
   bench_ecdsa_u64e.py                       — verify wall-clock sweeps
