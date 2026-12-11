@@ -258,8 +258,10 @@ otherwise, and nothing here said it before:
     but `notBefore` is not tested and a certificate that expires after the build
     date passes whatever the real date is.
   - `CHAIN FAIL <nn>`: the key is **not** recorded and the response is never
-    shown (`KEY NOT RECORDED`). `nn` is a hex reason code: the certificate does
-    not parse, does not carry the key it was presented with, a pinned CA's
+    shown (`KEY NOT RECORDED`). The client sets the response's length to zero
+    and its first byte to NUL; the rest of the buffer is not cleared, but a
+    later fetch prints only up to its own length. `nn` is a hex reason code:
+    the certificate does not parse, does not carry the key it was presented with, a pinned CA's
     signature on it is wrong, or it is outside its dates. The ones a user can
     act on: `09` expired (or the Ultimate's clock is far ahead of the real
     date), `0A` not yet valid (the clock is behind), `08` the validity field is
@@ -267,10 +269,14 @@ otherwise, and nothing here said it before:
     this CA's, or a damaged one), `06` the certificate does not carry the key the
     handshake used. The rest (`01`-`05`, `07`, `0B`, `0C`) mean the certificate
     is not well-formed DER of the shape the check accepts. **A first use with
-    `CHAIN FAIL` has no way through by design:** nothing is recorded, nothing is
-    shown, and no question is asked. Fix the clock (`09`/`0A`) and fetch again.
-    A legitimate certificate this strict parser rejects makes that host
-    unreachable on first use until the parser changes. (A key *change* that
+    `CHAIN FAIL` stops there:** nothing is recorded, nothing is shown, and no
+    question is asked. Fix the clock (`09`/`0A`) and fetch again. A legitimate
+    certificate this strict parser rejects makes that host unreachable on first
+    use until the parser changes. The stop covers only a certificate the check
+    could read and found wrong. A certificate from an issuer that is not one of
+    the two anchors, or a missing or bad verifier file, is `CA NOT VERIFIED`
+    (below) and gets the ordinary `TRUST THIS KEY? Y/N` question, so the hard
+    stop is not by itself protection against interception. (A key *change* that
     fails still offers `CONTINUE UNPINNED? Y/N`, which fetches once without
     any key check and records nothing.)
   - `CA NOT VERIFIED <nn>` followed by `TRUST THIS KEY? Y/N`: the issuer is not
