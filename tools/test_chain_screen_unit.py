@@ -55,7 +55,7 @@ def test_verdicts():
     assert cs.verdict_of(scr("TRUST THIS KEY? Y/N ")) is None
     # first use CHAIN FAIL: reason, then the not-recorded line, no question
     assert cs.verdict_of(scr("CHAIN FAIL 05", "KEY NOT RECORDED"))["reason"] == "05"
-    assert cs.verdict_of(scr("CHECKING CERTIFICATE (ABOUT 90 S)")) is None
+    assert cs.verdict_of(scr("CHECKING CERTIFICATE (UP TO 2 MIN)")) is None
 
 
 def test_recorded_hash():
@@ -86,10 +86,10 @@ def test_walker_answers_each_prompt_once_and_times_it():
     nv = "CA NOT VERIFIED 41"
     frames = [
         scr("CONNECTION CLOSED"),
-        scr("CONNECTION CLOSED", "CHECKING CERTIFICATE (ABOUT 90 S)"),
-        scr("CONNECTION CLOSED", "CHECKING CERTIFICATE (ABOUT 90 S)", nv, p),
-        scr("CONNECTION CLOSED", "CHECKING CERTIFICATE (ABOUT 90 S)", nv, p),      # key not yet echoed
-        scr("CONNECTION CLOSED", "CHECKING CERTIFICATE (ABOUT 90 S)", nv, p.rstrip() + " N", "KEY NOT RECORDED"),
+        scr("CONNECTION CLOSED", "CHECKING CERTIFICATE (UP TO 2 MIN)"),
+        scr("CONNECTION CLOSED", "CHECKING CERTIFICATE (UP TO 2 MIN)", nv, p),
+        scr("CONNECTION CLOSED", "CHECKING CERTIFICATE (UP TO 2 MIN)", nv, p),      # key not yet echoed
+        scr("CONNECTION CLOSED", "CHECKING CERTIFICATE (UP TO 2 MIN)", nv, p.rstrip() + " N", "KEY NOT RECORDED"),
     ]
     f = Fake(frames)
     w = cs.ChainWalker(f.read, f.sent.append, {"nv_trust": "n"}, clock=f.clock, sleep=f.sleep, poll=0.5)
