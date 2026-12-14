@@ -219,7 +219,7 @@ Variables:
     Under `TRUST_STORE=1` it binds only a typed host equal to `HTTPS_HOST`
     (the trust policy, `src/net/uci/trust_policy.s`).
   - `TRUST_BUNDLE=1` (+ `TRUST_BUNDLE_KEY_INC=`, default the TEST-ONLY key) links the signed pin
-    bundle: uci onchip + `TRUST_STORE=1` only, `$(error)` on comb and with `PQ_HYBRID=1` (does not
+    bundle: uci (REU or onchip profile) + `TRUST_STORE=1`, `$(error)` on comb and with `PQ_HYBRID=1` (does not
     fit), so not addable to a released image's args. `TRUST_RELEASE=1` refuses the TEST-ONLY key.
   - `P384_BUILD_DATE=YYYYMMDD` — the P-384 chain ring's build date (the two
     `TRUST_STORE=1 PQ_HYBRID=1` products only); unset = HEAD's commit date, so a
