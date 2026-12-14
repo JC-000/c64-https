@@ -66,11 +66,13 @@ def make_n(*args):
 
 def package_args():
     """{key: args} exactly as build_prgs.sh builds each product."""
-    script = ('PROJECT_ROOT="$1"; . "$1/tools/package/_common.sh"; '
+    script = ('PROJECT_ROOT="$1"; . "$1/tools/package/_common.sh"; resolve_p384_pins; '
               'for l in "${PACKAGE_VARIANTS[@]}"; do '
               'printf "%s|%s\\n" "$(variant_field "$l" 1)" "$(variant_make_args "$l")"; done')
+    # the chain-check variants need a date and a version pinned (an untagged HEAD has none)
+    env = {**os.environ, "P384_BUILD_DATE": "20260101", "VERIFIERS_VERSION": "0.0.0"}
     out = subprocess.run(["bash", "-c", script, "_", str(REPO)], capture_output=True,
-                         text=True, check=True).stdout
+                         text=True, check=True, env=env).stdout
     return dict(line.split("|", 1) for line in out.splitlines() if line)
 
 
@@ -107,6 +109,20 @@ def main():
             rc, out = make_n(*args.split(), "TRUST_BUNDLE=1")
             check(rc != 0 and "TEST-ONLY" in out,
                   f"{key} + TRUST_BUNDLE=1 with the test key: make -n exit {rc}")
+
+        # --- where the bundle is refused (parse time, not three ld65 overflows) ---
+        rc, out = make_n(*UCI_BUNDLE, "PQ_HYBRID=1")
+        check(rc != 0 and "cannot be combined with PQ_HYBRID=1" in out,
+              f"TRUST_BUNDLE=1 + PQ_HYBRID=1 not refused by name: exit {rc}")
+        rc, out = make_n("BACKEND=uci", "USE_NISTCURVES_ONCHIP_COMB=1", "TRUST_STORE=1",
+                         "TRUST_BUNDLE=1")
+        check(rc != 0 and "cannot link on comb" in out,
+              f"TRUST_BUNDLE=1 on comb not refused by name: exit {rc}")
+        rc, out = make_n(*UCI_BUNDLE)
+        check(rc == 0, f"the non-PQ onchip bundle build is refused (exit {rc})")
+        rc, out = make_n(*[a for a in UCI_BUNDLE if a != "TRUST_BUNDLE=1"], "PQ_HYBRID=1",
+                         "P384_BUILD_DATE=20260101")
+        check(rc == 0, f"the shipped onchip arguments without the bundle are refused (exit {rc})")
 
         # --- Makefile layer ---------------------------------------------------
         rc, out = make_n(*UCI_BUNDLE, "TRUST_RELEASE=1")
