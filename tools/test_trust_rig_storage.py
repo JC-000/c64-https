@@ -58,6 +58,7 @@ for p in (str(UCI), str(REPO / "tools")):
     if p not in sys.path:
         sys.path.insert(0, p)
 
+from _device_prep import DevicePrepError  # noqa: E402
 from c64_test_harness import (  # noqa: E402
     StorageEntry,
     Ultimate64StorageError,
@@ -598,13 +599,33 @@ class _FakeRun:
         return 0
 
 
+FAKE_BEFORE = {"fake": "lock-time state"}
+
+
+def _assert_restored(r, calls, before=None):
+    """The policy rig restores exactly the lock-time state, once, while the
+    DeviceLock is still held (_device_restore.py requires that)."""
+    if r != "rig_trust_policy.py":
+        return
+    rs = calls.ops("restore")
+    assert len(rs) == 1, f"{r}: expected one restore: {calls.log}"
+    assert rs[0][1] == (FAKE_BEFORE if before is None else before), \
+        f"{r}: restored the wrong state: {rs[0][1]!r}"
+    assert rs[0][2] is True, f"{r}: restore ran after the DeviceLock was released"
+
+
 def _full_run_patches(rig, calls):
     """Let main() run to the end with no device: every device step faked,
     the phases reduced to one passing check."""
     noop = lambda *a, **kw: None                            # noqa: E731
     p = dict(Ultimate64Client=lambda **kw: _FakeClient(calls), enable_uci=noop,
-             disable_uci=noop, prepare_device=noop, preflight_reu=noop,
+             disable_uci=noop, preflight_reu=noop,
+             # real prepare_device returns {"before": <lock-time state>, ...}
+             prepare_device=lambda *a, **kw: {"before": dict(FAKE_BEFORE)},
              load_verified_and_run=noop)
+    if hasattr(rig, "restore_device_state"):
+        p["restore_device_state"] = lambda client, before: calls.log.append(
+            ("restore", before, _LOCK["held"]))
     if hasattr(rig, "Ultimate64Transport"):
         p["Ultimate64Transport"] = _FakeTransport
     if hasattr(rig, "run_phases"):
@@ -736,6 +757,7 @@ def test_rigs_full_offline_run_passes_and_removes_the_directory() -> None:
         rc, text = _full(r, calls)
         assert rc == 0, f"{r}: exit {rc}\n{text}"
         assert len(calls.ops("rmdir")) == 2, f"{r}: setup + cleanup rmdir: {calls.log}"
+        _assert_restored(r, calls)
     _both(one)
 
 
@@ -744,9 +766,11 @@ def test_rigs_cleanup_failure_is_not_exit_0() -> None:
         calls = _Calls(U64E_VOLUMES, nth={"rmdir": (2, Ultimate64StorageError("FTP dropped"))})
         rc, text = _full(r, calls)
         assert rc == 1, f"{r}: a failed cleanup rmdir exited {rc}\n{text}"
+        _assert_restored(r, calls)
         calls = _Calls(U64E_VOLUMES, nth={"delete": (3, Ultimate64StorageError("FTP dropped"))})
         rc, text = _full(r, calls)
         assert rc == 1, f"{r}: a failed cleanup delete exited {rc}\n{text}"
+        _assert_restored(r, calls)
     _both(one)
 
 
@@ -761,7 +785,22 @@ def test_rigs_cleanup_leftovers_are_a_failure() -> None:
             assert rc == 1 and name in text and "DURING the run" in text, \
                 f"{r}: leftovers {entries} exited {rc}\n{text}"
             assert "COULD NOT RUN" not in text, text
+            _assert_restored(r, calls)
     _both(one)
+
+
+def test_policy_rig_restores_the_state_a_failed_prep_carried() -> None:
+    """prepare_device can write the REU, then raise on an unreadable turbo
+    state; the DevicePrepError carries the lock-time state and the rig must
+    restore it before exit 4."""
+    carried = {"carried": "state"}
+
+    def boom(*a, **kw):
+        raise DevicePrepError("prep failed", before=carried)
+    calls = _Calls(U64E_VOLUMES)
+    rc, text = _full("rig_trust_policy.py", calls, prepare_device=boom)
+    assert rc == 4, f"exit {rc}\n{text}"
+    _assert_restored("rig_trust_policy.py", calls, before=carried)
 
 
 def test_store_rig_phase14_leftovers_are_a_failure() -> None:
@@ -846,3 +885,119 @@ def _main(tests=None) -> int:
 
 if __name__ == "__main__":
     sys.exit(_main())
+
+
+# ---- a failed prep must still restore the lock-time state (both rigs) ----
+
+def _carry(exc, before):
+    """What prepare_device's guard does: the exception keeps its type and gains .before."""
+    exc.before = before
+    return exc
+
+
+def _run_banner(prep):
+    """rig_https_banner.main() up to and including prepare_device, all else faked."""
+    rig = _load_rig("rig_https_banner.py")
+    tmp = Path(tempfile.mkdtemp(prefix="banner_rig_ut_"))
+    prg = tmp / "c64-https.prg"
+    prg.write_bytes(b"\x01\x08" + b"\x00" * 64)
+    calls = _Calls(U64E_VOLUMES)
+    _FakeLock.instances = []
+    noop = lambda *a, **kw: None                            # noqa: E731
+
+    def no_label(name):
+        raise KeyError(name)
+    patches = dict(
+        PRG_PATH=prg, label_addr=no_label, _is_chain_image=lambda: False,
+        DeviceLock=_FakeLock, acquire_device_lock=_acquire,
+        Ultimate64Client=lambda **kw: _FakeClient(calls), enable_uci=noop,
+        disable_uci=noop, prepare_device=prep, _create_run_dir=lambda *a, **kw: tmp,
+        _prune_old_run_dirs=noop,
+        restore_device_state=lambda client, before: calls.log.append(
+            ("restore", before, _LOCK["held"])))
+    out, err = io.StringIO(), io.StringIO()
+    rc = exc = None
+    with contextlib.ExitStack() as st:
+        st.enter_context(_patched(rig, **patches))
+        st.enter_context(contextlib.redirect_stdout(out))
+        st.enter_context(contextlib.redirect_stderr(err))
+        try:
+            rc = rig.main()
+        except BaseException as e:  # noqa: BLE001
+            exc = e
+    _LOCK["held"] = False
+    return rc, exc, calls, out.getvalue() + err.getvalue()
+
+
+def test_banner_rig_restores_the_state_a_failed_prep_carried() -> None:
+    carried = {"carried": "state"}
+    cases = (
+        (DevicePrepError("prep failed"), 4, None),
+        (ValueError("unsupported speed"), 2, None),
+        (RuntimeError("HTTP 500 on the turbo write"), None, RuntimeError),
+    )
+    for base, want_rc, want_exc in cases:
+        def boom(*a, _e=base, **kw):
+            raise _carry(_e, carried)
+        rc, exc, calls, text = _run_banner(boom)
+        label = type(base).__name__
+        assert rc == want_rc, f"banner/{label}: exit {rc}, want {want_rc}\n{text}"
+        assert (type(exc) if exc else None) is want_exc, f"banner/{label}: raised {exc!r}"
+        rs = calls.ops("restore")
+        assert len(rs) == 1 and rs[0][1] == carried, f"banner/{label}: {calls.log}"
+        assert rs[0][2] is True, f"banner/{label}: restore after the lock was released"
+
+
+def test_policy_rig_restores_when_a_prep_write_raises_anything() -> None:
+    """A turbo write failing after the REU was written is not a DevicePrepError;
+    it propagates, and the rig still restores what prep carried."""
+    carried = {"carried": "state"}
+
+    def boom(*a, **kw):
+        raise _carry(OSError("HTTP 500"), carried)
+    calls = _Calls(U64E_VOLUMES)
+    rc, exc, text = _run_main("rig_trust_policy.py", calls, full=True,
+                              extra={"prepare_device": boom})
+    assert isinstance(exc, OSError), (rc, exc, text)
+    _assert_restored("rig_trust_policy.py", calls, before=carried)
+
+
+def _bundle_extra(**more):
+    """RIG_MODE=bundle through the real main(): the labels and key file the
+    mode insists on, and the bundle phases reduced to one passing check."""
+    rig = _load_rig("rig_trust_policy.py")
+    repo = Path(tempfile.mkdtemp(prefix="bundle_rig_ut_"))
+    (repo / "build").mkdir()
+    (repo / "build" / "trust_key.inc").write_text("")
+    labels = _labels(rig)
+    for i, n in enumerate(("tb_verdict", "tb_found", "tb_loaded", "tp_bwarn")):
+        labels[n] = 0x7000 + i
+    extra = dict(MODE="bundle", REPO=repo, load_labels=lambda: labels,
+                 phases_bundle=lambda run, *a: run.check(True, "fake bundle phase"))
+    extra.update(more)
+    return extra
+
+
+def test_bundle_mode_shares_the_restore_path() -> None:
+    """RIG_MODE=bundle runs the same main(): a pass and a failed cleanup both
+    restore the lock-time state, under the lock."""
+    calls = _Calls(U64E_VOLUMES)
+    rc, text = _full("rig_trust_policy.py", calls, **_bundle_extra())
+    assert rc == 0, text
+    assert "mode bundle" in text, text
+    _assert_restored("rig_trust_policy.py", calls)
+    calls = _Calls(U64E_VOLUMES, nth={"rmdir": (2, Ultimate64StorageError("FTP dropped"))})
+    rc, text = _full("rig_trust_policy.py", calls, **_bundle_extra())
+    assert rc == 1, text
+    _assert_restored("rig_trust_policy.py", calls)
+
+
+def test_bundle_mode_restores_the_state_a_failed_prep_carried() -> None:
+    carried = {"carried": "state"}
+
+    def boom(*a, **kw):
+        raise DevicePrepError("prep failed", before=carried)
+    calls = _Calls(U64E_VOLUMES)
+    rc, text = _full("rig_trust_policy.py", calls, **_bundle_extra(prepare_device=boom))
+    assert rc == 4, text
+    _assert_restored("rig_trust_policy.py", calls, before=carried)

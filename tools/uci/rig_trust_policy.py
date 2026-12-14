@@ -705,8 +705,14 @@ def main() -> int:
                                            artifact_dir=out).get("before")
             preflight_reu(client, LABELS_PATH)
         except (DevicePrepError, ReuPreflightError) as exc:
+            if device_before is None:       # prep raised: a REU write may already have happened
+                device_before = getattr(exc, "before", None)
             print(str(exc), file=sys.stderr)
             return 4
+        except Exception as exc:        # noqa: BLE001 - a failing write: restore, then propagate
+            if device_before is None:
+                device_before = getattr(exc, "before", None)
+            raise
         client.reset()
         time.sleep(2.5)
         try:
