@@ -156,7 +156,16 @@ ERROR_SUFFIX = "!error"
 
 
 class DevicePrepError(RuntimeError):
-    """Raised when the device cannot be brought to a state we can trust."""
+    """Raised when the device cannot be brought to a state we can trust.
+
+    ``before`` is the lock-time state prepare_device had read when it raised
+    (None if it raised before reading), so a rig that restores at exit can put
+    back anything an earlier step (the REU write) already changed.
+    """
+
+    def __init__(self, *args, before=None):
+        super().__init__(*args)
+        self.before = before
 
 
 # One env parser for both modules, defined next to the preflight's own skip
@@ -447,7 +456,8 @@ def prepare_device(
                     f"\nDEVICE PREP FAILED — the device refused 'RAM "
                     f"Expansion Unit: Disabled' ({exc.__class__.__name__}: "
                     f"{exc}). This build is run with the REU off; not "
-                    f"starting it with the REU in an unknown state.\n"
+                    f"starting it with the REU in an unknown state.\n",
+                    before=before,
                 ) from exc
             report["wrote"].append("reu")
             time.sleep(float(os.environ.get("REU_SETTLE", "3.0")))
@@ -480,7 +490,8 @@ def prepare_device(
                 # traceback, on the one path this project has a documented
                 # habit of misdiagnosing as firmware corruption.
                 raise DevicePrepError(
-                    _reu_write_failure_message(exc, reu_size, before)
+                    _reu_write_failure_message(exc, reu_size, before),
+                    before=before,
                 ) from exc
             report["wrote"].append("reu")
             time.sleep(float(os.environ.get("REU_SETTLE", "3.0")))
@@ -506,7 +517,7 @@ def prepare_device(
             if match is not None:
                 report["before"] = before = retry
         if match is None and not _env_true(FORCE_TURBO_WRITE_ENV):
-            raise DevicePrepError(_turbo_failure_message(before, turbo_mhz))
+            raise DevicePrepError(_turbo_failure_message(before, turbo_mhz), before=before)
         if match is True:
             print(f"device prep: turbo already {turbo_mhz} MHz (Manual) — "
                   "skipping config write (avoids the $88 bridge glitch)",

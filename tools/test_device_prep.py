@@ -232,6 +232,27 @@ def test_unreadable_turbo_aborts_and_writes_nothing() -> None:
     )
 
 
+def test_abort_after_a_reu_write_carries_the_lock_time_state() -> None:
+    """The REU step runs before the turbo guard: an unreadable turbo state
+    aborts AFTER the REU was already written. The exception must carry the
+    lock-time state so the rig's exit-time restore can undo that write."""
+    broken = dict(DEFAULT_STATE)
+    broken[f"{CAT_U64}/CPU Speed"] = _HarnessError("no 'current' value")
+    exc = _assert_raises_prep(FakeClient([broken]), what="REU written, turbo unreadable")
+    assert exc.writers.reu, "setup: the REU must have been written before the abort"
+    reu_key = f"{CAT_CART}/RAM Expansion Unit"
+    assert exc.before is not None, "DevicePrepError dropped the lock-time state"
+    assert exc.before[reu_key] == DEFAULT_STATE[reu_key], exc.before
+
+
+def test_a_refused_reu_write_carries_the_lock_time_state() -> None:
+    """A refused write may still have landed partly (set_reu is several PUTs)."""
+    exc = _assert_raises_prep(
+        FakeClient([DEFAULT_STATE]), what="REU refused",
+        reu_raises=_HarnessError("HTTP 500"))
+    assert exc.before is not None
+
+
 def test_unreadable_turbo_control_also_aborts() -> None:
     """Either half of the pair being unreadable is an unreadable pair."""
     broken = dict(DEFAULT_STATE)

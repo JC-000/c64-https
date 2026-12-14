@@ -402,6 +402,7 @@ def main() -> int:
             device_before = prepare_device(client, LABELS_PATH, turbo_mhz=TURBO_MHZ,
                                            artifact_dir=prep_dir).get("before")
         except DevicePrepError as exc:
+            device_before = exc.before      # a REU write may already have happened
             print(str(exc), file=sys.stderr)
             return 4
         except ValueError as exc:

@@ -598,6 +598,21 @@ class _FakeRun:
         return 0
 
 
+FAKE_BEFORE = {"fake": "lock-time state"}
+
+
+def _assert_restored(r, calls, before=None):
+    """The policy rig restores exactly the lock-time state, once, while the
+    DeviceLock is still held (_device_restore.py requires that)."""
+    if r != "rig_trust_policy.py":
+        return
+    rs = calls.ops("restore")
+    assert len(rs) == 1, f"{r}: expected one restore: {calls.log}"
+    assert rs[0][1] == (FAKE_BEFORE if before is None else before), \
+        f"{r}: restored the wrong state: {rs[0][1]!r}"
+    assert rs[0][2] is True, f"{r}: restore ran after the DeviceLock was released"
+
+
 def _full_run_patches(rig, calls):
     """Let main() run to the end with no device: every device step faked,
     the phases reduced to one passing check."""
@@ -605,10 +620,11 @@ def _full_run_patches(rig, calls):
     p = dict(Ultimate64Client=lambda **kw: _FakeClient(calls), enable_uci=noop,
              disable_uci=noop, preflight_reu=noop,
              # real prepare_device returns {"before": <lock-time state>, ...}
-             prepare_device=lambda *a, **kw: {"before": {"fake": "lock-time state"}},
+             prepare_device=lambda *a, **kw: {"before": dict(FAKE_BEFORE)},
              load_verified_and_run=noop)
     if hasattr(rig, "restore_device_state"):
-        p["restore_device_state"] = lambda client, before: calls.log.append(("restore", before))
+        p["restore_device_state"] = lambda client, before: calls.log.append(
+            ("restore", before, _LOCK["held"]))
     if hasattr(rig, "Ultimate64Transport"):
         p["Ultimate64Transport"] = _FakeTransport
     if hasattr(rig, "run_phases"):
@@ -740,8 +756,7 @@ def test_rigs_full_offline_run_passes_and_removes_the_directory() -> None:
         rc, text = _full(r, calls)
         assert rc == 0, f"{r}: exit {rc}\n{text}"
         assert len(calls.ops("rmdir")) == 2, f"{r}: setup + cleanup rmdir: {calls.log}"
-        if r == "rig_trust_policy.py":
-            assert calls.ops("restore"), f"{r}: lock-time device state not restored: {calls.log}"
+        _assert_restored(r, calls)
     _both(one)
 
 
@@ -750,9 +765,11 @@ def test_rigs_cleanup_failure_is_not_exit_0() -> None:
         calls = _Calls(U64E_VOLUMES, nth={"rmdir": (2, Ultimate64StorageError("FTP dropped"))})
         rc, text = _full(r, calls)
         assert rc == 1, f"{r}: a failed cleanup rmdir exited {rc}\n{text}"
+        _assert_restored(r, calls)
         calls = _Calls(U64E_VOLUMES, nth={"delete": (3, Ultimate64StorageError("FTP dropped"))})
         rc, text = _full(r, calls)
         assert rc == 1, f"{r}: a failed cleanup delete exited {rc}\n{text}"
+        _assert_restored(r, calls)
     _both(one)
 
 
@@ -767,7 +784,23 @@ def test_rigs_cleanup_leftovers_are_a_failure() -> None:
             assert rc == 1 and name in text and "DURING the run" in text, \
                 f"{r}: leftovers {entries} exited {rc}\n{text}"
             assert "COULD NOT RUN" not in text, text
+            _assert_restored(r, calls)
     _both(one)
+
+
+def test_policy_rig_restores_the_state_a_failed_prep_carried() -> None:
+    """prepare_device can write the REU, then raise on an unreadable turbo
+    state; the DevicePrepError carries the lock-time state and the rig must
+    restore it before exit 4."""
+    from _device_prep import DevicePrepError
+    carried = {"carried": "state"}
+
+    def boom(*a, **kw):
+        raise DevicePrepError("prep failed", before=carried)
+    calls = _Calls(U64E_VOLUMES)
+    rc, text = _full("rig_trust_policy.py", calls, prepare_device=boom)
+    assert rc == 4, f"exit {rc}\n{text}"
+    _assert_restored("rig_trust_policy.py", calls, before=carried)
 
 
 def test_store_rig_phase14_leftovers_are_a_failure() -> None:
