@@ -654,9 +654,10 @@ def clock_phase(client, clk, prg, a, clock, product) -> None:
             print("NOTE: BUILD_LINE has no P384_BUILD_DATE=: no expectation derived from the date rules")
 
 
-def clock_restore(client, clk, prg, clock) -> None:
+def clock_restore(client, clk, prg, clock, inconclusive) -> None:
     """Put the clock back to what the device showed at lock time (host UTC + its offset) and read
-    it back. Fills clock["restore"]; ok only when within 60 s of the host."""
+    it back. Fills clock["restore"]; ok only when within 60 s of the host. A clock this run set
+    that did not keep running adds an item to `inconclusive`."""
     boot_to_basic(client, prg)
     clk.install()
     at_end = clk.get()
@@ -666,6 +667,9 @@ def clock_restore(client, clk, prg, clock) -> None:
         if not clock["held"]:
             print(f"CLOCK MOVED: set to {clock['set_value']}, {time.monotonic() - clock['set_at']:.0f} s later it "
                   f"reads {at_end}: the Ultimate resynced its clock mid-run (SNTP?), so a date case proves nothing")
+            inconclusive.append("the device clock moved during the run (it was set to "
+                                f"{clock['set_value']}, read {at_end} at the end): "
+                                "the verdicts above were taken on an unknown date")
     off = dt.timedelta(seconds=clock["offset_s"])
     got = clk.set_reads_as(utc_now() + off)
     err = cm.clock_error_s(got, utc_now(), off)
@@ -859,16 +863,12 @@ def main() -> int:
         print(cleanup[1])
         if clk is not None and clock.get("changed"):
             try:
-                clock_restore(client, clk, prg, clock)
+                clock_restore(client, clk, prg, clock, run.inconclusive if run is not None else [])
             except Exception as exc:                      # noqa: BLE001
                 clock["restore"] = {"ok": False, "error": repr(exc)}
                 print(f"CLOCK RESTORE FAILED: {exc!r}", file=sys.stderr)
             if run is not None:
                 run.notes["clock"] = clock
-                if clock.get("held") is False:
-                    run.inconclusive.append("the device clock moved during the run (it was set to "
-                                            f"{clock['set_value']}, read {clock['at_end']} at the end): "
-                                            "the verdicts above were taken on an unknown date")
                 if not clock["restore"]["ok"]:
                     run.failed.append("device clock not restored (within 60 s of the host)")
             elif not clock["restore"]["ok"]:
@@ -902,7 +902,7 @@ def main() -> int:
               f"total={d['total']}s +-{f['poll_gap_max_s']}s")
     print(f"\n{run.passed} passed, {len(run.failed)} failed, {len(run.inconclusive)} inconclusive")
     rc = final_exit(verdict(run.passed, len(run.failed), certifies=CERTIFIES), cleanup)
-    return EXIT_INCONCLUSIVE if rc in (0, 1) and run.inconclusive else rc
+    return cm.decide_exit(rc, len(run.failed), len(run.inconclusive), EXIT_INCONCLUSIVE)
 
 
 if __name__ == "__main__":

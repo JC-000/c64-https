@@ -144,6 +144,59 @@ def test_clock_held():
     assert not cm.clock_held(t0, t0 + dt.timedelta(seconds=480 - 600), 480)
 
 
+def test_clock_held_boundary():
+    t0 = dt.datetime(2040, 1, 1, 12, 0, 0)
+    tol = 120                                      # literal on purpose: the boundary is the contract
+    for sign in (1, -1):
+        assert cm.clock_held(t0, t0 + dt.timedelta(seconds=300 + sign * (tol - 1)), 300)
+        assert cm.clock_held(t0, t0 + dt.timedelta(seconds=300 + sign * tol), 300)
+        assert not cm.clock_held(t0, t0 + dt.timedelta(seconds=300 + sign * (tol + 1)), 300)
+
+
+def test_decide_exit():
+    d = cm.decide_exit
+    assert d(0, 0, 0) == 0
+    assert d(0, 0, 1) == 78                       # inconclusive, nothing failed
+    assert d(1, 1, 1) == 1                        # failure beats inconclusive
+    assert d(1, 0, 1) == 1                        # a non-zero base code (cleanup, exception) beats it too
+    assert d(6, 0, 1) == 6
+    assert d(0, 1, 1) == 1 and d(0, 1, 0) == 1    # a counted failure never exits 0
+    assert d(1, 1, 0) == 1
+
+
+class _FakeClk:
+    def __init__(self, reads):
+        self.reads, self.sets = reads, []
+
+    def install(self):
+        pass
+
+    def get(self):
+        return self.reads
+
+    def set_reads_as(self, when):
+        self.sets.append(when)
+        return when
+
+
+def _restore(set_value, at_end, elapsed):
+    import time
+    import rig_chain_check as rig
+    rig.boot_to_basic = lambda *a, **k: None
+    clock = {"set_value": set_value, "set_at": time.monotonic() - elapsed, "offset_s": 0}
+    inc = []
+    rig.clock_restore(None, _FakeClk(at_end), b"", clock, inc)
+    return clock, inc
+
+
+def test_clock_restore_reports_a_moved_clock():
+    t0 = dt.datetime(2040, 1, 1, 12, 0, 0)
+    clock, inc = _restore(t0, dt.datetime(2026, 12, 14, 21, 40, 59), 480)
+    assert clock["held"] is False and len(inc) == 1 and "moved" in inc[0]
+    clock, inc = _restore(t0, t0 + dt.timedelta(seconds=485), 480)
+    assert clock["held"] is True and inc == []
+
+
 if __name__ == "__main__":
     ran = 0
     for name, fn in sorted(globals().items()):

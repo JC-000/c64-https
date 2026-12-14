@@ -98,6 +98,16 @@ def clock_held(set_to: dt.datetime, read_at_end: dt.datetime, elapsed_s: float,
     return abs((read_at_end - (set_to + dt.timedelta(seconds=elapsed_s))).total_seconds()) <= tolerance_s
 
 
+def decide_exit(base_rc: int, failed: int, inconclusive: int, inconclusive_rc: int = 78) -> int:
+    """The rig's exit code. A failure always exits non-zero (the base code, else 1); 78 only when
+    the run would otherwise have exited 0."""
+    if base_rc != 0:
+        return base_rc
+    if failed:
+        return 1
+    return inconclusive_rc if inconclusive else 0
+
+
 def parse_clock_arg(text: str):
     """--clock: 'as-is', 'correct', or an explicit device-local 'YYYY-MM-DD[ HH:MM[:SS]]' (default 12:00)."""
     t = text.strip()
