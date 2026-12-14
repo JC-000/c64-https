@@ -128,7 +128,8 @@ class FakeClient:
 class Writers:
     """Records the two hazardous actions instead of performing them."""
 
-    def __init__(self, reu_raises=None):
+    def __init__(self, reu_raises=None, turbo_raises=None):
+        self.turbo_raises = turbo_raises
         self.turbo = []
         self.reu = []
         #: Exception the REU write raises, standing in for a device refusal.
@@ -136,6 +137,8 @@ class Writers:
 
     def set_turbo(self, client, mhz):
         self.turbo.append(mhz)
+        if self.turbo_raises is not None:
+            raise self.turbo_raises
 
     def set_reu(self, client, enabled, size=None):
         self.reu.append((enabled, size))
@@ -149,9 +152,9 @@ def _speed_enum(mhz):
 
 
 def _run(client, *, labels=LABELS_REU, turbo_mhz=48, env=None,
-         artifact_dir=None, reu_raises=None):
+         artifact_dir=None, reu_raises=None, turbo_raises=None):
     """Call prepare_device with fake writers. Returns (report, writers, output)."""
-    writers = Writers(reu_raises=reu_raises)
+    writers = Writers(reu_raises=reu_raises, turbo_raises=turbo_raises)
     buf = io.StringIO()
     saved = {}
     env = env or {}
@@ -243,6 +246,29 @@ def test_abort_after_a_reu_write_carries_the_lock_time_state() -> None:
     reu_key = f"{CAT_CART}/RAM Expansion Unit"
     assert exc.before is not None, "DevicePrepError dropped the lock-time state"
     assert exc.before[reu_key] == DEFAULT_STATE[reu_key], exc.before
+
+
+def test_a_failing_turbo_write_after_a_reu_write_carries_the_state_and_its_type() -> None:
+    """The turbo WRITE raising (ValueError, HTTP error) after the REU was
+    written: the original exception reaches the rig unchanged (each rig keeps
+    its exit code for it) and carries the lock-time state."""
+    for boom in (ValueError("unsupported speed"), OSError("HTTP 500")):
+        client = FakeClient([DEFAULT_STATE])
+        try:
+            _run(client, turbo_raises=boom)
+        except type(boom) as exc:
+            assert exc is boom
+            assert not isinstance(exc, dp.DevicePrepError)
+            assert exc.before is not None and exc.before[
+                f"{CAT_CART}/RAM Expansion Unit"] == DEFAULT_STATE[f"{CAT_CART}/RAM Expansion Unit"]
+        else:
+            raise AssertionError("the turbo write failure was swallowed")
+
+
+def test_m3_build_refused_disable_carries_the_lock_time_state() -> None:
+    exc = _assert_raises_prep(FakeClient([READY_STATE]), "refused disable",
+                              labels=LABELS_M3, reu_raises=_HarnessError("HTTP 500"))
+    assert exc.before is not None
 
 
 def test_a_refused_reu_write_carries_the_lock_time_state() -> None:

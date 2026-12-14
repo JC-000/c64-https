@@ -58,6 +58,7 @@ for p in (str(UCI), str(REPO / "tools")):
     if p not in sys.path:
         sys.path.insert(0, p)
 
+from _device_prep import DevicePrepError  # noqa: E402
 from c64_test_harness import (  # noqa: E402
     StorageEntry,
     Ultimate64StorageError,
@@ -792,7 +793,6 @@ def test_policy_rig_restores_the_state_a_failed_prep_carried() -> None:
     """prepare_device can write the REU, then raise on an unreadable turbo
     state; the DevicePrepError carries the lock-time state and the rig must
     restore it before exit 4."""
-    from _device_prep import DevicePrepError
     carried = {"carried": "state"}
 
     def boom(*a, **kw):
@@ -885,3 +885,78 @@ def _main(tests=None) -> int:
 
 if __name__ == "__main__":
     sys.exit(_main())
+
+
+# ---- a failed prep must still restore the lock-time state (both rigs) ----
+
+def _carry(exc, before):
+    """What prepare_device's guard does: the exception keeps its type and gains .before."""
+    exc.before = before
+    return exc
+
+
+def _run_banner(prep):
+    """rig_https_banner.main() up to and including prepare_device, all else faked."""
+    rig = _load_rig("rig_https_banner.py")
+    tmp = Path(tempfile.mkdtemp(prefix="banner_rig_ut_"))
+    prg = tmp / "c64-https.prg"
+    prg.write_bytes(b"\x01\x08" + b"\x00" * 64)
+    calls = _Calls(U64E_VOLUMES)
+    _FakeLock.instances = []
+    noop = lambda *a, **kw: None                            # noqa: E731
+
+    def no_label(name):
+        raise KeyError(name)
+    patches = dict(
+        PRG_PATH=prg, label_addr=no_label, _is_chain_image=lambda: False,
+        DeviceLock=_FakeLock, acquire_device_lock=_acquire,
+        Ultimate64Client=lambda **kw: _FakeClient(calls), enable_uci=noop,
+        disable_uci=noop, prepare_device=prep, _create_run_dir=lambda *a, **kw: tmp,
+        _prune_old_run_dirs=noop,
+        restore_device_state=lambda client, before: calls.log.append(
+            ("restore", before, _LOCK["held"])))
+    out, err = io.StringIO(), io.StringIO()
+    rc = exc = None
+    with contextlib.ExitStack() as st:
+        st.enter_context(_patched(rig, **patches))
+        st.enter_context(contextlib.redirect_stdout(out))
+        st.enter_context(contextlib.redirect_stderr(err))
+        try:
+            rc = rig.main()
+        except BaseException as e:  # noqa: BLE001
+            exc = e
+    _LOCK["held"] = False
+    return rc, exc, calls, out.getvalue() + err.getvalue()
+
+
+def test_banner_rig_restores_the_state_a_failed_prep_carried() -> None:
+    carried = {"carried": "state"}
+    cases = (
+        (DevicePrepError("prep failed"), 4, None),
+        (ValueError("unsupported speed"), 2, None),
+        (RuntimeError("HTTP 500 on the turbo write"), None, RuntimeError),
+    )
+    for base, want_rc, want_exc in cases:
+        def boom(*a, _e=base, **kw):
+            raise _carry(_e, carried)
+        rc, exc, calls, text = _run_banner(boom)
+        label = type(base).__name__
+        assert rc == want_rc, f"banner/{label}: exit {rc}, want {want_rc}\n{text}"
+        assert (type(exc) if exc else None) is want_exc, f"banner/{label}: raised {exc!r}"
+        rs = calls.ops("restore")
+        assert len(rs) == 1 and rs[0][1] == carried, f"banner/{label}: {calls.log}"
+        assert rs[0][2] is True, f"banner/{label}: restore after the lock was released"
+
+
+def test_policy_rig_restores_when_a_prep_write_raises_anything() -> None:
+    """A turbo write failing after the REU was written is not a DevicePrepError;
+    it propagates, and the rig still restores what prep carried."""
+    carried = {"carried": "state"}
+
+    def boom(*a, **kw):
+        raise _carry(OSError("HTTP 500"), carried)
+    calls = _Calls(U64E_VOLUMES)
+    rc, exc, text = _run_main("rig_trust_policy.py", calls, full=True,
+                              extra={"prepare_device": boom})
+    assert isinstance(exc, OSError), (rc, exc, text)
+    _assert_restored("rig_trust_policy.py", calls, before=carried)

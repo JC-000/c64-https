@@ -533,6 +533,10 @@ def main() -> int:
                 device_before = getattr(exc, "before", None)
             print(str(exc), file=sys.stderr)
             return 4
+        except Exception as exc:        # noqa: BLE001 - a failing write: restore, then propagate
+            if device_before is None:
+                device_before = getattr(exc, "before", None)
+            raise
         client.reset()
         time.sleep(2.5)
         try:

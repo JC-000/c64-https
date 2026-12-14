@@ -358,7 +358,30 @@ def _reu_write_failure_message(exc: Exception, reu_size: str,
     )
 
 
-def prepare_device(
+def prepare_device(*args: Any, **kwargs: Any) -> dict[str, Any]:
+    """Bring the device to the state this build needs; see ``_prepare_device``.
+
+    One guard for every exit: any exception raised after the lock-time state
+    was read (a refused REU write, an unreadable turbo state, a failing turbo
+    write) leaves here with ``.before`` set to that state, so a rig that
+    restores at exit can undo what an earlier step already wrote. The
+    exception itself is re-raised unchanged, so each rig keeps the exit code
+    it has for it.
+    """
+    sink: list[dict[str, Any]] = []
+    try:
+        return _prepare_device(*args, _report_sink=sink, **kwargs)
+    except BaseException as exc:
+        before = sink[0].get("before") if sink else None
+        if before is not None and getattr(exc, "before", None) is None:
+            try:
+                exc.before = before
+            except Exception:           # noqa: BLE001 - a slotted exception: leave it be
+                pass
+        raise
+
+
+def _prepare_device(
     client: Any,
     labels_path: Path | str,
     *,
@@ -369,6 +392,7 @@ def prepare_device(
     set_reu: Callable[..., None] | None = None,
     speed_enum: Callable[[int], str] | None = None,
     artifact_dir: str | Path | None = None,
+    _report_sink: list | None = None,
 ) -> dict[str, Any]:
     """Bring the device to the state this build needs, and report both states.
 
@@ -413,6 +437,8 @@ def prepare_device(
         "skipped_write": [],
         "skipped": False,
     }
+    if _report_sink is not None:
+        _report_sink.append(report)
 
     if _env_true(SKIP_ENV):
         print(f"device prep: skipped ({SKIP_ENV} set). WARNING: the clock "
@@ -456,8 +482,7 @@ def prepare_device(
                     f"\nDEVICE PREP FAILED — the device refused 'RAM "
                     f"Expansion Unit: Disabled' ({exc.__class__.__name__}: "
                     f"{exc}). This build is run with the REU off; not "
-                    f"starting it with the REU in an unknown state.\n",
-                    before=before,
+                    f"starting it with the REU in an unknown state.\n"
                 ) from exc
             report["wrote"].append("reu")
             time.sleep(float(os.environ.get("REU_SETTLE", "3.0")))
@@ -490,8 +515,7 @@ def prepare_device(
                 # traceback, on the one path this project has a documented
                 # habit of misdiagnosing as firmware corruption.
                 raise DevicePrepError(
-                    _reu_write_failure_message(exc, reu_size, before),
-                    before=before,
+                    _reu_write_failure_message(exc, reu_size, before)
                 ) from exc
             report["wrote"].append("reu")
             time.sleep(float(os.environ.get("REU_SETTLE", "3.0")))
@@ -517,7 +541,7 @@ def prepare_device(
             if match is not None:
                 report["before"] = before = retry
         if match is None and not _env_true(FORCE_TURBO_WRITE_ENV):
-            raise DevicePrepError(_turbo_failure_message(before, turbo_mhz), before=before)
+            raise DevicePrepError(_turbo_failure_message(before, turbo_mhz))
         if match is True:
             print(f"device prep: turbo already {turbo_mhz} MHz (Manual) — "
                   "skipping config write (avoids the $88 bridge glitch)",

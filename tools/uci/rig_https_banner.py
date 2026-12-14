@@ -402,10 +402,11 @@ def main() -> int:
             device_before = prepare_device(client, LABELS_PATH, turbo_mhz=TURBO_MHZ,
                                            artifact_dir=prep_dir).get("before")
         except DevicePrepError as exc:
-            device_before = exc.before      # a REU write may already have happened
+            device_before = getattr(exc, "before", None)      # a REU write may already have happened
             print(str(exc), file=sys.stderr)
             return 4
         except ValueError as exc:
+            device_before = getattr(exc, "before", None)
             # NOT a second copy of the turbo policy: prepare_device calls
             # the harness's set_turbo_mhz uncaught, and an unsupported
             # speed raises ValueError rather than DevicePrepError. That is
@@ -415,6 +416,9 @@ def main() -> int:
             # lane, so it is reported rather than edited from here.
             print(f"[fatal] TURBO_MHZ={TURBO_MHZ}: {exc}", file=sys.stderr)
             return 2
+        except Exception as exc:        # noqa: BLE001 - a failing write: restore, then propagate
+            device_before = getattr(exc, "before", None)
+            raise
 
         # The #97 preflight stays as the backstop BEHIND the prep, and it
         # matters more here than it used to: this rig is now a completeness
