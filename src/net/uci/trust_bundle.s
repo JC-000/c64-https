@@ -37,10 +37,9 @@
 ; tls_send_client_hello re-initialises the transcript and CertificateVerify
 ; rewrites the struct. Nothing here touches the store's on-disk state.
 ;
-; Placement: TRUST_BUNDLE_CODE. Resident on uci / uci-onchip; on comb it
-; rides the cold bank's UI group (no DOS: the read is trust_pre's), run
-; from cert_buf, which nothing in the verify path touches on UCI. Its state
-; is resident (TRUST_POLICY_BSS).
+; Placement: TRUST_BUNDLE_CODE, resident (uci-onchip only: comb refuses
+; TRUST_BUNDLE=1, see the .assert below and the Makefile). Its state is
+; resident (TRUST_POLICY_BSS).
 
 .include "constants.inc"
 .include "trust_store.inc"
