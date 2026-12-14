@@ -31,7 +31,10 @@ handshake, which proves the P-256 slot was restored, and reads the
                    (letsencrypt.org at capture time) expects the NOT CHECKED prompt
                    "CA NOT VERIFIED nn" (nn = the reason, hex; recorded as p384_reason) then
                    "TRUST THIS KEY? Y/N", answered by --answer (default n). A CHAIN FAIL nn
-                   on first use prints KEY NOT RECORDED and asks nothing (no way through).
+                   on first use prints KEY NOT RECORDED and asks "CONTINUE UNPINNED? Y/N",
+                   answered by --unpinned (default n: nothing recorded, no body; y: one more
+                   fetch with no key check, the UNPINNED banner, the body shown, nothing
+                   recorded). The way to get one is a wrong clock: --clock 2040-01-01.
                    A listed host whose verdict is NOT CHECKED is INCONCLUSIVE (exit 78):
                    the issuer is fetched with openssl and reported, never called a fail.
   second-use       a first use (answered y) as setup, then the measured fetch: a stored
@@ -212,6 +215,7 @@ class Run:
         self.passed, self.failed, self.notes, self.fetches = 0, [], {}, []
         self.inconclusive: list[str] = []
         self.clock_expect = None
+        self.unpinned = "n"
 
     def check(self, cond, what):
         if cond:
@@ -404,14 +408,27 @@ def expect_clock_verdict(run, rec, host, exp):
                   f"{label}: CHAIN FAIL {exp.reason:02X} (got {rec['verdict_text']!r}, "
                   f"p384_reason ${rec['p384_reason']:02X})")
         run.check(rec["store_record"] is None, f"{label}: the key is not recorded ({rec['store_record']})")
-        run.check("body" not in rec["t_rel"], f"{label}: no body shown (t_rel {sorted(rec['t_rel'])})")
+        shown = " ".join(rec["final_screen"])
+        asked = [x for x in rec["answers"] if x[0] == "unpinned"]
+        run.check(asked and asked[0][1] == run.unpinned,
+                  f"{label}: CONTINUE UNPINNED? Y/N was asked and answered {run.unpinned.upper()} ({rec['answers']})")
+        run.check("KEY NOT RECORDED" in " ".join(rec["after_close_rows"]),
+                  f"{label}: KEY NOT RECORDED is on the screen")
+        if run.unpinned == "y":
+            run.check("** UNPINNED: KEY NOT CHECKED **" in shown,
+                      f"{label}, Y: the redial ran under the UNPINNED banner")
+            run.check("body" in rec["t_rel"], f"{label}, Y: the redial's body is shown (t_rel {sorted(rec['t_rel'])})")
+        else:
+            run.check("** UNPINNED" not in shown, f"{label}, N: no redial (no UNPINNED banner)")
+            run.check("body" not in rec["t_rel"], f"{label}, N: no body shown (t_rel {sorted(rec['t_rel'])})")
 
 
 # --- scenarios ----------------------------------------------------------------------
 
 def sc_first_use(run, store, a):
     store.delete_store_files()
-    rec = (yield spec(a.host, a.path, {"nv_trust": a.answer}, label="first use"))
+    rec = (yield spec(a.host, a.path, {"nv_trust": a.answer, "unpinned": a.unpinned}, label="first use"))
+    run.unpinned = a.unpinned
     exp = run.clock_expect
     if exp is not None and a.host in EXPECT_ANCHOR:
         expect_clock_verdict(run, rec, a.host, exp)
@@ -653,6 +670,8 @@ def main() -> int:
     ap.add_argument("--host", default=os.environ.get("TARGET_HOST", "en.wikipedia.org"))
     ap.add_argument("--path", default=os.environ.get("TARGET_PATH", "/"))
     ap.add_argument("--answer", choices=("y", "n"), default=None)
+    ap.add_argument("--unpinned", choices=("y", "n"), default="n",
+                    help="first-use CHAIN FAIL: the answer to CONTINUE UNPINNED? Y/N")
     ap.add_argument("--clock", default="as-is", help="as-is | correct | device-local YYYY-MM-DD[ HH:MM[:SS]]")
     ap.add_argument("--device-offset-minutes", type=int, default=None,
                     help="the device clock's offset from UTC, when it cannot be learned from the lock-time read")
