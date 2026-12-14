@@ -596,6 +596,9 @@ The knobs, all read straight from the Makefile:
 | `HTTPS_PIN_SPKI_SHA256=` | pin the server's leaf key (SHA-256 of its SPKI; `tools/spki_pin.py <host>`). Aborts on any other key. Unset = no pin. |
 | `HTTPS_PIN_WARN=1` | with a pin: report a mismatch on screen and continue instead of aborting. |
 | `HTTPS_PORT=` | default 443. |
+| `TRUST_BUNDLE=1` | link the signed pin bundle (`TRUSTED-HOSTS.P`, made with `tools/trust_bundle.py`). `BACKEND=uci` + `TRUST_STORE=1` (REU or onchip profile): refused on comb (the verify shares the cold bank's buffer) and with `PQ_HYBRID=1` (it does not fit), so it cannot be added to a released image's arguments. |
+| `TRUST_BUNDLE_KEY_INC=` | the `.inc` holding the bundle's public key and generation floor (`tools/trust_bundle.py inc`). Default: the repository's TEST-ONLY key, whose private half is committed. |
+| `TRUST_RELEASE=1` | marks a release build: with `TRUST_BUNDLE=1` it refuses the TEST-ONLY key (at parse time, at assembly and by scanning the linked PRG). Changes no byte otherwise. |
 | `P384_BUILD_DATE=YYYYMMDD` | the P-384 chain check's build date (`TRUST_STORE=1 PQ_HYBRID=1` products only). Default: HEAD's commit date, so a build outside a git checkout must set it (the build fails with that message otherwise). |
 | `HTTPS_BODY_TO_REU=1` | stream the response body into the REU instead of `http_resp_buf`. UCI only. |
 | `VIC_BLANK=0` | degrade `vic_blank`/`vic_unblank` to `RTS`. A/B measurement control. |

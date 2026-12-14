@@ -411,7 +411,7 @@ ifneq ($(COLD_BANK),0)
 # cert_buf on every UCI cfg (P256_SCRATCH_UNION): the verify would overwrite
 # the code running it. src/net/uci/trust_bundle.s asserts the same at link.
 ifeq ($(TRUST_BUNDLE),1)
-$(error TRUST_BUNDLE=1 cannot link on comb: the cold bank runs trust_bundle from cert_buf, which ecdsa_verify's scratch shares (P256_SCRATCH_UNION). Build the bundle on uci-onchip)
+$(error TRUST_BUNDLE=1 cannot link on comb: the cold bank runs trust_bundle from cert_buf, which ecdsa_verify's scratch shares (P256_SCRATCH_UNION). Build the bundle on uci-onchip, without PQ_HYBRID=1)
 endif
 CA65FLAGS += -D COLD_BANK=1
 CFG := cfg/c64-https-$(BACKEND)-onchip-cold.cfg
@@ -474,6 +474,9 @@ $(error PQ_HYBRID=1 needs BACKEND=uci (got BACKEND=$(BACKEND)))
 endif
 ifneq ($(USE_NISTCURVES_ONCHIP),1)
 $(error PQ_HYBRID=1 needs USE_NISTCURVES_ONCHIP=1 or USE_NISTCURVES_ONCHIP_COMB=1: the uci REU profile does fp_mul row-fetch DMA into mul_dma_lo/hi, which the ML-KEM BSS union claims, and it is not a shipped product)
+endif
+ifeq ($(TRUST_BUNDLE),1)
+$(error TRUST_BUNDLE=1 cannot be combined with PQ_HYBRID=1: the signed bundle (~554 B) does not fit beside the ML-KEM hybrid and the P-384 chain check (ld65 overflows LOADER, CRYPTO_OVERLAY and CRYPTO_HOT). Build the bundle without PQ_HYBRID=1)
 endif
 CA65FLAGS += -D PQ_HYBRID=1
 SIBLING_LIB_ARCHIVES += build/lib/mlkem.a

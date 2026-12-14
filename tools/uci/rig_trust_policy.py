@@ -40,6 +40,37 @@ The P-384 chain check's verifier file is deliberately NOT uploaded: this rig
 certifies the policy's no-check arm on hardware. The check itself, with the
 file, is rig_chain_check.py.
 
+BUNDLE (RIG_MODE=bundle): the signed pin bundle, TRUSTED-HOSTS.P, on the
+shipped-shape onchip image plus TRUST_BUNDLE=1 (no PQ_HYBRID: the pair does
+not link, the Makefile says so). The test-only key signs, the rig puts the
+file in the test directory with the harness storage API, the store is
+emptied before every case (first use), and the screen plus the image's state
+bytes (tb_verdict, tb_found, tp_bwarn; tb_loaded is 0 once trust_bundle has consumed the ring) are read after each:
+
+    make clean && make BACKEND=uci USE_NISTCURVES_ONCHIP=1 TRUST_STORE=1 \\
+        TRUST_BUNDLE=1 TRUST_STORE_DIR=/USB1/c64https-test HTTPS_PORT=4433
+    RIG_MODE=bundle U64_HOST=... python3 tools/uci/rig_trust_policy.py
+
+  a  good bundle, pin = the server's key   VERIFYING BUNDLE..., BUNDLE PIN
+                                           <K1>, no mismatch; KEY RECORDED
+  b  good bundle, a different pin          BUNDLE MISMATCH EXP <pin> GOT <K1>,
+                                           the fetch completes, then RECORD
+                                           KEY? A=YES: N records nothing; the
+                                           same file again (cached verdict) and A
+                                           records ACCEPTED/K1
+  c  one signature byte flipped            BUNDLE BAD SIGNATURE; the (wrong)
+                                           pin is NOT used: no BUNDLE PIN, no
+                                           mismatch, tb_verdict = BAD
+  d  signed, generation = floor - 1        BUNDLE OLD GEN; same: pin unused
+
+Every case uses a different generation, so a different digest: the C64
+caches a verdict per digest per boot (a trailer swapped under unchanged
+content changes nothing it uses), and a reused body would hide a bad
+signature behind an earlier good verdict. RIG_ONLY=a,c runs those cases;
+RIG_RED=a serves case a a copy of its own bundle with one signature byte
+flipped, RIG_RED=c serves case c a correctly signed copy: each must FAIL the
+rig, which is what shows the check can go red.
+
 LIVE (RIG_MODE=live): one GET of the build-time host, first use, on the
 comb Wikipedia demo:
 
@@ -109,6 +140,7 @@ from _trust_storage import (CANNOT_RUN_ERRORS, StoreUnavailable, TrustFiles,   #
 from c64_test_harness import Ultimate64StorageError                              # noqa: E402
 from rig_trust_store import image_store_path, load_labels                        # noqa: E402
 import trust_store as ts                                                          # noqa: E402
+import trust_bundle as tb                                                         # noqa: E402
 
 HOST = os.environ.get("U64_HOST", "192.168.1.81")
 MODE = os.environ.get("RIG_MODE", "local")
@@ -402,6 +434,145 @@ def phases_local(run, ftp, ip, port, out, listener_box, fetch_in_flight_box):
     run.check(rec is not None and rec.spki == h2, "override: the store still holds K2")
 
 
+def read_floor() -> int:
+    """TRUST_BUNDLE_GEN_FLOOR of the key .inc the image was built with."""
+    import re  # noqa: PLC0415
+    text = (REPO / "build" / "trust_key.inc").read_text()
+    return int(re.search(r"TRUST_BUNDLE_GEN_FLOOR\s*=\s*\$([0-9A-Fa-f]+)", text).group(1), 16)
+
+
+def flip_sig_byte(blob: bytes) -> bytes:
+    """One byte of r changed: structure and generation untouched."""
+    i = len(blob) - 64 + 5
+    return blob[:i] + bytes([blob[i] ^ 0x01]) + blob[i + 1:]
+
+
+def phases_bundle(run, ftp, ip, port, out, listener_box, fetch_in_flight_box):
+    """Cases a-d of the module docstring (RIG_MODE=bundle)."""
+    floor = read_floor()
+    only = {c.strip() for c in os.environ.get("RIG_ONLY", "a,b,c,d").split(",") if c.strip()}
+    red = os.environ.get("RIG_RED", "")
+    if floor < 1:
+        run.check(False, f"the test key's generation floor is {floor}: case d needs floor >= 1")
+        return
+    key = tb.load_private_key(tb.TEST_KEY_PATH)
+    c1, k1, h1 = make_leaf(ip, out)
+    wrong = hashlib.sha256(b"not the server's key " + os.urandom(8)).digest()
+    hx = lambda h: h[:4].hex().upper()            # noqa: E731
+    run.notes.update(k1=h1.hex(), wrong_pin=wrong.hex(), host=ip, port=port, floor=floor,
+                     red=red or None)
+    lst = Listener(ip, port, c1, k1)
+    listener_box[0] = lst
+
+    def signed(gen, pin):
+        return tb.sign(key, gen, [tb.leaf_record(ip, pin)])
+
+    blobs = {"a": signed(floor, h1), "b": signed(floor + 1, wrong),
+             "c": flip_sig_byte(signed(floor + 2, wrong)), "d": signed(floor - 1, wrong)}
+    # the host tool agrees with what each file is meant to be
+    pub = key.public_key()
+    for name in "ab":
+        tb.verify(blobs[name], pub, floor)
+    for name, why in (("c", "signature"), ("d", "floor")):
+        try:
+            tb.verify(blobs[name], pub, floor)
+            run.check(False, f"case {name}: the host tool accepted the {why}-broken file")
+        except tb.BundleError:
+            pass
+    if red == "a":
+        blobs["a"] = flip_sig_byte(blobs["a"])
+    if red == "c":
+        blobs["c"] = signed(floor + 2, wrong)
+    state = lambda: {n: run.r8(n) for n in ("tb_verdict", "tb_found", "tb_loaded", "tp_bwarn")}  # noqa: E731
+
+    def fetch(case):
+        ftp.delete_store_files()                    # first use, every case
+        ftp.put_bundle(blobs[case])
+        run.check(ftp.get(ftp.p) == blobs[case], f"case {case}: TRUSTED-HOSTS.P on the device is the file sent")
+        run.clear_screen()
+        fetch_in_flight_box[0] = True
+        n0 = len(lst.conns)
+        run.client.send_text("G", finish_with_return=False)
+        run.wait("HOST [", 20)
+        run.keys(f"{ip}\r\r")
+        return n0
+
+    if "a" in only:
+        print("\n[a] good bundle, pin = K1")
+        n0 = fetch("a")
+        s = run.wait("KEY RECORDED", FETCH_TIMEOUT)
+        run.check(s is not None, "a: KEY RECORDED")
+        run.check(run.settled(), "a: settled")
+        seen = run.seen
+        run.check("VERIFYING BUNDLE" in seen, "a: VERIFYING BUNDLE...")
+        run.check(f"BUNDLE PIN {hx(h1)}" in seen, f"a: BUNDLE PIN {hx(h1)} (the pin for this host)")
+        run.check("BUNDLE MISMATCH" not in seen and "BUNDLE BAD" not in seen and "BUNDLE OLD" not in seen,
+                  "a: no mismatch, no refusal")
+        st = state()
+        run.check(st == {"tb_verdict": 1, "tb_found": 1, "tb_loaded": 0, "tp_bwarn": 0},
+                  f"a: state GOOD / found / ring consumed / no warning ({st})")
+        run.check(len(lst.conns) == n0 + 1 and lst.conns[-1]["handshake"], "a: the GET completed")
+        rec = record_of(ftp, ip)
+        run.check(rec is not None and rec.spki == h1 and rec.mode == ts.MODE_TOFU,
+                  f"a: the store holds TOFU/K1 ({rec})")
+
+    if "b" in only:
+        print("\n[b] good bundle, a different pin: BUNDLE MISMATCH")
+        n0 = fetch("b")
+        answer_prompt(run, "record_q", "n", FETCH_TIMEOUT, "b1")
+        run.check(run.wait("KEY NOT RECORDED", 30) is not None, "b1: KEY NOT RECORDED")
+        run.check(run.settled(), "b1: settled")
+        seen = run.seen
+        run.check(f"BUNDLE PIN {hx(wrong)}" in seen, f"b1: BUNDLE PIN {hx(wrong)}")
+        # "BUNDLE MISMATCH EXP xxxxxxxx GOT yyyyyyyy" is 41 columns: the last digit
+        # wraps onto the next row, so compare with the whitespace taken out
+        flat = "".join(seen.split())
+        run.check(f"BUNDLEMISMATCHEXP{hx(wrong)}GOT{hx(h1)}" in flat,
+                  f"b1: BUNDLE MISMATCH EXP {hx(wrong)} GOT {hx(h1)}")
+        st = state()
+        run.check(st == {"tb_verdict": 1, "tb_found": 1, "tb_loaded": 0, "tp_bwarn": 1},
+                  f"b1: state GOOD / found / ring consumed / WARNED ({st})")
+        run.check(len(lst.conns) == n0 + 1 and lst.conns[-1]["handshake"]
+                  and b"GET " in lst.conns[-1]["request"], "b1: the fetch finished (warn-only)")
+        run.check(record_of(ftp, ip) is None and ftp.get(ftp.a) is None and ftp.get(ftp.b) is None,
+                  "b1: N recorded nothing")
+        print("[b2] the same file, verified again; A=YES")
+        n0 = len(lst.conns)
+        run.clear_screen()
+        run.client.send_text("G", finish_with_return=False)
+        run.wait("HOST [", 20)
+        run.keys(f"{ip}\r\r")
+        answer_prompt(run, "record_q", "a", FETCH_TIMEOUT, "b2")
+        s = run.wait("KEY RECORDED", 60)
+        run.check(s is not None and f"KEY RECORDED {hx(h1)}" in s, "b2: KEY RECORDED K1")
+        run.check(run.settled(), "b2: settled")
+        run.check("BUNDLE MISMATCH" in run.seen and "VERIFYING BUNDLE" not in run.seen,
+                  "b2: mismatch again, no second verify (the digest was judged)")
+        rec = record_of(ftp, ip)
+        run.check(rec is not None and rec.spki == h1 and rec.mode == ts.MODE_ACCEPTED,
+                  f"b2: the store holds ACCEPTED/K1 ({rec})")
+
+    for case, msg, verdict in (("c", "BUNDLE BAD SIGNATURE", 2), ("d", "BUNDLE OLD GEN", 1)):
+        if case not in only:
+            continue
+        print(f"\n[{case}] {msg}")
+        n0 = fetch(case)
+        s = run.wait("KEY RECORDED", FETCH_TIMEOUT)
+        run.check(s is not None, f"{case}: KEY RECORDED (plain first use: the bundle was ignored)")
+        run.check(run.settled(), f"{case}: settled")
+        seen = run.seen
+        run.check(msg in seen, f"{case}: {msg}")
+        run.check("BUNDLE PIN" not in seen and "BUNDLE MISMATCH" not in seen,
+                  f"{case}: the refused file's (wrong) pin was not used")
+        st = state()
+        run.check(st == {"tb_verdict": verdict, "tb_found": 0, "tb_loaded": 0, "tp_bwarn": 0},
+                  f"{case}: state verdict {verdict} / nothing found / ring consumed / no warning ({st})")
+        run.check(len(lst.conns) == n0 + 1 and lst.conns[-1]["handshake"], f"{case}: the GET completed")
+        rec = record_of(ftp, ip)
+        run.check(rec is not None and rec.spki == h1 and rec.mode == ts.MODE_TOFU,
+                  f"{case}: recorded as TOFU/K1, not through the bundle ({rec})")
+
+
 def phase_live(run, ftp, host, fetch_in_flight_box):
     print(f"\n[L] first use of {host}")
     run.clear_screen()
@@ -474,8 +645,13 @@ def main() -> int:
     sha = hashlib.sha256(prg).hexdigest()
     print(f"PRG sha256 {sha}\nmode {MODE}; build host {build_host}; device {HOST}; "
           f"{TURBO_MHZ} MHz; {'cold bank' if 'cold_call' in L else 'resident policy'}")
-    if MODE not in ("local", "live"):
-        return cannot_run(f"RIG_MODE={MODE!r}: local or live", certifies=CERTIFIES)
+    if MODE not in ("local", "live", "bundle"):
+        return cannot_run(f"RIG_MODE={MODE!r}: local, live or bundle", certifies=CERTIFIES)
+    if MODE == "bundle":
+        miss = [n for n in ("tb_verdict", "tb_found", "tb_loaded", "tp_bwarn") if n not in L]
+        if miss or "cold_call" in L or not (REPO / "build" / "trust_key.inc").is_file():
+            return cannot_run(f"not a TRUST_BUNDLE=1 uci-onchip image (missing {miss}; "
+                              "comb cannot link the bundle)", certifies=CERTIFIES)
 
     lock = DeviceLock(HOST)
     try:
@@ -554,13 +730,14 @@ def main() -> int:
             run.failed.append("no DHCP")
             return 1
         try:
-            if MODE == "local":
+            if MODE in ("local", "bundle"):
                 s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
                 s.connect((HOST, 80))
                 ip = s.getsockname()[0]
                 s.close()
                 fetch_in_flight = True      # #234: from here a socket may be live
-                phases_local(run, ftp, ip, port, out, listener_box, box)
+                (phases_bundle if MODE == "bundle" else phases_local)(
+                    run, ftp, ip, port, out, listener_box, box)
             else:
                 fetch_in_flight = True      # #234: from here a socket may be live
                 phase_live(run, ftp, build_host, box)
