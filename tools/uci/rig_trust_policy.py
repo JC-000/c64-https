@@ -45,7 +45,7 @@ shipped-shape onchip image plus TRUST_BUNDLE=1 (no PQ_HYBRID: the pair does
 not link, the Makefile says so). The test-only key signs, the rig puts the
 file in the test directory with the harness storage API, the store is
 emptied before every case (first use), and the screen plus the image's state
-bytes (tb_verdict, tb_found, tb_loaded, tp_bwarn) are read after each:
+bytes (tb_verdict, tb_found, tp_bwarn; tb_loaded is 0 once trust_bundle has consumed the ring) are read after each:
 
     make clean && make BACKEND=uci USE_NISTCURVES_ONCHIP=1 TRUST_STORE=1 \\
         TRUST_BUNDLE=1 TRUST_STORE_DIR=/USB1/c64https-test HTTPS_PORT=4433
@@ -509,8 +509,8 @@ def phases_bundle(run, ftp, ip, port, out, listener_box, fetch_in_flight_box):
         run.check("BUNDLE MISMATCH" not in seen and "BUNDLE BAD" not in seen and "BUNDLE OLD" not in seen,
                   "a: no mismatch, no refusal")
         st = state()
-        run.check(st == {"tb_verdict": 1, "tb_found": 1, "tb_loaded": 1, "tp_bwarn": 0},
-                  f"a: state GOOD / found / loaded / no warning ({st})")
+        run.check(st == {"tb_verdict": 1, "tb_found": 1, "tb_loaded": 0, "tp_bwarn": 0},
+                  f"a: state GOOD / found / ring consumed / no warning ({st})")
         run.check(len(lst.conns) == n0 + 1 and lst.conns[-1]["handshake"], "a: the GET completed")
         rec = record_of(ftp, ip)
         run.check(rec is not None and rec.spki == h1 and rec.mode == ts.MODE_TOFU,
@@ -530,8 +530,8 @@ def phases_bundle(run, ftp, ip, port, out, listener_box, fetch_in_flight_box):
         run.check(f"BUNDLEMISMATCHEXP{hx(wrong)}GOT{hx(h1)}" in flat,
                   f"b1: BUNDLE MISMATCH EXP {hx(wrong)} GOT {hx(h1)}")
         st = state()
-        run.check(st == {"tb_verdict": 1, "tb_found": 1, "tb_loaded": 1, "tp_bwarn": 1},
-                  f"b1: state GOOD / found / loaded / WARNED ({st})")
+        run.check(st == {"tb_verdict": 1, "tb_found": 1, "tb_loaded": 0, "tp_bwarn": 1},
+                  f"b1: state GOOD / found / ring consumed / WARNED ({st})")
         run.check(len(lst.conns) == n0 + 1 and lst.conns[-1]["handshake"]
                   and b"GET " in lst.conns[-1]["request"], "b1: the fetch finished (warn-only)")
         run.check(record_of(ftp, ip) is None and ftp.get(ftp.a) is None and ftp.get(ftp.b) is None,
@@ -565,8 +565,8 @@ def phases_bundle(run, ftp, ip, port, out, listener_box, fetch_in_flight_box):
         run.check("BUNDLE PIN" not in seen and "BUNDLE MISMATCH" not in seen,
                   f"{case}: the refused file's (wrong) pin was not used")
         st = state()
-        run.check(st == {"tb_verdict": verdict, "tb_found": 0, "tb_loaded": 1, "tp_bwarn": 0},
-                  f"{case}: state verdict {verdict} / nothing found / no warning ({st})")
+        run.check(st == {"tb_verdict": verdict, "tb_found": 0, "tb_loaded": 0, "tp_bwarn": 0},
+                  f"{case}: state verdict {verdict} / nothing found / ring consumed / no warning ({st})")
         run.check(len(lst.conns) == n0 + 1 and lst.conns[-1]["handshake"], f"{case}: the GET completed")
         rec = record_of(ftp, ip)
         run.check(rec is not None and rec.spki == h1 and rec.mode == ts.MODE_TOFU,
