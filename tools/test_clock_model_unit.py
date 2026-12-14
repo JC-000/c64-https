@@ -133,6 +133,17 @@ def test_stub_fits_the_low_ram_window_and_calls_what_it_should():
     assert code.endswith(bytes([0xA9, 0xA5, 0x8D, clk.sent & 0xFF, clk.sent >> 8, 0x60]))
 
 
+def test_clock_held():
+    t0 = dt.datetime(2040, 1, 1, 12, 0, 0)
+    # kept running: 8 minutes later it reads 8 minutes later (a few seconds of boot/poll slack)
+    assert cm.clock_held(t0, t0 + dt.timedelta(seconds=480 + 9), 480)
+    # resynced to the real time (the observed case): not held
+    assert not cm.clock_held(t0, dt.datetime(2026, 12, 14, 21, 40, 59), 480)
+    # moved by a few minutes either way: not held
+    assert not cm.clock_held(t0, t0 + dt.timedelta(seconds=480 + 600), 480)
+    assert not cm.clock_held(t0, t0 + dt.timedelta(seconds=480 - 600), 480)
+
+
 if __name__ == "__main__":
     ran = 0
     for name, fn in sorted(globals().items()):

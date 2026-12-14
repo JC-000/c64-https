@@ -86,6 +86,9 @@ Output: result.json under build/rig_chain_check/<time>/ and a one-line summary.
 TIMING: every time is when a screen poll first SAW the text, so it is late by up to
 one poll gap; the largest gap seen is reported as the uncertainty.
 
+A clock this rig set is read back at the end; one that did not keep running (the Ultimate's SNTP
+client resyncing the RTC mid-run) makes the whole run INCONCLUSIVE (78), whatever the checks said.
+
 Exit: 0 pass, 1 a check failed, 2 could not run, 3 lock timeout, 4 device
 prep/preflight/load refused, 78 inconclusive (a listed host's issuer rotated).
 """
@@ -633,6 +636,8 @@ def clock_phase(client, clk, prg, a, clock, product) -> None:
         clock["changed"] = True                 # from here a restore is owed, even if the set fails
         got = clk.set_reads_as(target)
         clock["set"] = {"target": str(target), "read_back": str(got)}
+        clock["set_at"] = time.monotonic()
+        clock["set_value"] = got
         print(f"device clock set to {target}; GET_TIME reads {got}")
         t_dev = got
     clock["before_run"] = str(t_dev)
@@ -654,7 +659,13 @@ def clock_restore(client, clk, prg, clock) -> None:
     it back. Fills clock["restore"]; ok only when within 60 s of the host."""
     boot_to_basic(client, prg)
     clk.install()
-    clock["at_end"] = str(clk.get())
+    at_end = clk.get()
+    clock["at_end"] = str(at_end)
+    if "set_value" in clock:                  # the SNTP guard: did the clock this run set keep running?
+        clock["held"] = cm.clock_held(clock["set_value"], at_end, time.monotonic() - clock["set_at"])
+        if not clock["held"]:
+            print(f"CLOCK MOVED: set to {clock['set_value']}, {time.monotonic() - clock['set_at']:.0f} s later it "
+                  f"reads {at_end}: the Ultimate resynced its clock mid-run (SNTP?), so a date case proves nothing")
     off = dt.timedelta(seconds=clock["offset_s"])
     got = clk.set_reads_as(utc_now() + off)
     err = cm.clock_error_s(got, utc_now(), off)
@@ -854,6 +865,10 @@ def main() -> int:
                 print(f"CLOCK RESTORE FAILED: {exc!r}", file=sys.stderr)
             if run is not None:
                 run.notes["clock"] = clock
+                if clock.get("held") is False:
+                    run.inconclusive.append("the device clock moved during the run (it was set to "
+                                            f"{clock['set_value']}, read {clock['at_end']} at the end): "
+                                            "the verdicts above were taken on an unknown date")
                 if not clock["restore"]["ok"]:
                     run.failed.append("device clock not restored (within 60 s of the host)")
             elif not clock["restore"]["ok"]:
@@ -887,7 +902,7 @@ def main() -> int:
               f"total={d['total']}s +-{f['poll_gap_max_s']}s")
     print(f"\n{run.passed} passed, {len(run.failed)} failed, {len(run.inconclusive)} inconclusive")
     rc = final_exit(verdict(run.passed, len(run.failed), certifies=CERTIFIES), cleanup)
-    return EXIT_INCONCLUSIVE if rc == 0 and run.inconclusive else rc
+    return EXIT_INCONCLUSIVE if rc in (0, 1) and run.inconclusive else rc
 
 
 if __name__ == "__main__":
