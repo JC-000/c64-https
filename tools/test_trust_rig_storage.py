@@ -960,3 +960,44 @@ def test_policy_rig_restores_when_a_prep_write_raises_anything() -> None:
                               extra={"prepare_device": boom})
     assert isinstance(exc, OSError), (rc, exc, text)
     _assert_restored("rig_trust_policy.py", calls, before=carried)
+
+
+def _bundle_extra(**more):
+    """RIG_MODE=bundle through the real main(): the labels and key file the
+    mode insists on, and the bundle phases reduced to one passing check."""
+    rig = _load_rig("rig_trust_policy.py")
+    repo = Path(tempfile.mkdtemp(prefix="bundle_rig_ut_"))
+    (repo / "build").mkdir()
+    (repo / "build" / "trust_key.inc").write_text("")
+    labels = _labels(rig)
+    for i, n in enumerate(("tb_verdict", "tb_found", "tb_loaded", "tp_bwarn")):
+        labels[n] = 0x7000 + i
+    extra = dict(MODE="bundle", REPO=repo, load_labels=lambda: labels,
+                 phases_bundle=lambda run, *a: run.check(True, "fake bundle phase"))
+    extra.update(more)
+    return extra
+
+
+def test_bundle_mode_shares_the_restore_path() -> None:
+    """RIG_MODE=bundle runs the same main(): a pass and a failed cleanup both
+    restore the lock-time state, under the lock."""
+    calls = _Calls(U64E_VOLUMES)
+    rc, text = _full("rig_trust_policy.py", calls, **_bundle_extra())
+    assert rc == 0, text
+    assert "mode bundle" in text, text
+    _assert_restored("rig_trust_policy.py", calls)
+    calls = _Calls(U64E_VOLUMES, nth={"rmdir": (2, Ultimate64StorageError("FTP dropped"))})
+    rc, text = _full("rig_trust_policy.py", calls, **_bundle_extra())
+    assert rc == 1, text
+    _assert_restored("rig_trust_policy.py", calls)
+
+
+def test_bundle_mode_restores_the_state_a_failed_prep_carried() -> None:
+    carried = {"carried": "state"}
+
+    def boom(*a, **kw):
+        raise DevicePrepError("prep failed", before=carried)
+    calls = _Calls(U64E_VOLUMES)
+    rc, text = _full("rig_trust_policy.py", calls, **_bundle_extra(prepare_device=boom))
+    assert rc == 4, text
+    _assert_restored("rig_trust_policy.py", calls, before=carried)
