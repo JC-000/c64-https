@@ -27,6 +27,10 @@ PROBLEM, not a kill (same rule as mutate_p384_driver.py).
   cold-preset        (comb only) boot no longer withholds the body before a refusable trust_post
   print-unbounded    print_resp_body ignores the body's length (an earlier body's tail prints)
   no-wipe            a denied body leaves its length and kind in place
+  no-fail-offer      first use + CHAIN FAIL is a dead end again (no CONTINUE UNPINNED? question)
+  offer-on-nc        first use + NOT CHECKED, N also asks CONTINUE UNPINNED?
+  path-from-resp     the redial builds its request from http_resp_buf (the first attempt's defect:
+                     the first response has overwritten the typed path by then)
   bare-name          the verifier file is opened by its bare name, not TRUST_STORE_DIR/<name>
   (downgrade rule, commit 6:)
   downgrade-nc       a CA-verified record's key change offers accept on NOT CHECKED
@@ -132,6 +136,18 @@ MUTANTS = {
         "        sta http_resp_len       ;  (print_resp_body), and the kind is spent\n        sta http_resp_len+1\n        sta p384_body_kind\n",
         "        nop\n        nop\n        nop\n        nop\n        nop\n        nop\n        nop\n        nop\n        nop\n",
         "E", BO),
+    "no-fail-offer": (
+        "        bne @n\n        jmp tp_ask_unpinned\n@n:     sec\n",
+        "        jmp @n\n        jmp tp_ask_unpinned\n@n:     sec\n",
+        "F", TP),
+    "offer-on-nc": (
+        "        bne @n\n        jmp tp_ask_unpinned\n@n:     sec\n",
+        "        nop\n        nop\n        jmp tp_ask_unpinned\n@n:     sec\n",
+        "F", TP),
+    "path-from-resp": (
+        "        lda #<(http_req_buf+4)\n        sta http_path_ptr\n        lda #>(http_req_buf+4)\n        sta http_path_ptr+1\n",
+        "        nop\n" * 10,
+        "W", BO),
     "bare-name": (
         '    return store_dir.rstrip("/") + "/" + name\n',
         '    return name\n',
@@ -198,7 +214,7 @@ def main():
                 base_hash = h
             else:
                 assert h != base_hash, "the mutant built the control's bytes (stale link?)"
-            only = "FMCADRE" if name == "control" else MUTANTS[name][2]
+            only = "FMCADREW" if name == "control" else MUTANTS[name][2]
             if name != "control" and only == "D" and "D" not in open(REPO / "tools/test_p384_policy.py").read():
                 continue
             rc, fails, out = suite(root, only, product)

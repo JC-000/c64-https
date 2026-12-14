@@ -269,14 +269,12 @@ otherwise, and nothing here said it before:
     this CA's, or a damaged one), `06` the certificate does not carry the key the
     handshake used. The rest (`01`-`05`, `07`, `0B`, `0C`) mean the certificate
     is not well-formed DER of the shape the check accepts. **A first use with
-    `CHAIN FAIL` stops there:** nothing is recorded, nothing is shown, and no
-    question is asked. Fix the clock (`09`/`0A`) and fetch again. A legitimate
-    certificate this strict parser rejects makes that host unreachable on first
-    use until the parser changes. The stop covers only a certificate the check
-    could read and found wrong. A certificate from an issuer that is not one of
+    `CHAIN FAIL` asks `CONTINUE UNPINNED? Y/N`** (default `N`): `N` records and shows
+    nothing; `Y` fetches once with no key check, under the UNPINNED banner, shows only that
+    fetch's response and records nothing. That is the way through a wrong clock
+    (`09`/`0A`) or a certificate this strict parser rejects. An issuer that is not one of
     the two anchors, or a missing or bad verifier file, is `CA NOT VERIFIED`
-    (below) and gets the ordinary `TRUST THIS KEY? Y/N` question, so the hard
-    stop is not by itself protection against interception. (A key *change* that
+    (below) and gets the ordinary `TRUST THIS KEY? Y/N` question. (A key *change* that
     fails still offers `CONTINUE UNPINNED? Y/N`, which fetches once without
     any key check and records nothing.)
   - `CA NOT VERIFIED <nn>` followed by `TRUST THIS KEY? Y/N`: the issuer is not
