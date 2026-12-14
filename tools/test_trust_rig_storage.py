@@ -603,8 +603,12 @@ def _full_run_patches(rig, calls):
     the phases reduced to one passing check."""
     noop = lambda *a, **kw: None                            # noqa: E731
     p = dict(Ultimate64Client=lambda **kw: _FakeClient(calls), enable_uci=noop,
-             disable_uci=noop, prepare_device=noop, preflight_reu=noop,
+             disable_uci=noop, preflight_reu=noop,
+             # real prepare_device returns {"before": <lock-time state>, ...}
+             prepare_device=lambda *a, **kw: {"before": {"fake": "lock-time state"}},
              load_verified_and_run=noop)
+    if hasattr(rig, "restore_device_state"):
+        p["restore_device_state"] = lambda client, before: calls.log.append(("restore", before))
     if hasattr(rig, "Ultimate64Transport"):
         p["Ultimate64Transport"] = _FakeTransport
     if hasattr(rig, "run_phases"):
@@ -736,6 +740,8 @@ def test_rigs_full_offline_run_passes_and_removes_the_directory() -> None:
         rc, text = _full(r, calls)
         assert rc == 0, f"{r}: exit {rc}\n{text}"
         assert len(calls.ops("rmdir")) == 2, f"{r}: setup + cleanup rmdir: {calls.log}"
+        if r == "rig_trust_policy.py":
+            assert calls.ops("restore"), f"{r}: lock-time device state not restored: {calls.log}"
     _both(one)
 
 
