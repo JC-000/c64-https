@@ -156,6 +156,9 @@ class TrustFiles:
     def __init__(self, host: str, directory: str) -> None:
         self.host, self.dir = host, directory
         self.a, self.b = f"{directory}/TRUSTED-HOSTS.A", f"{directory}/TRUSTED-HOSTS.B"
+        #: the signed pin bundle a TRUST_BUNDLE=1 image reads (rig_trust_policy.py, RIG_MODE=bundle)
+        self.p = f"{directory}/TRUSTED-HOSTS.P"
+        self.bundle_put = False     # only a rig that uploaded one deletes it
         #: verifier files this object uploaded (the only ones it will delete)
         self.verifiers: list[str] = []
         #: full paths of copies placed elsewhere on purpose (put_verifier_at)
@@ -180,6 +183,21 @@ class TrustFiles:
         if path not in (self.a, self.b):
             raise ValueError(f"{path} is not one of this rig's files ({self.a}, {self.b})")
         storage_put_file(self.host, path, bytes(data), overwrite=True)
+
+    def put_bundle(self, data: bytes) -> None:
+        """Write TRUSTED-HOSTS.P (a signed bundle) into the test directory and
+        read it back: the bytes on the device must be the bytes sent."""
+        if not data:
+            raise ValueError("refusing a zero-byte bundle: use delete_bundle()")
+        storage_put_file(self.host, self.p, bytes(data), overwrite=True)
+        self.bundle_put = True
+        back = self.get(self.p)
+        if back != bytes(data):
+            raise StoreUnavailable(f"{self.p}: read-back differs from what was uploaded "
+                                   f"({None if back is None else len(back)} B vs {len(data)} B)")
+
+    def delete_bundle(self) -> None:
+        storage_delete_file(self.host, self.p, missing_ok=True)
 
     def put_verifier(self, name: str, data: bytes) -> None:
         """Upload the verifier file `name` into the test directory and read it
@@ -252,6 +270,8 @@ class TrustFiles:
     def delete_ours(self) -> None:
         for n in OURS:
             self.delete(n)
+        if self.bundle_put:       # setup refused a pre-existing one, so this is the rig's
+            self.delete_bundle()
         self.delete_verifiers()
 
     def check_only_ours(self) -> None:
