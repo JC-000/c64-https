@@ -280,17 +280,12 @@ def check_d64_contents(variants: list[dict]) -> None:
                     ok = False
                     detail.append(f"{name}: {got[:12]}… matches no dist PRG")
             record(f"{image.name} carries the built PRGs", ok, "; ".join(detail))
-            # A chain-check product's disk also carries the verifier file
-            # (SEQ "verifiers"; distribution copy only).
+            # A chain-check product's verifier file is NOT on its disk: the program
+            # reads it from the USB drive (the file beside the image in dist/).
             key = image.stem[len("c64-https-"):]
-            want = next((r for r in variants if r["key"] == key and r.get("verifiers_file")), None)
-            if want:
-                out = Path(tmp) / "verifiers.seq"
-                subprocess.run([c1541, "-attach", str(image), "-read", "verifiers,s", str(out)],
-                               capture_output=True, text=True)
-                got = sha256_of(out) if out.is_file() else "(unreadable)"
-                record(f"{image.name} carries {want['verifiers_file']}",
-                       got == want["verifiers_sha256"], f"{got[:16]}…")
+            if any(r["key"] == key and r.get("verifiers_file") for r in variants):
+                record(f"{image.name} holds the PRG only (no verifier file)",
+                       len(names) == 1 and " seq " not in listing.lower(), "; ".join(names))
 
 
 def check_d64_boots(variants: list[dict]) -> None:
