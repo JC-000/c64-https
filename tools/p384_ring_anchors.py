@@ -5,7 +5,10 @@
 
 An argument written `test:<pem>` keeps its Name and key in segment
 RING_TESTDATA (loaded outside the image, at $E000, by the test build only);
-its table row stays in the image.
+its table row stays in the image. An argument written `ext:<pem>` keeps its
+Name and key in segment RING_EXTDATA, the anchor extent: a separate file
+record, linked at $A000 (cfg/p384-ring.cfg), loaded and SHA-256-checked by the
+driver before phase A; the table row stays in the image.
 
 Plain python3, standard library only (it runs inside `make`): the DER is
 walked here, the subject Name is cut out of the certificate's own bytes (never
@@ -102,13 +105,16 @@ def main():
     body, table = [], []
     for i, arg in enumerate(sys.argv[2:]):
         test = arg.startswith("test:")      # data goes to RING_TESTDATA (outside the image)
-        path = arg[5:] if test else arg
+        ext = arg.startswith("ext:")        # data goes to RING_EXTDATA (the anchor extent)
+        path = arg[5:] if test else arg[4:] if ext else arg
         a = anchor_of(path)
         alg = "alg384" if a["type"] == 0 else "alg256"
         body.append("; anchor %d: %s, %s key, SPKI sha256 %s" % (
             i, path.split("/")[-1], a["curve"], a["spki_sha256"][:16]))
         if test:
             body.append('.segment "RING_TESTDATA"')
+        elif ext:
+            body.append('.segment "RING_EXTDATA"')
         body.append("anchor%d_name:" % i)
         for j in range(0, len(a["name"]), 16):
             body.append("    .byte " + ",".join("$%02X" % x for x in a["name"][j:j + 16]))
@@ -116,7 +122,7 @@ def main():
         body.append("anchor%d_key:" % i)
         for j in range(0, len(a["key"]), 16):
             body.append("    .byte " + ",".join("$%02X" % x for x in a["key"][j:j + 16]))
-        if test:
+        if test or ext:
             body.append('.segment "RING_RODATA"')
         table.append("    .word anchor%d_name, anchor%d_name_end, %s, %s+12, anchor%d_key" % (i, i, alg, alg, i))
         table.append("    .byte %d" % a["type"])

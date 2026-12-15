@@ -16,13 +16,17 @@ shipped bytes. Where a full P-384 verify (~75 min emulated) is not the point, a
 exercises the whole swap, hash, latch and restore path in seconds.
 
   [A] boot: comb's pristine slot is in REU bank 2 and equals the PRG's bytes.
-  [F] full: wikipedia leaf (Let's Encrypt YE2, P-384) -> CHAIN OK through the
-      real module; then the same leaf with one signature bit flipped -> CHAIN
-      FAIL. After each: latch, slot == pristine, file closed, $01/I/D, vectors,
+  [F] full: wikipedia leaves (Let's Encrypt YE2 and YE1, P-384) -> CHAIN OK through the
+      real module; then the same leaves with one signature bit flipped -> CHAIN
+      FAIL; YE2's key in the anchor extent changed and the table's record re-hashed -> CHAIN FAIL. After each: latch, slot == pristine, file closed, $01/I/D, vectors,
       sqtab, I/O registers, TCP ring pointers; a P-256 KAT passes afterwards
       (comb: the comb path).
   [K] P-256 anchor (github, Sectigo E36): verdict from the resident verifier,
       the slot never written; the same with one signature bit flipped.
+  [E] the anchor extent (a fourth file record at $A000, hashed before phase A): wrong
+      bytes / poisoned RAM / short / missing / unreadable refuse (never fall back,
+      phase A never runs); a module that wipes $A000-$A1FF still gives CHAIN OK
+      <name> for YE2, YE1 and (constructed) YE3.
   [N] unknown issuer; no file; short file; ring image one bit off; P-256
       pristine one bit off (onchip); P-384 image one bit off; read error mid
       image; clock unreadable (dates skipped): the documented verdict, the
@@ -34,7 +38,7 @@ exercises the whole swap, hash, latch and restore path in seconds.
       VERIFIER FILE NEEDED with no dial; a second complete check in the same
       boot gives the same result.
 
-Usage:  python3 tools/test_p384_driver.py [--product onchip|comb|both] [--only A,N,S,G,P,K,F]
+Usage:  python3 tools/test_p384_driver.py [--product onchip|comb|both] [--only A,N,E,S,G,P,K,F]
 Env:    C64_SKIP_BUILD=1 reuses build/ (one product); P384_TEST_BUILD_DIR points
         at another build dir (mutant runs); P384_DRIVER_NO_FULL=1 skips [F]
         and the real-verify half of [K]; C64_INIT_WAIT (comb boots precompute).
@@ -98,6 +102,21 @@ def leaf(host):
     return M.pem_to_der(os.path.join(FIX, f"leaf-{host}.pem"))
 
 
+def unpinned_leaf():
+    """A real YE1 leaf (letsencrypt.org) renamed to an issuer no anchor carries (YE4): NOT CHECKED 42."""
+    d = leaf("letsencrypt.org")
+    iss = M.cert_parts(d)["fields"]["issuer"]
+    i = d.index(iss) + iss.index(b"YE1")
+    return d[:i] + b"YE4" + d[i + 3:]
+
+
+def renamed(der, old, new):
+    """The leaf with the issuer's CN `old` replaced by `new` (same length): selects another anchor."""
+    iss = M.cert_parts(der)["fields"]["issuer"]
+    i = der.index(iss) + iss.index(old)
+    return der[:i] + new + der[i + len(old):]
+
+
 def flip_sig_bit(der):
     """One bit of the signature's last byte: still valid DER, wrong signature."""
     b = bytearray(der)
@@ -126,9 +145,9 @@ class Rig:
         self.pristine = open(os.path.join(MODDIR, im["p256_pristine"]["file"]), "rb").read()
         self.fname = f"VERIFIERS-{'COMB' if prod == 'comb' else 'ONCHIP'}-{VERSION}.BIN"
         self.file = open(os.path.join(MODDIR, self.fname), "rb").read()
-        self.table = self.rd(self.L("p384_vf_table"), 108)         # the PRG's own table
+        self.table = self.rd(self.L("p384_vf_table"), 144)         # the PRG's own table
         self.entry = self.rd(self.L("p384_vf_entry"), 4)
-        self.recs = [self._rec(i) for i in range(3)]
+        self.recs = [self._rec(i) for i in range(4)]       # ring, p256, p384, anchor extent
         self.info_slot_ok = self.rd(self.L("p384_vf_slot"), 4) == bytes(
             [self.slot[0] & 255, self.slot[0] >> 8, self.slot[1] & 255, self.slot[1] >> 8])
         self.fake = None
@@ -238,11 +257,19 @@ class Rig:
         self.serve(self.cur_file)
 
     # ---- patch the table for a fake P-384 module ----
-    def fake_module(self, accept):
-        """File = ring [+ p256] + a 16-byte module; table + entry patched in RAM."""
+    def fake_module(self, accept, poison=False):
+        """File = ring + extent [+ p256] + a 16-byte module; table + entry patched in RAM.
+        poison: the module first fills $A000-$A1FF (the anchor extent's window, which the real
+        module's own BSS also uses) with $EE, as a worst case of 'the extent is gone after phase A'."""
         # clc/sec + rts, then padding that is never executed (a flipped pad byte
         # must change the hash without changing what the module does)
-        img = (bytes([0x18, 0x60]) if accept else bytes([0x38, 0x60])) + b"\xEA" * 14
+        if poison:
+            # ldx #0 / lda #$EE / L: sta $A000,x / sta $A100,x / inx / bne L / clc|sec / rts / nop
+            img = bytes([0xA2, 0, 0xA9, 0xEE, 0x9D, 0, 0xA0, 0x9D, 0, 0xA1, 0xE8, 0xD0, 0xF7,
+                         0x18 if accept else 0x38, 0x60, 0xEA])
+            assert len(img) == 16
+        else:
+            img = (bytes([0x18, 0x60]) if accept else bytes([0x38, 0x60])) + b"\xEA" * 14
         r = self.recs
         blob = self.file[:r[2]["off"]] + img
         t = bytearray(self.table)
@@ -401,7 +428,7 @@ def case_fast(R, T):
     wiki = leaf("en.wikipedia.org")
 
     # unknown issuer
-    R.reset(leaf("letsencrypt.org"))
+    R.reset(unpinned_leaf())
     r = R.run()
     check_after(R, T, "unknown issuer", PV_NC, 0x42, res=r, expect_slot_wr=0)
     T.check("CHAIN" not in r["screen"], "unknown issuer: no CHAIN line (the policy asks instead)")
@@ -419,10 +446,10 @@ def case_fast(R, T):
     T.check(r["verdict"] == PV_NONE, "cert_pin_status MATCH: the check does not run (verdict stays 0)")
     T.check(R.sget("st_nopen") == 0 and "NOT CHECKED" not in r["screen"] and "CHAIN" not in r["screen"],
             "cert_pin_status MATCH: no file access, nothing printed")
-    R.reset(leaf("letsencrypt.org"), status=3)
+    R.reset(unpinned_leaf(), status=3)
     r = R.run()
     T.check(r["verdict"] == PV_NONE and R.sget("st_nopen") == 0, "cert_pin_status ACCEPT: the check does not run (the accept was checked when offered)")
-    R.reset(leaf("letsencrypt.org"), status=0x80)
+    R.reset(unpinned_leaf(), status=0x80)
     r = R.run()
     T.check(r["verdict"] == PV_NC and r["reason"] == 0x42, "cert_pin_status CHANGED: the check runs")
 
@@ -476,7 +503,7 @@ def case_fast(R, T):
     R.reset(wiki)
     blob = R.fake_module(True)
     R.serve(blob)
-    R.sset("st_fail_read", 19 if R.prod == "onchip" else 2)
+    R.sset("st_fail_read", 20 if R.prod == "onchip" else 3)
     r = R.run()
     check_after(R, T, "read error mid-image (P-384 read)", PV_NC, 0x61, res=r, expect_slot_wr=1 + (R.prod == "onchip"))
 
@@ -494,6 +521,78 @@ def case_fast(R, T):
     r = R.run()
     check_after(R, T, "expired leaf", PV_FAIL, 9, res=r, expect_slot_wr=0)
     T.check("CHAIN FAIL" in r["screen"], "expired leaf: the screen says CHAIN FAIL")
+
+
+def case_extent(R, T):
+    """[E]: the anchor extent (a fourth file record, loaded at $A000 = tls_rec_buf and hashed in
+    place BEFORE phase A reads a byte of it): every way it can be wrong refuses, and nothing after
+    phase A needs its bytes."""
+    print(f"\n[E] anchor extent ({R.prod})")
+    wiki = leaf("en.wikipedia.org")                       # issuer YE2: anchor 0, whose data is IN the extent
+    ye1 = leaf("en.wikipedia.org-ye1")
+    ring, ext = R.recs[0], R.recs[3]
+    ring_json = json.load(open(os.path.join(MODDIR, "p384-ring.json")))["images"]["prod"]["extent"]
+    T.check(ext["off"] == ring["off"] + ring["len"] and ext["len"] == ring_json["length"] > 0,
+            "the table's extent record is the file's bytes right behind the ring image", f"{ext}")
+    T.check(sha(R.file[ext["off"]:ext["off"] + ext["len"]]) == ext["h"], "the extent record hashes to the file's extent")
+    trb = R.L("tls_rec_buf")
+    T.check(ring_json["load"] == trb and ext["len"] <= R.L("tls_rec_buf_end") - trb,
+            "the ring link's own extent address (RING_EXTDATA in its map) is the PRG's tls_rec_buf, and the extent fits it",
+            f"ring ${ring_json['load']:04X}, PRG ${trb:04X}")
+
+    def refused(tag, blob, want_reason, *, nreads=None, setup=None):
+        R.reset(wiki)
+        R.serve(blob)
+        if setup:
+            setup()
+        R.wr(0xCFB0, b"\x77" * 6)
+        r = R.run()
+        check_after(R, T, tag, PV_NC, want_reason, res=r, expect_slot_wr=0)
+        T.check(R.rd(0xCFB0, 6) == b"\x77" * 6, f"{tag}: phase A never ran (its verdict bytes untouched)")
+        T.check("CHAIN OK" not in r["screen"], f"{tag}: no CHAIN OK")
+        return r
+
+    # wrong bytes: first, middle, last byte of the extent
+    for where in (0, ext["len"] // 2, ext["len"] - 1):
+        bad = bytearray(R.file)
+        bad[ext["off"] + where] ^= 0x01
+        refused(f"extent byte {where} one bit off", bytes(bad), 0x68)
+    # RAM poisoned right after the load, before the hash (the stub flips a byte of the 2nd read)
+    refused("extent poisoned in RAM after the read", R.file, 0x68, setup=lambda: R.sset("st_flip_read", 2))
+    # short, missing, unreadable
+    refused("extent short (file cut inside it)", R.file[:ext["off"] + ext["len"] - 100], 0x61)
+    refused("extent missing (file ends after the ring)", R.file[:ext["off"]], 0x61)
+    refused("extent read fails", R.file, 0x61, setup=lambda: R.sset("st_fail_read", 2))
+    refused("extent seek fails", R.file, 0x61, setup=lambda: R.sset("st_fail_seek", 2))
+    # a wrong ring image never reaches the extent
+    bad = bytearray(R.file)
+    bad[ring["off"] + 700] ^= 0x10
+    R.reset(wiki)
+    R.serve(bytes(bad))
+    r = R.run()
+    check_after(R, T, "ring one bit off (extent untouched)", PV_NC, 0x62, res=r, expect_slot_wr=0)
+    T.check(R.sget("st_reads") == 1, "ring one bit off: the extent was never read", str(R.sget("st_reads")))
+
+    # nothing after phase A needs the extent: the fake module wipes $A000-$A1FF first
+    for tag, der, idx, name in (("YE2", wiki, 0, "LETSENCRYPT YE2"),
+                                ("YE1", ye1, 2, "LETSENCRYPT YE1"),
+                                ("YE3 (constructed: issuer renamed)", renamed(ye1, b"YE1", b"YE3"), 3, "LETSENCRYPT YE3")):
+        R.reset(der)
+        R.serve(R.fake_module(True, poison=True))
+        r = R.run()
+        check_after(R, T, f"{tag} leaf, extent wiped by the module", PV_OK, 0, res=r, expect_slot_wr=1 + (R.prod == "onchip"))
+        T.check(r["anchor"] == idx, f"{tag}: anchor index {idx}", str(r["anchor"]))
+        T.check(f"CHAIN OK {name}" in r["screen"], f"{tag}: the screen says CHAIN OK {name} (the name is resident, not read from the extent)")
+        T.check(R.rd(0xA000, 0x200) == b"\xEE" * 0x200, f"{tag}: the window really was wiped by the module (the test bites)")
+    # the same names with a REJECTING (poisoning) module: a wiped extent never turns a refusal into OK
+    R.reset(ye1)
+    R.serve(R.fake_module(False, poison=True))
+    r = R.run()
+    check_after(R, T, "YE1 leaf, rejecting module", PV_FAIL, 0x70, res=r, expect_slot_wr=1 + (R.prod == "onchip"))
+    # an unpinned issuer is still NOT CHECKED 42 (the extent holds no fourth name)
+    R.reset(unpinned_leaf())
+    r = R.run()
+    check_after(R, T, "unpinned issuer YE4", PV_NC, 0x42, res=r, expect_slot_wr=0)
 
 
 SPKI_PREFIX = bytes.fromhex("3059301306072a8648ce3d020106082a8648ce3d030107034200" + "04")
@@ -640,8 +739,8 @@ def case_fake_swap(R, T):
         check_after(R, T, tag, PV_OK if accept else PV_FAIL, 0 if accept else 0x70, res=r, expect_slot_wr=1 + (R.prod == "onchip"))
         T.check(("CHAIN OK" if accept else "CHAIN FAIL") in r["screen"], f"{tag}: status line on screen")
         T.check("CHECKING CERTIFICATE" in r["screen"], f"{tag}: the 90 s notice is printed before the verify")
-        # onchip: ring + 17 streamed parts + module + restore; comb: ring + module (the restore is the REU)
-        T.check(R.sget("st_reads") == (20 if R.prod == "onchip" else 2), f"{tag}: the expected number of DOS reads",
+        # onchip: ring + extent + 17 streamed parts + module + restore; comb: ring + extent + module (the restore is the REU)
+        T.check(R.sget("st_reads") == (21 if R.prod == "onchip" else 3), f"{tag}: the expected number of DOS reads",
                 str(R.sget("st_reads")))
     # twice in a row with no reset between: same result
     R.reset(wiki)
@@ -671,7 +770,7 @@ def case_fake_swap(R, T):
     R.reset(wiki)
     R.serve(R.fake_module(True))
     if R.prod == "onchip":
-        R.sset("st_fail_seek", 4)             # seeks: p256 stream, p384, ... the restore's is the 3rd after ring's? see below
+        R.sset("st_fail_seek", 5)             # seeks: ring, extent, p256 stream, p384, the restore's is the 5th
         what = "seek failure at restore"
     else:
         st = bytearray(R.reu_get(0x02B000, R.slot[1]))
@@ -771,10 +870,10 @@ def case_kind1(R, T):
     # asserted is that the DRIVER never wrote it (no read landed in the slot) and the latch
     check_after(R, T, "github (Sectigo E36)", PV_OK, 0, res=r, expect_slot_wr=0, trap=False, slot_clean=False)
     T.check(r["anchor"] == 1, "github: anchor index 1 (Sectigo)")
-    T.check(R.sget("st_nopen") == 1 and R.sget("st_reads") == 1,
-            "github: the file was read once (ring image only), no P-384 or pristine reads",
+    T.check(R.sget("st_nopen") == 1 and R.sget("st_reads") == 2,
+            "github: the file was read twice (ring image, anchor extent), no P-384 or pristine reads",
             f"{R.sget('st_reads')} reads")
-    T.check("CHAIN OK" in r["screen"], "github: CHAIN OK on screen")
+    T.check("CHAIN OK SECTIGO E36" in r["screen"], "github: CHAIN OK SECTIGO E36 on screen")
     R.reset(flip_sig_bit(gh))
     r = R.run(timeout=14400.0)
     check_after(R, T, "github, one signature bit flipped", PV_FAIL, 0x70, res=r, expect_slot_wr=0, trap=False, slot_clean=False)
@@ -793,9 +892,12 @@ def snapshot(R):
 def case_full(R, T):
     print(f"\n[F] full checks through the real module ({R.prod})")
     wiki = leaf("en.wikipedia.org")
+    ye1 = leaf("en.wikipedia.org-ye1")
     R.s.call("sqtab_init")
     for tag, der, want in (("wikipedia (P-384 anchor)", wiki, (PV_OK, 0)),
-                           ("wikipedia, one signature bit flipped", flip_sig_bit(wiki), (PV_FAIL, 0x70))):
+                           ("wikipedia, one signature bit flipped", flip_sig_bit(wiki), (PV_FAIL, 0x70)),
+                           ("wikipedia YE1 (P-384 anchor 2)", ye1, (PV_OK, 0)),
+                           ("wikipedia YE1, one signature bit flipped", flip_sig_bit(ye1), (PV_FAIL, 0x70))):
         R.reset(der)
         before = snapshot(R)
         t0 = jiffies(R.s)
@@ -817,6 +919,20 @@ def case_full(R, T):
             a, p = R.s.call("ecdsa_verify", timeout=14400.0)
             T.check((p & 1) == v["expect_carry"], f"{tag}: P-256 KAT '{v['tag']}' afterwards (C={p & 1})")
         x25519_after(R, T, tag)
+        if der is ye1:
+            T.check(r["anchor"] == 2 and "CHAIN OK LETSENCRYPT YE1" in r["screen"], f"{tag}: anchor 2, CHAIN OK LETSENCRYPT YE1 on screen")
+    # the extent is trusted only through its hash: change YE2's KEY inside it AND re-hash the
+    # table's record (a different PRG would carry that); the real module then rejects the leaf
+    ext = R.recs[3]
+    bad = bytearray(R.file)
+    bad[ext["off"] + 53 + 10] ^= 0x01                    # anchor 0's key: after its 53 B Name
+    t = bytearray(R.table)
+    t[108 + 4:108 + 36] = sha(bytes(bad[ext["off"]:ext["off"] + ext["len"]]))
+    R.reset(wiki)
+    R.wr(R.L("p384_vf_table"), bytes(t))
+    R.serve(bytes(bad))
+    r = R.run(timeout=4 * 3600.0)
+    check_after(R, T, "extent with another key, record re-hashed", PV_FAIL, 0x70, res=r, expect_slot_wr=1 + (R.prod == "onchip"), trap=False)
 
 
 def x25519_after(R, T, tag):
@@ -865,6 +981,8 @@ def run(prod, T, only):
             boot_checks(R, T)
         if "N" in only:
             case_fast(R, T)
+        if "E" in only:
+            case_extent(R, T)
         if "S" in only:
             case_fake_swap(R, T)
         if "G" in only:
@@ -884,7 +1002,7 @@ def main():
     which = "both"
     if "--product" in sys.argv:
         which = sys.argv[sys.argv.index("--product") + 1]
-    only = set("ANSGPKF")
+    only = set("ANSGPKFE")
     if "--only" in sys.argv:
         only = set(sys.argv[sys.argv.index("--only") + 1].replace(",", ""))
     prods = ["onchip", "comb"] if which == "both" else [which]

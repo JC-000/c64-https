@@ -6,9 +6,10 @@ PQ_HYBRID=1, onchip and comb) in a PRIVATE COPY of the working tree and checks,
 for each, from the bytes alone (own parser, own hashlib; not the build's check):
 
   - the table compiled into the final PRG (p384_vf_name/slot/table, read at the
-    addresses labels.txt gives) names VERIFIERS-<PRODUCT>-<ver>.BIN, whose three
+    addresses labels.txt gives) names VERIFIERS-<PRODUCT>-<ver>.BIN, whose four
     slices hash to the table's SHA-256s and whose offsets/lengths are the table's;
-    the file is exactly [ring][P-256 pristine (onchip only)][P-384 slot image];
+    the file is exactly [ring][anchor extent][P-256 pristine (onchip only)][P-384 slot image]
+    (table order: ring, P-256, P-384, extent);
   - the P-256 pristine image is the FINAL PRG's own slot bytes, and the table
     lies outside the slot (it holds the hash of the slot it would otherwise be in);
   - p384-module.json and p384-ring.json name the FINAL PRG's sha256, and the slot
@@ -81,16 +82,16 @@ def labels(root):
 
 
 def table(root):
-    """(name, (slot_start, slot_size), [(off, len, sha32)] x3), parsed here."""
+    """(name, (slot_start, slot_size), [(off, len, sha32)] x4), parsed here."""
     prg = (root / "build" / "c64-https.prg").read_bytes()
     lab = labels(root)
     load = prg[0] | prg[1] << 8
     at = lambda sym, n: prg[lab[sym] - load + 2: lab[sym] - load + 2 + n]
     name = at("p384_vf_name", 96).split(b"\0")[0].decode()
     sl = at("p384_vf_slot", 8)         # slot start/size, then the two entry points
-    tb = at("p384_vf_table", 3 * REC)
+    tb = at("p384_vf_table", 4 * REC)
     recs = [(tb[i * REC] | tb[i * REC + 1] << 8, tb[i * REC + 2] | tb[i * REC + 3] << 8,
-             bytes(tb[i * REC + 4:(i + 1) * REC])) for i in range(3)]
+             bytes(tb[i * REC + 4:(i + 1) * REC])) for i in range(4)]
     table.entry = (sl[4] | sl[5] << 8, sl[6] | sl[7] << 8)
     return name, (sl[0] | sl[1] << 8, sl[2] | sl[3] << 8), recs, prg, lab, load
 
@@ -118,9 +119,9 @@ def consistent(T, root, prod, tag, ver=VER):
             f"{tag}: p384_vf_entry == (ring_phase_a, ecdsa_verify_384) of the final json files",
             f"${table.entry[0]:04X}/${table.entry[1]:04X}")
     ts = lab["p384_vf_table"]
-    T.check(not (ts < slot[0] + slot[1] and ts + 3 * REC > slot[0]), f"{tag}: the table (${ts:04X}) lies outside the slot")
+    T.check(not (ts < slot[0] + slot[1] and ts + 4 * REC > slot[0]), f"{tag}: the table (${ts:04X}) lies outside the slot")
     ok = True
-    for (off, ln, h), n in zip(recs, ("ring", "p256", "p384")):
+    for (off, ln, h), n in zip(recs, ("ring", "p256", "p384", "anchors")):
         if n == "p256" and prod == "comb":
             cutc = prg[slot[0] - load + 2: slot[0] - load + 2 + slot[1]]
             T.check((off, ln, h) == (0, slot[1], bytes.fromhex(sha(cutc))),
@@ -128,8 +129,13 @@ def consistent(T, root, prod, tag, ver=VER):
             continue
         T.check(sha(blob[off:off + ln]).encode() == h.hex().encode() and off + ln <= len(blob),
                 f"{tag}: {n} record (off {off}, len {ln}) hashes to the file's slice")
-    T.check(recs[0][0] == 0 and recs[0][0] + recs[0][1] == (recs[1][0] if prod == "onchip" else recs[2][0]),
-            f"{tag}: the file is [ring][...] back to back")
+    T.check(recs[0][0] == 0 and recs[0][0] + recs[0][1] == recs[3][0]
+            and recs[3][0] + recs[3][1] == (recs[1][0] if prod == "onchip" else recs[2][0]),
+            f"{tag}: the file is [ring][anchor extent][...] back to back")
+    T.check(blob[recs[3][0]:recs[3][0] + recs[3][1]] == (root / "build/p384/p384-anchors.bin").read_bytes()
+            and recs[3][1] == rj["images"]["prod"]["extent"]["length"]
+            and rj["images"]["prod"]["extent"]["sha256"] == recs[3][2].hex(),
+            f"{tag}: the extent slice == p384-anchors.bin == the ring json's extent")
     T.check(recs[2][0] + recs[2][1] == len(blob), f"{tag}: the file ends where the P-384 image ends ({len(blob)} B)")
     cut = prg[slot[0] - load + 2: slot[0] - load + 2 + slot[1]]
     if prod == "onchip":

@@ -38,7 +38,7 @@ scripted keys the policy consumed, and the latch.
                      CHAIN FAIL 70, nothing recorded. Part of the default set (the mutant
                      runs name their letters and never pay for it)
 
-Usage:  python3 tools/test_p384_policy.py [--product onchip|comb|both] [--only F,M,C,A,D,R,E,W,X]
+Usage:  python3 tools/test_p384_policy.py [--product onchip|comb|both] [--only F,M,C,A,D,R,E,W,X,O]
 Env:    C64_SKIP_BUILD=1 reuses build/ (one product); P384_TEST_BUILD_DIR points at
         another build dir (mutant runs, tools/mutate_p384_policy.py).
 """
@@ -442,7 +442,7 @@ def case_first(R, T):
             f"verdict {o.verdict} written {o.written} deny {o.deny} armed {o.armed}")
 
     # --- NOT CHECKED, every cause x every key ---
-    causes = (("issuer not pinned", dict(leaf=D.leaf("letsencrypt.org"), host="letsencrypt.org", module=None), 0x42),
+    causes = (("issuer not pinned", dict(leaf=D.unpinned_leaf(), host="letsencrypt.org", module=None), 0x42),
               ("no verifier file", dict(file="missing"), 0x60),
               ("bad ring hash", dict(file="badring"), 0x62),
               ("no stash", dict(stash=False), 0x41))
@@ -511,7 +511,7 @@ def case_changed(R, T):
     o = play(R, store="other", keys=[N, N], body=False, clk=1)
     T.check(has(o, "CHAIN OK LETSENCRYPT YE2 CLOCK NOT SET", AC), "CHANGED + CHAIN OK + clock not set: CLOCK NOT SET shown too", o.screen)
     # NOT CHECKED
-    for cname, kw, reason in (("issuer not pinned", dict(leaf=D.leaf("letsencrypt.org"), host="letsencrypt.org", module=None), 0x42),
+    for cname, kw, reason in (("issuer not pinned", dict(leaf=D.unpinned_leaf(), host="letsencrypt.org", module=None), 0x42),
                               ("no verifier file", dict(file="missing"), 0x60),
                               ("bad ring hash", dict(file="badring"), 0x62),
                               ("no stash", dict(stash=False), 0x41)):
@@ -566,7 +566,7 @@ def case_downgrade(R, T):
     T.check(o.verdict == PV_OK and has(o, "NEW KEY IS CA-SIGNED. ACCEPT? Y/N") and o.armed == 2 and prev not in o.screen,
             "flagged record + CHAIN OK: the accept question, armed as CHAIN OK", o.screen)
     # NOT CHECKED, every cause: no accept option
-    for cname, kw in (("issuer not pinned", dict(leaf=D.leaf("letsencrypt.org"), host="letsencrypt.org", module=None)),
+    for cname, kw in (("issuer not pinned", dict(leaf=D.unpinned_leaf(), host="letsencrypt.org", module=None)),
                       ("no verifier file", dict(file="missing")), ("no stash", dict(stash=False))):
         tag = f"flagged record + NOT CHECKED ({cname})"
         o = play(R, store="other", sflags=CHAINED, keys=[N], body=False, **kw)
@@ -746,6 +746,12 @@ def case_combined(R, T):
             "the key is recorded (TOFU) WITH the CA-verified flag")
     T.check(o.body and o.deny == 0, "the body is shown")
     post(R, T, "combined CHAIN OK", o)
+    ye1 = D.leaf("en.wikipedia.org-ye1")        # today's wikipedia leaf: issuer Let's Encrypt YE1 (anchor 2)
+    o = play(R, module=None, leaf=ye1, keys=[N], slow=True)
+    T.check(o.status == 2 and o.verdict == PV_OK and o.reason == 0 and has(o, "CHAIN OK LETSENCRYPT YE1"),
+            "real wikipedia YE1 leaf: the real module says CHAIN OK LETSENCRYPT YE1", f"{o.status}/{o.verdict}/{o.reason:02X}: {o.screen}")
+    T.check(o.rec is not None and o.rec.flags == CHAINED, "YE1: the key is recorded WITH the CA-verified flag")
+    post(R, T, "combined CHAIN OK (YE1)", o)
     o = play(R, module=None, leaf=D.flip_sig_bit(D.leaf(HOST)), keys=[N], slow=True)
     T.check(o.verdict == PV_FAIL and has(o, "CHAIN FAIL 70") and "CHAIN OK" not in o.screen,
             "one signature bit flipped: the real module says CHAIN FAIL 70", f"{o.verdict}/{o.reason:02X}: {o.screen}")
@@ -754,7 +760,34 @@ def case_combined(R, T):
 
 
 # =============================================================================
+def check_anchor_order(T):
+    """The resident name table (src/p384_driver.s) names the ring's anchors in the ring's table order
+    (tools/integration/build_p384_ring.sh): index i of the table is name i, P_ANCHORS is their count,
+    and each name ends in the CN of the anchor certificate (YE2, E36, YE1, YE3). Host-only."""
+    import re
+    from cryptography import x509
+    from cryptography.x509.oid import NameOID
+    src = open(os.path.join(ROOT, "src", "p384_driver.s")).read()
+    names = re.findall(r'^p_anchor\d*:\s*\n\s*\.byte "([^"]+)", 0|^p_anchor_names:\s*\n\s*\.byte "([^"]+)", 0', src, re.M)
+    names = [a or b for a, b in names]
+    count = int(re.search(r"^P_ANCHORS = (\d+)", src, re.M).group(1))
+    sh = open(os.path.join(ROOT, "tools", "integration", "build_p384_ring.sh")).read()
+    order = re.findall(r'(?:ext:)?\$AN/([a-z0-9-]+)\.pem', re.search(r'^ANCHORS="([^"]*)"', sh, re.M).group(1))
+    T.check(order == ["letsencrypt-ye2", "sectigo-dv-e36", "letsencrypt-ye1", "letsencrypt-ye3"],
+            "ring anchor order: YE2 = 0, Sectigo E36 = 1, YE1 = 2, YE3 = 3 (earlier indices never move)", str(order))
+    T.check(count == len(order) == len(names), f"P_ANCHORS = {count} = the ring's {len(order)} anchors = {len(names)} resident names", str(names))
+    want = {"letsencrypt-ye2": "LETSENCRYPT YE2", "sectigo-dv-e36": "SECTIGO E36",
+            "letsencrypt-ye1": "LETSENCRYPT YE1", "letsencrypt-ye3": "LETSENCRYPT YE3"}
+    for i, (stem, nm) in enumerate(zip(order, names)):
+        c = x509.load_pem_x509_certificate(open(os.path.join(ROOT, "tools", "p384_ring", "anchors", stem + ".pem"), "rb").read())
+        cn = c.subject.get_attributes_for_oid(NameOID.COMMON_NAME)[0].value
+        T.check(nm == want[stem] and nm.endswith(" " + cn.split()[-1]),
+                f"resident name {i} '{nm}' is anchor certificate {stem} (subject CN={cn})")
+
+
 def run(prod, T, only):
+    if "O" in only:
+        check_anchor_order(T)
     if not os.environ.get("C64_SKIP_BUILD") and not os.environ.get("P384_TEST_BUILD_DIR"):
         D.build(prod)
     have = set()
@@ -798,7 +831,7 @@ def main():
     which = "both"
     if "--product" in sys.argv:
         which = sys.argv[sys.argv.index("--product") + 1]
-    only = set("FMCADREWX")
+    only = set("FMCADREWXO")
     if "--only" in sys.argv:
         only = set(sys.argv[sys.argv.index("--only") + 1].replace(",", ""))
     prods = ["onchip", "comb"] if which == "both" else [which]

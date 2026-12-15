@@ -78,7 +78,10 @@ with open(os.path.join(w, "ring_build.inc"), "w") as f:
 open(os.path.join(w, "build_date.txt"), "w").write(d)
 PY
 AN="$ROOT/tools/p384_ring/anchors"
-ANCHORS="$AN/letsencrypt-ye2.pem $AN/sectigo-dv-e36.pem"
+# Table order = the index the ring reports: YE2, E36, YE1, YE3. E36's Name and key stay
+# in the image; the three P-384 anchors' go to the anchor extent (ext:), a separate
+# file record linked at $A000 (cfg/p384-ring.cfg).
+ANCHORS="ext:$AN/letsencrypt-ye2.pem $AN/sectigo-dv-e36.pem ext:$AN/letsencrypt-ye1.pem ext:$AN/letsencrypt-ye3.pem"
 python3 "$ROOT/tools/p384_ring_anchors.py" "$W/anchors-prod.inc" $ANCHORS >/dev/null
 python3 "$ROOT/tools/p384_ring_anchors.py" "$W/anchors-test.inc" $ANCHORS "test:$ROOT/tools/p384_ring/test/test-anchor.pem" >/dev/null
 
@@ -96,7 +99,9 @@ for v in prod test; do
     [ -s "$W/$v/ring.bin" ] || fail "ld65 wrote no ring image ($v)"
     suffix=""
     if [ "$v" = test ]; then suffix="-test"; cp "$W/$v/ring.test" "$OUT/p384-ring-test.data"; fi
+    [ -s "$W/$v/ring.ext" ] || fail "ld65 wrote no anchor extent ($v)"
     cat "$OUT/p384-module.ring" "$W/$v/ring.bin" > "$OUT/p384-ring$suffix.bin"
+    cp "$W/$v/ring.ext" "$OUT/p384-anchors$suffix.bin"
 done
 
 python3 "$ROOT/tools/p384_ring_pack.py" "$OUT" "$W" "$RING2_START" "$MOD_BYTES" "${MAP%.map}.prg"

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """mutate_p384_driver.py - does tools/test_p384_driver.py notice each defect?
 
-Nine one-edit mutants of src/p384_driver.s and src/cert_pin.s, each built in a PRIVATE COPY of the
+Mutants (one edit each; ext-hash-late has two) of src/p384_driver.s and src/cert_pin.s, each built in a PRIVATE COPY of the
 working tree (uci-onchip) and run through the driver suite; every one must turn
 the suite red, and the unmutated copy (control) must stay green:
 
@@ -11,6 +11,11 @@ the suite red, and the unmutated copy (control) must stay green:
   restore-hash  the restored slot is not hashed
   latch-nohash  the latch goes to P256 without the restore ever reading the slot
   phase-a       phase A's outputs are used whatever its verdict
+  ext-hash      the anchor extent is not hashed before phase A
+  ext-hash-late the extent is hashed only after phase A used it
+  ext-short     a short read of the extent is accepted
+  anchor-count  the resident name table stops at two anchors (P_ANCHORS)
+  anchor-name   YE1's name is printed for the wrong index
   no-connected  FIRST/ACCEPT run although the handshake never completed
   no-name-gate  CHANGED runs although the leaf's name did not match
   name-always   cert_pin.s records "name matched" without running the check
@@ -82,6 +87,23 @@ MUTANTS = {
         "        jsr x509_verify_hostname        ; C=0 matched; clobbers A,X,Y,zp_ptr,der_len and\n",
         "        clc\n",
         "G", CP),
+    "ext-hash": (        # the anchor extent is not hashed before phase A reads it
+        "        ; falls into the hash\n",
+        "        lda p384_rec\n        cmp #REC_ANCH\n        bne p_hash\n        clc\n        rts\n        ; falls into the hash\n",
+        "E", PD),
+    "ext-hash-late": (   # ... or only after phase A has used it
+        ["        ; falls into the hash\n", "        jsr p_phase_a\n        lda RING_VERDICT\n"],
+        ["        lda p384_rec\n        cmp #REC_ANCH\n        bne p_hash\n        clc\n        rts\n        ; falls into the hash\n",
+         "        jsr p_phase_a\n        jsr p_hash\n        bcc :+\n        jmp p_nc\n:       lda RING_VERDICT\n"],
+        "E", PD),
+    "ext-short": (       # a short read of the extent is accepted
+        "        jsr dos_read\n        bcs p_io\n        lda dos_cnt\n        cmp dos_len\n        bne p_io\n        lda dos_cnt+1\n        cmp dos_len+1\n        bne p_io\n        ; falls into the hash\n",
+        "        jsr dos_read\n        bcs p_io\n        lda p384_rec\n        cmp #REC_ANCH\n        beq p_hash\n        lda dos_cnt\n        cmp dos_len\n        bne p_io\n        lda dos_cnt+1\n        cmp dos_len+1\n        bne p_io\n        ; falls into the hash\n",
+        "E", PD),
+    "anchor-count": (    # the name table stops at the two original anchors
+        "P_ANCHORS = 4\n", "P_ANCHORS = 2\n", "E", PD),
+    "anchor-name": (     # YE1's name printed for another index
+        '        .byte "LETSENCRYPT YE1", 0\n', '        .byte "LETSENCRYPT YE3", 0\n', "E", PD),
     "bare-name": (
         '    return store_dir.rstrip("/") + "/" + name\n',
         '    return name\n',
@@ -187,16 +209,18 @@ def main():
                 old, new, _, mfile = MUTANTS[name]
                 src = root / mfile
                 text = src.read_text()
-                if text.count(old) != 1:
-                    sys.exit("mutant %s: pattern occurs %d times" % (name, text.count(old)))
-                src.write_text(text.replace(old, new))
+                for o, n in (zip(old, new) if isinstance(old, list) else [(old, new)]):
+                    if text.count(o) != 1:
+                        sys.exit("mutant %s: pattern occurs %d times" % (name, text.count(o)))
+                    text = text.replace(o, n)
+                src.write_text(text)
             h = build(root)
             print("%-13s PRG %s" % (name, h[:16]), flush=True)
             if name == "control":
                 base_hash = h
             else:
                 assert h != base_hash, "the mutant built the control's bytes (stale link?)"
-            only = "ANSG" if name == "control" else {"N": "AN", "S": "ANS", "G": "AG"}[MUTANTS[name][2]]
+            only = "ANSGE" if name == "control" else {"N": "AN", "S": "ANS", "G": "AG", "E": "AE"}[MUTANTS[name][2]]
             rc, fails, out = suite(root, only, product)
             hung = rc is None or "HUNG" in out
             if hung and name != "control":

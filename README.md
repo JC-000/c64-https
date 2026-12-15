@@ -248,10 +248,9 @@ otherwise, and nothing here said it before:
   leaf certificate the server presented was signed by a CA key built into the
   verifier file `VERIFIERS-<product>-<version>.BIN` (`ONCHIP` or `COMB`; it ships
   beside the `.d64`, not on it: copy it to `/USB1/C64-HTTPS/`, next to the store) and is
-  inside its dates. The anchors are Let's Encrypt's YE2 (P-384) and Sectigo DV
-  E36 (P-256). On 2026-12-14 en.wikipedia.org's leaf was issued by Let's Encrypt YE1,
-  which is not an anchor, so it gives `CA NOT VERIFIED 42`, not `CHAIN OK`; lwn.net and
-  browserleaks.com were on YE2 and github.com on Sectigo E36. It prints one of three outcomes:
+  inside its dates. The anchors are Let's Encrypt's YE1, YE2 and YE3 (P-384; YE3 issues
+  nothing today and is untested against a real YE3 certificate) and Sectigo DV
+  E36 (P-256). en.wikipedia.org (issuer YE1) gives `CHAIN OK LETSENCRYPT YE1`. It prints one of three outcomes:
   - `CHAIN OK <CA>`: the key is recorded and the response is shown. If the
     Ultimate's clock was not set, ` CLOCK NOT SET` follows: with no usable clock
     (none, an unreadable one, or one earlier than the image's build date) the
@@ -275,13 +274,13 @@ otherwise, and nothing here said it before:
     nothing; `Y` fetches once with no key check, under the UNPINNED banner, shows only that
     fetch's response and records nothing. That is the way through a wrong clock
     (`09`/`0A`) or a certificate this strict parser rejects. An issuer that is not one of
-    the two anchors, or a missing or bad verifier file, is `CA NOT VERIFIED`
+    the anchors, or a missing or bad verifier file, is `CA NOT VERIFIED`
     (below) and gets the ordinary `TRUST THIS KEY? Y/N` question. (A key *change* that
     fails still offers `CONTINUE UNPINNED? Y/N`, which fetches once without
     any key check and records nothing.)
   - `CA NOT VERIFIED <nn>` followed by `TRUST THIS KEY? Y/N`: the issuer is not
-    one of the two anchors (`42`), the verifier file is missing (`60`),
-    unreadable (`61`) or does not match the image (`62`, `65`, `67`), or the
+    one of the anchors (`42`), the verifier file is missing (`60`),
+    unreadable (`61`) or does not match the image (`62`, `65`, `67`, `68`), or the
     handshake kept no certificate to check (`41`). Only `Y` records the key and
     shows the response; RETURN or any other key is `N`. The key is then
     recorded **without** the CA-verified flag. A missing verifier file therefore

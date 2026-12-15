@@ -26,9 +26,9 @@ handshake, which proves the P-256 slot was restored, and reads the
 `p384_verifier_slot` latch):
 
   first-use        empty store. Expect CHAIN OK LETSENCRYPT YE2 for lwn.net,
-                   browserleaks.com (P-384 anchor: slot swap) and CHAIN OK
+                   LETSENCRYPT YE1 for en.wikipedia.org, browserleaks.com (P-384 anchors: slot swap) and CHAIN OK
                    SECTIGO E36 for github.com (P-256 anchor: no swap). Any other host
-                   (en.wikipedia.org, on YE1, and letsencrypt.org at 2026-12-14) expects the NOT CHECKED prompt
+                   (letsencrypt.org at 2026-12-14) expects the NOT CHECKED prompt
                    "CA NOT VERIFIED nn" (nn = the reason, hex; recorded as p384_reason) then
                    "TRUST THIS KEY? Y/N", answered by --answer (default n). A CHAIN FAIL nn
                    on first use prints KEY NOT RECORDED and asks "CONTINUE UNPINNED? Y/N",
@@ -65,9 +65,10 @@ handshake, which proves the P-256 slot was restored, and reads the
   volume, deleted at the end: a diagnostic only. The image opens the full path, so the
   copy is never read.)
 
-  bad-file         three damaged copies in turn (first byte flipped: the ring's hash;
-                   last byte flipped: the P-384 slot image, after the swap; truncated to
-                   half): each first use must stop at the NOT CHECKED prompt, and the
+  bad-file         four damaged copies in turn (first byte flipped: the ring's hash;
+                   a byte in the middle of the anchor extent flipped: reason 68, before
+                   phase A; last byte flipped: the P-384 slot image, after the swap;
+                   truncated to half): each first use must stop at the NOT CHECKED prompt, and the
                    next fetch must complete.
 
 CLOCK (--clock as-is|correct|YYYY-MM-DD[ HH:MM[:SS]]): the device clock is read through the UCI DOS
@@ -158,12 +159,13 @@ NEEDED = ("p384_chain_check", "p384_vf_name", "p384_verifier_slot", "p384_verdic
 
 #: host -> the anchor its verdict names at capture time (issuers rotate)
 EXPECT_ANCHOR = {
+    "en.wikipedia.org": "LETSENCRYPT YE1",
     "lwn.net": "LETSENCRYPT YE2",
     "browserleaks.com": "LETSENCRYPT YE2",
     "github.com": "SECTIGO E36",
 }
 PR_NAMES = {0x60: "no file", 0x61: "io", 0x62: "ring hash", 0x63: "p256 hash", 0x64: "p384 hash",
-            0x65: "slot", 0x66: "not checked (name)", 0x67: "no stash", 0x70: "verify"}
+            0x65: "slot", 0x66: "not checked (name)", 0x67: "no stash", 0x68: "anchor extent hash", 0x70: "verify"}
 VSLOT_P256 = 0xA5
 SCENARIOS = ("first-use", "second-use", "key-change", "key-change-downgrade", "key-change-local",
              "no-file", "bad-file")
@@ -554,7 +556,10 @@ def sc_no_file(run, store, a):
 
 
 def sc_bad_file(run, store, a, good: bytes, name: str):
+    rj = json.load(open(REPO / "build" / "p384" / "p384-ring.json"))["images"]["prod"]
+    mid = rj["length"] + rj["extent"]["length"] // 2        # the extent sits right behind the ring image
     variants = [("first byte flipped (ring hash)", bytes([good[0] ^ 1]) + good[1:], 0x62),
+                ("a byte inside the anchor extent flipped (extent hash)", good[:mid] + bytes([good[mid] ^ 1]) + good[mid + 1:], 0x68),
                 ("last byte flipped (P-384 slot, after the swap)", good[:-1] + bytes([good[-1] ^ 1]), 0x64),
                 ("truncated to half", good[: len(good) // 2], 0x61)]
     for what, data, want in variants:
@@ -568,6 +573,10 @@ def sc_bad_file(run, store, a, good: bytes, name: str):
                   f"{PR_NAMES.get(rec['p384_reason'], '?')})")
         run.check(rec["verdict"] is not None and rec["verdict"].get("reason") == f"{want:02X}",
                   f"bad file ({what}): the screen says CA NOT VERIFIED {want:02X} (got {rec['verdict']})")
+        sr = rec.get("store_record")
+        run.check(sr is None or sr.get("flags") == 0,
+                  f"bad file ({what}): nothing is recorded as CA-verified ({sr})")
+        run.check(rec["verdict"] is None or rec["verdict"]["kind"] != "ok", f"bad file ({what}): no CHAIN OK")
         yield from followup(run, a.host, a.path, {}, f"after bad file ({what})")
 
 

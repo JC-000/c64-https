@@ -6,8 +6,9 @@
 ;   p384_vf_name    the file's name, NUL-terminated (VERIFIERS-<product>-<ver>.BIN)
 ;   p384_vf_slot    word start, word size of LIB_NISTCURVES_P256_CODE
 ;   p384_vf_entry   word ring_phase_a, word ecdsa_verify_384 (absolute addresses)
-;   p384_vf_table   three 36 B records, in file order: ring image, P-256
-;                   pristine slot image, P-384 slot image. Each is
+;   p384_vf_table   four 36 B records: ring image, P-256 pristine slot image,
+;                   P-384 slot image, anchor extent (the file's order is ring,
+;                   extent, P-256, P-384). Each is
 ;                   word offset-in-file, word length, 32 B SHA-256. On the comb
 ;                   product the P-256 record has offset 0 (no such image in the
 ;                   file: the slot is restored from its REU stash) and keeps

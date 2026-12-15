@@ -11,9 +11,14 @@ Every verdict asserted comes from the 6502 code; every expectation is written
 by hand in the case table AND computed by tools/p384_ring_model.py, and the
 digest / r / s of real leaves come from `cryptography`, an independent oracle.
 
-  [R]  real leaves (production image): wikipedia, lwn, browserleaks -> Let's
-       Encrypt YE2 (P-384), github -> Sectigo DV E36 (P-256), letsencrypt.org
-       -> issuer YE1, not pinned -> NOT CHECKED. Dates on and off.
+  [R]  real leaves (production image): wikipedia (YE2 fixture), lwn,
+       browserleaks -> Let's Encrypt YE2 (anchor 0, P-384), github -> Sectigo DV
+       E36 (anchor 1, P-256), wikipedia's current leaf -> Let's Encrypt YE1
+       (anchor 2), letsencrypt.org -> YE1 too, a YE1 leaf renamed to the unpinned
+       YE4 -> NOT CHECKED. Anchor 3 is YE3 (no server issues from it yet; selection is
+       tested on a constructed leaf in [I]). Dates on and off. The three P-384
+       anchors' Names and keys live in the anchor extent (loaded at $A000 by
+       `Ring.load`, as the driver does), E36's in the image.
   [H]  the trailing-SPKI proof of concept and the 20 hostile variants the walk
        was specified against, plus DER hostility beyond them (test image: it
        carries one extra anchor, the public TEST CA "TYE2").
@@ -76,6 +81,7 @@ PRODUCTS = {
 }
 TRAMP, FLAG, TODPRE, TODPOST = 0x0334, 0x03A8, 0x03A0, 0x03A4
 TEST_DATA_ADDR = 0xE000
+EXT_ADDR = 0xA000                   # the anchor extent (tls_rec_buf): cfg/p384-ring.cfg EXT
 NTSC_JIFFY_HZ = 60.0
 
 
@@ -186,9 +192,11 @@ class Ring:
         self.t, self.labels, self.entry, self.cpu01 = t, labels, entry, cpu01
         self.stage = labels["cert_buf"]
 
-    def load(self, image, data=None):
+    def load(self, image, data=None, ext=None):
         for i in range(0, len(image), 0x400):
             write_bytes(self.t, 0xC000 + i, image[i:i + 0x400])
+        if ext:
+            write_bytes(self.t, EXT_ADDR, ext)
         if data:
             write_bytes(self.t, TEST_DATA_ADDR, data)
 
@@ -261,7 +269,9 @@ def load_anchor(path):
 
 def model_anchors(with_test):
     out = [load_anchor(os.path.join(RING_DIR, "anchors", "letsencrypt-ye2.pem")),
-           load_anchor(os.path.join(RING_DIR, "anchors", "sectigo-dv-e36.pem"))]
+           load_anchor(os.path.join(RING_DIR, "anchors", "sectigo-dv-e36.pem")),
+           load_anchor(os.path.join(RING_DIR, "anchors", "letsencrypt-ye1.pem")),
+           load_anchor(os.path.join(RING_DIR, "anchors", "letsencrypt-ye3.pem"))]
     if with_test:
         out.append(load_anchor(os.path.join(RING_DIR, "test", "test-anchor.pem")))
     return out
@@ -310,10 +320,16 @@ def real_cases():
     fx = os.path.join(RING_DIR, "fixtures")
     for host, exp in (("en.wikipedia.org", ("CONTINUE", None)), ("lwn.net", ("CONTINUE", None)),
                       ("browserleaks.com", ("CONTINUE", None)), ("github.com", ("CONTINUE", None)),
-                      ("letsencrypt.org", ("NOT CHECKED", "RN_NOANCHOR"))):
+                      ("letsencrypt.org", ("CONTINUE", None))):       # issuer YE1: anchor 2
         der = pem_to_der(os.path.join(fx, f"leaf-{host}.pem"))
         cases.append(Case(f"R {host}", "real leaf, clock set", der, exp, clock=CLOCK_OK))
         cases.append(Case(f"R {host} (no clock)", "real leaf, no clock", der, exp, clock=None))
+    ye1 = pem_to_der(os.path.join(fx, "leaf-en.wikipedia.org-ye1.pem"))   # valid 2026-12-03 .. 2027-03-03
+    cases += [Case("R en.wikipedia.org YE1", "real leaf, issuer Let's Encrypt YE1 (anchor 2), clock set", ye1,
+                   ("CONTINUE", None), clock=CLOCK_OK),
+              Case("R en.wikipedia.org YE1 (no clock)", "same, no clock", ye1, ("CONTINUE", None), clock=None)]
+    cases.append(Case("R en.wikipedia.org YE4", "real YE1 leaf renamed to the unpinned issuer YE4", 
+                      patch_issuer(ye1, b"YE1", b"YE4"), ("NOT CHECKED", "RN_NOANCHOR"), clock=CLOCK_OK))
     wiki = pem_to_der(os.path.join(fx, "leaf-en.wikipedia.org.pem"))     # valid 2026-10-04 .. 2027-01-02
     cases += [
         Case("R wiki +0", "clock on notAfter day", wiki, ("CONTINUE", None), clock="2027/01/02 23:59:59"),
@@ -618,6 +634,46 @@ def date_cases():
 
 
 # ---------------------------------------------------------------------------
+def flip_last_sig_bit(der):
+    """One bit of the signature's last byte (the end of s) flipped: structure unchanged."""
+    d = bytearray(der)
+    d[-1] ^= 0x01
+    return bytes(d)
+
+
+def patch_issuer(der, old, new):
+    """The leaf with the CN in its issuer Name replaced (same length): `YE1` -> `YE2` etc."""
+    assert len(old) == len(new)
+    iss = cert_parts(der)["fields"]["issuer"]
+    i = der.index(iss)
+    j = iss.index(old)
+    return der[:i + j] + new + der[i + j + len(old):]
+
+
+def integ_cases(wiki, anchors):
+    """[I]: (label, leaf, expected anchor index, expect the P-384 verify to ACCEPT)."""
+    fx = os.path.join(RING_DIR, "fixtures")
+    ye1 = pem_to_der(os.path.join(fx, "leaf-en.wikipedia.org-ye1.pem"))
+    lwn = pem_to_der(os.path.join(fx, "leaf-lwn.net.pem"))
+    parts = cert_parts(wiki)["fields"]
+    ser = wiki.index(parts["serial"])
+    tbs_flip = bytearray(wiki)
+    tbs_flip[ser + len(parts["serial"]) - 1] ^= 0x01     # inside the tbs, outside issuer/validity/SPKI
+    return [
+        ("genuine wikipedia leaf (YE2)", wiki, 0, True),
+        ("one tbs byte flipped", bytes(tbs_flip), 0, False),
+        ("genuine wikipedia leaf (YE1)", ye1, 2, True),
+        ("YE1 leaf, one signature bit flipped", flip_last_sig_bit(ye1), 2, False),
+        ("YE2 leaf (lwn.net)", lwn, 0, True),
+        # name and key are one pair: a leaf naming the OTHER intermediate gets that one's key
+        # (QX is checked above) and its signature, made by the real issuer, must not verify
+        ("lwn.net (YE2) leaf renamed to issuer YE1", patch_issuer(lwn, b"YE2", b"YE1"), 2, False),
+        ("wikipedia (YE1) leaf renamed to issuer YE2", patch_issuer(ye1, b"YE1", b"YE2"), 0, False),
+        # YE3 issues nothing yet: only the SELECTION is testable (index 3, YE3's key, bad signature)
+        ("YE1 leaf renamed to issuer YE3 (selection only)", patch_issuer(ye1, b"YE1", b"YE3"), 3, False),
+    ]
+
+
 def run_product(name, quick=False):
     res = Counter(name)
     make_args = PRODUCTS[name]
@@ -645,6 +701,10 @@ def run_product(name, quick=False):
     prod, test = info["images"]["prod"], info["images"]["test"]
     ring_prod = open(os.path.join(MOD_DIR, prod["file"]), "rb").read()
     ring_test = open(os.path.join(MOD_DIR, test["file"]), "rb").read()
+    ext_prod = open(os.path.join(MOD_DIR, prod["extent"]["file"]), "rb").read()
+    ext_test = open(os.path.join(MOD_DIR, test["extent"]["file"]), "rb").read()
+    res.check(hashlib.sha256(ext_prod).hexdigest() == prod["extent"]["sha256"] and prod["extent"]["load"] == EXT_ADDR
+              and len(ext_prod) == prod["extent"]["length"], "anchor extent matches its recorded hash, length and address", host=True)
     test_data = open(os.path.join(MOD_DIR, "p384-ring-test.data"), "rb").read()
     entry_prod = int(os.environ.get("P384_RING_ENTRY", "0"), 0) or prod["symbols"]["ring_phase_a"]
     entry_test = int(os.environ.get("P384_RING_ENTRY", "0"), 0) or test["symbols"]["ring_phase_a"]
@@ -684,7 +744,7 @@ def run_product(name, quick=False):
 
         # ---- [R] real leaves, production image -------------------------------------
         log("\n[R] real leaves (production image)")
-        ring.load(ring_prod)
+        ring.load(ring_prod, ext=ext_prod)
         ring.entry = entry_prod
         timings = {}
         for c in real_cases() + p256_cases() + bind_cases():
@@ -755,7 +815,7 @@ def run_product(name, quick=False):
 
         # ---- [H] [DER] [D] test image ----------------------------------------------
         log("\n[H] hostile variants (test image: + TEST CA anchor)")
-        ring.load(ring_test, test_data)
+        ring.load(ring_test, test_data, ext_test)
         ring.entry = entry_test
         for c in hostile_cases():
             run_case(res, ring, c, anchors_test)
@@ -770,23 +830,21 @@ def run_product(name, quick=False):
 
         # ---- [I] integration: phase A -> the P-384 module ---------------------------
         log("\n[I] integration: phase A -> P-384 module (production image)")
-        ring.load(ring_prod)
+        ring.load(ring_prod, ext=ext_prod)
         ring.entry = entry_prod
         wiki = pem_to_der(os.path.join(RING_DIR, "fixtures", "leaf-en.wikipedia.org.pem"))
-        for label, mutate in (("genuine wikipedia leaf", lambda d: d), ("one tbs byte flipped", None)):
-            if mutate is None:
-                parts = cert_parts(wiki)
-                f = parts["fields"]
-                # flip the last byte of the serial number (inside the tbs, outside issuer/validity/SPKI)
-                ser = wiki.index(f["serial"])
-                d = bytearray(wiki)
-                d[ser + len(f["serial"]) - 1] ^= 0x01
-                leaf = bytes(d)
-            else:
-                leaf = wiki
-            tp = hashlib.sha256(cert_parts(wiki)["fields"]["spki"]).digest()
+        for label, leaf, want_anchor, want_accept in integ_cases(wiki, anchors_prod):
+            tp = hashlib.sha256(cert_parts(leaf)["fields"]["spki"]).digest()
+            # the verify before this one swapped the P-384 module in, and ITS bss lives at
+            # $A000: the extent is dead after phase A and the driver loads it afresh on every check
+            write_bytes(t, EXT_ADDR, ext_prod)
             got = ring.run(leaf, tp, CLOCK_OK)
             res.check(got["verdict"] == "CONTINUE", f"[I] {label}: phase A says CONTINUE", got["verdict"])
+            res.check(got["anchor"] == want_anchor, f"[I] {label}: anchor index {got['anchor']} == {want_anchor}")
+            if got["verdict"] == "CONTINUE":
+                qn = 96 if got["kind"] == 0 else 64
+                res.check(bytes(read_bytes(t, IF["RING_QX"], qn)) == anchors_prod[want_anchor][2],
+                          f"[I] {label}: RING_QX holds anchor {want_anchor}'s key (name and key bound together)")
             if got["verdict"] != "CONTINUE":
                 continue
             if os.environ.get("P384_RING_NO_VERIFY"):
@@ -802,7 +860,7 @@ def run_product(name, quick=False):
             except TimeoutError as e:
                 res.check(False, f"[I] {label}: P-384 verify returned", str(e))
                 continue
-            want = 0 if mutate is not None else 1
+            want = 0 if want_accept else 1
             res.check(c == want, f"[I] {label}: ecdsa_verify_384 {'ACCEPTS' if want == 0 else 'REJECTS'} (C={c})",
                       f"{time.time() - j0:.0f} s wall")
             # an independent host check of the same struct

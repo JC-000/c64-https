@@ -46,6 +46,10 @@ def test_prompt_wrapped_over_two_rows():
 def test_verdicts():
     v = cs.verdict_of(scr("CHAIN OK LETSENCRYPT YE2"))
     assert v["kind"] == "ok" and v["anchor"] == "LETSENCRYPT YE2" and not v["clock_not_set"]
+    for nm in ("LETSENCRYPT YE1", "LETSENCRYPT YE3"):
+        v = cs.verdict_of(scr("CHAIN OK " + nm))
+        assert v["kind"] == "ok" and v["anchor"] == nm and not v["clock_not_set"]
+    assert cs.verdict_of(scr("CA NOT VERIFIED 68", "TRUST THIS KEY? Y/N "))["reason"] == "68"
     v = cs.verdict_of(scr("CHAIN OK SECTIGO E36 CLOCK NOT SET"))
     assert v["anchor"] == "SECTIGO E36" and v["clock_not_set"]
     assert cs.verdict_of(scr("CHAIN FAIL 70"))["reason"] == "70"
