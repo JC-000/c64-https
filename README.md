@@ -27,8 +27,8 @@ It replaces every earlier release; see its release notes
 (`docs/release-notes-v0.7.0.md`) for what changed. Since v0.6.1 all three
 native images changed (the SHA-256 library swap, the trust-store folder, the
 `SERVER CLOSED CONNECTION` line), and the two UCI images gained the post-session
-P-384 certificate chain check, which needs the `VERIFIERS-<ONCHIP|COMB>-0.7.0.BIN`
-file shipped beside the `.d64` files (see the verifier-file bullet under
+certificate check (P-384 and P-256 anchors), which needs the `VERIFIERS-<ONCHIP|COMB>-0.7.0.BIN`
+file (new in this release, shipped beside the `.d64` files) (see the verifier-file bullet under
 ["What this client does NOT authenticate"](#what-this-client-does-not-authenticate)).
 Every build is prebuilt, as a `.prg` and as a bootable `.d64`.
 No assembler, no cc65, no Python packages, no build step. `MANIFEST.txt` in
@@ -319,7 +319,7 @@ otherwise, and nothing here said it before:
   and 92 s on `uci-comb` at 48 MHz (U64E), 72 s and 69 s at 64 MHz (C64
   Ultimate), and about 71 minutes at 1 MHz (on-chip, against a local listener
   presenting the same leaf); a P-256 CA takes 13 to 29 s at turbo. The
-  on-screen `UP TO 2 MIN` is an estimate. A certificate outside its dates is
+  on-screen `CHECKING CERTIFICATE (UP TO 2 MIN)` and the dark-grey border appear for a P-384 CA only (a P-256 CA gives a blank screen and no message), and the 2 minutes are an estimate. A certificate outside its dates is
   refused in under a second, before the signature is checked; the dates are
   compared with the date the Ultimate reports, which is its local time. **Not covered:** revocation, the chain
   from an intermediate to a root, and the request already sent (it went out
@@ -594,7 +594,7 @@ make package            # then: make package-verify
 `make package` takes the two pins the UCI images depend on from the checkout:
 the chain ring's build date is the tag commit's commit date (in the commit's own
 timezone, the same on every machine) and the verifier-file version is the
-`vX.Y.Z` tag on `HEAD`, which must be an annotated tag. The PRGs of
+`vX.Y.Z` tag on `HEAD`. The PRGs of
 `uci-onchip` and `uci-comb` carry both, and so does each `VERIFIERS-*.BIN`, so a
 build on any other commit gives different bytes for those two products and their
 verifier files (`ip65-onchip` does not depend on either). On an untagged commit
