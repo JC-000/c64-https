@@ -64,6 +64,7 @@
 
 .import dos_open, dos_close, dos_read, dos_seek, dos_gettime, dos_len, dos_cnt
 .import p384_vf_name, p384_vf_slot, p384_vf_entry, p384_vf_table
+.import tls_rec_buf, tls_rec_buf_end
 .import p384_verifier_slot, p384_slot_check, p384_stash_len
 .import sha256_init, sha256_update, sha256_final, sha256_digest
 .import ecdsa_verify, ecdsa_curve_id
@@ -96,6 +97,11 @@ REC_ANCH        = 108           ; the anchor extent (4th record; file order diff
 ANCH_DST        = $A000         ; tls_rec_buf: dead after the session (cfg/p384-ring.cfg EXT)
 
 SCRATCH         = $A000         ; tls_rec_buf: dead after the session
+; the extent (cfg/p384-ring.cfg EXT: $A000, 548 B) and the stream scratch ARE tls_rec_buf: a layout
+; change that moves or shrinks it fails the link, not a run
+.assert tls_rec_buf = ANCH_DST, lderror, "anchor extent address != tls_rec_buf"
+.assert tls_rec_buf = SCRATCH, lderror, "SCRATCH != tls_rec_buf"
+.assert tls_rec_buf_end - tls_rec_buf >= $0224, lderror, "tls_rec_buf is smaller than the anchor extent window ($0224)"
 PART            = 512           ; streamed part
 
 BUSY_BORDER     = $0B           ; as the comb precompute (boot.s)

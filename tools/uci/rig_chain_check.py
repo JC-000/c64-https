@@ -65,9 +65,10 @@ handshake, which proves the P-256 slot was restored, and reads the
   volume, deleted at the end: a diagnostic only. The image opens the full path, so the
   copy is never read.)
 
-  bad-file         three damaged copies in turn (first byte flipped: the ring's hash;
-                   last byte flipped: the P-384 slot image, after the swap; truncated to
-                   half): each first use must stop at the NOT CHECKED prompt, and the
+  bad-file         four damaged copies in turn (first byte flipped: the ring's hash;
+                   a byte in the middle of the anchor extent flipped: reason 68, before
+                   phase A; last byte flipped: the P-384 slot image, after the swap;
+                   truncated to half): each first use must stop at the NOT CHECKED prompt, and the
                    next fetch must complete.
 
 CLOCK (--clock as-is|correct|YYYY-MM-DD[ HH:MM[:SS]]): the device clock is read through the UCI DOS
@@ -555,7 +556,10 @@ def sc_no_file(run, store, a):
 
 
 def sc_bad_file(run, store, a, good: bytes, name: str):
+    rj = json.load(open(REPO / "build" / "p384" / "p384-ring.json"))["images"]["prod"]
+    mid = rj["length"] + rj["extent"]["length"] // 2        # the extent sits right behind the ring image
     variants = [("first byte flipped (ring hash)", bytes([good[0] ^ 1]) + good[1:], 0x62),
+                ("a byte inside the anchor extent flipped (extent hash)", good[:mid] + bytes([good[mid] ^ 1]) + good[mid + 1:], 0x68),
                 ("last byte flipped (P-384 slot, after the swap)", good[:-1] + bytes([good[-1] ^ 1]), 0x64),
                 ("truncated to half", good[: len(good) // 2], 0x61)]
     for what, data, want in variants:
@@ -569,6 +573,10 @@ def sc_bad_file(run, store, a, good: bytes, name: str):
                   f"{PR_NAMES.get(rec['p384_reason'], '?')})")
         run.check(rec["verdict"] is not None and rec["verdict"].get("reason") == f"{want:02X}",
                   f"bad file ({what}): the screen says CA NOT VERIFIED {want:02X} (got {rec['verdict']})")
+        sr = rec.get("store_record")
+        run.check(sr is None or sr.get("flags") == 0,
+                  f"bad file ({what}): nothing is recorded as CA-verified ({sr})")
+        run.check(rec["verdict"] is None or rec["verdict"]["kind"] != "ok", f"bad file ({what}): no CHAIN OK")
         yield from followup(run, a.host, a.path, {}, f"after bad file ({what})")
 
 

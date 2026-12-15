@@ -181,6 +181,7 @@ tls_read_seq:           .res 8
 .export tls_rec_type
 .export tls_rec_len
 .export tls_rec_buf
+.export tls_rec_buf_end            ; (a label: p384_driver.s asserts the anchor extent fits)
 tls_rec_header:         .res 5
 tls_rec_type:           .res 1
 tls_rec_len:            .res 2
@@ -194,6 +195,7 @@ tls_rec_len:            .res 2
 ; during verify.
 .segment "BSS_TAIL"
 tls_rec_buf:            .res 548
+tls_rec_buf_end:
 .segment "BSS"
 
 ; AEAD nonce construction
