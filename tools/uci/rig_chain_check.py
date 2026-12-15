@@ -25,10 +25,10 @@ damages it; every scenario ends with a follow-up fetch that must complete a
 handshake, which proves the P-256 slot was restored, and reads the
 `p384_verifier_slot` latch):
 
-  first-use        empty store. Expect CHAIN OK LETSENCRYPT YE1 for en.wikipedia.org,
-                   LETSENCRYPT YE2 for lwn.net, browserleaks.com (P-384 anchors: slot swap) and CHAIN OK
+  first-use        empty store. Expect CHAIN OK LETSENCRYPT YE2 for lwn.net,
+                   LETSENCRYPT YE1 for en.wikipedia.org, browserleaks.com (P-384 anchors: slot swap) and CHAIN OK
                    SECTIGO E36 for github.com (P-256 anchor: no swap). Any other host
-                   (letsencrypt.org at capture time) expects the NOT CHECKED prompt
+                   (letsencrypt.org at 2026-12-14) expects the NOT CHECKED prompt
                    "CA NOT VERIFIED nn" (nn = the reason, hex; recorded as p384_reason) then
                    "TRUST THIS KEY? Y/N", answered by --answer (default n). A CHAIN FAIL nn
                    on first use prints KEY NOT RECORDED and asks "CONTINUE UNPINNED? Y/N",
@@ -88,7 +88,7 @@ TIMING: every time is when a screen poll first SAW the text, so it is late by up
 one poll gap; the largest gap seen is reported as the uncertainty.
 
 A clock this rig set is read back at the end; one that did not keep running (the Ultimate's SNTP
-client resyncing the RTC mid-run) makes the whole run INCONCLUSIVE (78), whatever the checks said.
+client resyncing the RTC mid-run) makes the run INCONCLUSIVE (78) when it would otherwise exit 0; a failed check still exits 1.
 
 Exit: 0 pass, 1 a check failed, 2 could not run, 3 lock timeout, 4 device
 prep/preflight/load refused, 78 inconclusive (a listed host's issuer rotated).
@@ -687,10 +687,82 @@ def clock_restore(client, clk, prg, clock, inconclusive) -> None:
           f"({err:+.0f} s from host) {'ok' if ok else 'FAILED'}")
 
 
+def write_result(run, out) -> None:
+    """result.json as the run stands now. A write that fails is a failure of the run."""
+    try:
+        (out / "result.json").write_text(json.dumps(
+            {"passed": run.passed, "failed": run.failed, "inconclusive": run.inconclusive,
+             "notes": run.notes, "fetches": run.fetches}, indent=1, default=str))
+    except Exception as exc:                          # noqa: BLE001
+        print(f"WARNING: result.json: {exc}")
+        run.failed.append(f"result.json not written: {exc!r}")
+
+
+def wind_down(client, uci_on, before, run, out, clk, prg, clock, store, teardown):
+    """End of run, under the lock: clean the store, put the clock and the device config back
+    (`teardown` = disable_uci, between the two). Each step runs whatever an earlier one raised.
+    A step that could not put the shared device back is a FAILURE of the run (run.failed), never
+    just a warning. The caller releases the lock in its own `finally` (the #234 guard reads it
+    there). Nothing before the restores can raise out of here: the latch read (it must come first,
+    the clock restore resets the C64) and the result writes record a failure instead; the final
+    result.json is written last, so it agrees with the exit code. Returns the store cleanup result."""
+    if run is not None:
+        try:
+            run.notes["latch_end"] = run.r8("p384_verifier_slot")
+            run.notes["read_retries"] = cs.ReadRetries.count
+            print(f"read retries (transient REST read failures survived): {cs.ReadRetries.count}")
+        except Exception as exc:                      # noqa: BLE001
+            print(f"WARNING: latch read: {exc}")
+            run.failed.append(f"the verifier-slot latch could not be read at the end: {exc!r}")
+        write_result(run, out)
+        print(f"\nartifacts: {out}")
+    cleanup = clean_up(store)
+    print(cleanup[1])
+    if clk is not None and clock.get("changed"):
+        try:
+            clock_restore(client, clk, prg, clock, run.inconclusive if run is not None else [])
+        except Exception as exc:                      # noqa: BLE001
+            clock["restore"] = {"ok": False, "error": repr(exc)}
+            print(f"CLOCK RESTORE FAILED: {exc!r}", file=sys.stderr)
+        if run is not None:
+            run.notes["clock"] = clock
+            if not clock["restore"]["ok"]:
+                run.failed.append("device clock not restored (within 60 s of the host)")
+    if client is not None:
+        try:
+            if uci_on:
+                teardown()
+        except Exception as exc:                      # noqa: BLE001
+            print(f"WARNING: teardown: {exc}")
+            if run is not None:
+                run.failed.append(f"teardown raised, the UCI interface may be left on: {exc!r}")
+        if before is not None:
+            try:
+                ok, restore = restore_device_state(client, before)
+                if run is not None:
+                    run.notes["device_restore"] = restore
+                if not ok and run is not None:
+                    run.failed.append("device config not restored to the lock-time state")
+            except Exception as exc:                  # noqa: BLE001
+                print(f"WARNING: restore: {exc}")
+                if run is not None:
+                    run.failed.append(f"device config restore raised, the device may be left changed: {exc!r}")
+    if run is not None:
+        write_result(run, out)
+    return cleanup
+
+
+def exit_code(run, cleanup) -> int:
+    """The run's exit code: the checks' verdict, the store cleanup, then INCONCLUSIVE (78) only
+    for a run that would otherwise exit 0."""
+    rc = final_exit(verdict(run.passed, len(run.failed), certifies=CERTIFIES), cleanup)
+    return cm.decide_exit(rc, len(run.failed), len(run.inconclusive), EXIT_INCONCLUSIVE)
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("scenario", choices=SCENARIOS)
-    ap.add_argument("--host", default=os.environ.get("TARGET_HOST", "en.wikipedia.org"))
+    ap.add_argument("--host", default=os.environ.get("TARGET_HOST", "lwn.net"))
     ap.add_argument("--path", default=os.environ.get("TARGET_PATH", "/"))
     ap.add_argument("--answer", choices=("y", "n"), default=None)
     ap.add_argument("--unpinned", choices=("y", "n"), default="n",
@@ -859,47 +931,11 @@ def main() -> int:
                 client.read_mem, L["net_tcp_state"],
                 tls_addrs=(L["tls_state"], L["tls_reached_connected"]),
                 nudge=lambda: client.send_text("Q", finish_with_return=False))
-        if run is not None:
-            run.notes["latch_end"] = run.r8("p384_verifier_slot")
-            run.notes["read_retries"] = cs.ReadRetries.count
-            print(f"read retries (transient REST read failures survived): {cs.ReadRetries.count}")
-            (out / "result.json").write_text(json.dumps(
-                {"passed": run.passed, "failed": run.failed, "inconclusive": run.inconclusive,
-                 "notes": run.notes, "fetches": run.fetches}, indent=1, default=str))
-            print(f"\nartifacts: {out}")
-        cleanup = clean_up(store)
-        print(cleanup[1])
-        if clk is not None and clock.get("changed"):
-            try:
-                clock_restore(client, clk, prg, clock, run.inconclusive if run is not None else [])
-            except Exception as exc:                      # noqa: BLE001
-                clock["restore"] = {"ok": False, "error": repr(exc)}
-                print(f"CLOCK RESTORE FAILED: {exc!r}", file=sys.stderr)
-            if run is not None:
-                run.notes["clock"] = clock
-                if not clock["restore"]["ok"]:
-                    run.failed.append("device clock not restored (within 60 s of the host)")
-            elif not clock["restore"]["ok"]:
-                clock_rc = 6
-        if client is not None:
-            try:
-                if uci_on:
-                    disable_uci(client)
-            except Exception as exc:                      # noqa: BLE001
-                print(f"WARNING: teardown: {exc}")
-            if before is not None:
-                try:
-                    ok, restore = restore_device_state(client, before)
-                    if run is not None:
-                        run.notes["device_restore"] = restore
-                        (out / "result.json").write_text(json.dumps(
-                            {"passed": run.passed, "failed": run.failed, "inconclusive": run.inconclusive,
-                             "notes": run.notes, "fetches": run.fetches}, indent=1, default=str))
-                    if not ok and run is not None:
-                        run.failed.append("device config not restored to the lock-time state")
-                except Exception as exc:                  # noqa: BLE001
-                    print(f"WARNING: restore: {exc}")
-        lock.release()
+        try:
+            cleanup = wind_down(client, uci_on, before, run, out, clk, prg, clock, store,
+                                lambda: disable_uci(client))
+        finally:
+            lock.release()
     for f in run.fetches:
         d = f["durations"]
         print(f"SUMMARY clock={clock.get('mode')} device_clock={f.get('device_clock_before_run')} "
@@ -909,8 +945,7 @@ def main() -> int:
               f"verdict={f['verdict_text']!r} handshake+GET={d['handshake_get']}s check={d['check']}s "
               f"total={d['total']}s +-{f['poll_gap_max_s']}s")
     print(f"\n{run.passed} passed, {len(run.failed)} failed, {len(run.inconclusive)} inconclusive")
-    rc = final_exit(verdict(run.passed, len(run.failed), certifies=CERTIFIES), cleanup)
-    return cm.decide_exit(rc, len(run.failed), len(run.inconclusive), EXIT_INCONCLUSIVE)
+    return exit_code(run, cleanup)
 
 
 if __name__ == "__main__":

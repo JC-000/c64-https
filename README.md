@@ -246,11 +246,11 @@ otherwise, and nothing here said it before:
   When the client is about to record a key (the first fetch of a host, or a key
   change you accept), it checks, after the connection is closed, that the
   leaf certificate the server presented was signed by a CA key built into the
-  verifier file `VERIFIERS-<product>-<version>.BIN` (`ONCHIP` or `COMB`; it goes
-  in `/USB1/C64-HTTPS/`, next to the store, and is built with the image) and is
+  verifier file `VERIFIERS-<product>-<version>.BIN` (`ONCHIP` or `COMB`; it ships
+  beside the `.d64`, not on it: copy it to `/USB1/C64-HTTPS/`, next to the store) and is
   inside its dates. The anchors are Let's Encrypt's YE1, YE2 and YE3 (P-384; YE3 issues
   nothing today and is untested against a real YE3 certificate) and Sectigo DV
-  E36 (P-256). It prints one of three outcomes:
+  E36 (P-256). en.wikipedia.org (issuer YE1) gives `CHAIN OK LETSENCRYPT YE1`. It prints one of three outcomes:
   - `CHAIN OK <CA>`: the key is recorded and the response is shown. If the
     Ultimate's clock was not set, ` CLOCK NOT SET` follows: with no usable clock
     (none, an unreadable one, or one earlier than the image's build date) the
@@ -258,9 +258,9 @@ otherwise, and nothing here said it before:
     certificate that expired before this image was built is `CHAIN FAIL 09`),
     but `notBefore` is not tested and a certificate that expires after the build
     date passes whatever the real date is.
-  - `CHAIN FAIL <nn>`: the key is **not** recorded and the response is never
-    shown (`KEY NOT RECORDED`). The client sets the response's length to zero
-    and its first byte to NUL; the rest of the buffer is not cleared, but a
+  - `CHAIN FAIL <nn>`: the key is **not** recorded and that attempt's response is never
+    shown (`KEY NOT RECORDED`). When nothing follows (no `Y`) the client sets the
+    response's length to zero and its first byte to NUL; the rest of the buffer is not cleared, but a
     later fetch prints only up to its own length. `nn` is a hex reason code:
     the certificate does not parse, does not carry the key it was presented with, a pinned CA's
     signature on it is wrong, or it is outside its dates. The ones a user can
