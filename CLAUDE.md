@@ -135,7 +135,7 @@ SHA-256s (`p384_vf_table`, `src/p384/verifiers.s`, in `TRUST_HOOK_CODE`, never i
 floats. Pass 1 uses a same-size placeholder under `build/p384/pass1/` (deleted on success; never the final PRG
 name); the final PRG is the only `build/c64-https.prg` and it is removed if any check fails. Writes
 `build/p384/VERIFIERS-<ONCHIP|COMB>-<VERIFIERS_VERSION>.BIN` = ring | anchor extent | P-256 pristine slot (onchip) | P-384 slot
-image (the PRG's `p384_vf_table` has four records: ring, P-256, P-384, extent); `make verifiers` re-checks it. `VERIFIERS_VERSION` (default 0.6.1, in the flags stamp) is the only version
+image (the PRG's `p384_vf_table` has four records: ring, P-256, P-384, extent); `make verifiers` re-checks it. `VERIFIERS_VERSION` (default 0.7.0, in the flags stamp) is the only version
 string in the tree. The ring's build date is `P384_BUILD_DATE=YYYYMMDD`, else HEAD's commit date (needs git; outside a checkout the build fails loudly and says to set it). The effective date rides `build/flags.stamp` on these two products only: a new date relinks without `make clean`.
 `p384_verifier_slot` (`src/p384_chain.s`, initialised data: a reloaded PRG is P256; boot and `Q` never reset it) is
 what the slot holds; anything but P256 makes `ecdsa_verify` return C=1 without entering the slot, `do_https_get`

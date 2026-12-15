@@ -71,7 +71,7 @@ STUBDIR = os.path.join(ROOT, "tools", "p384_driver_test")
 _pq.LABELS = pathlib.Path(os.path.join(BUILD, "labels.txt"))
 tm.LABELS_PATH = os.path.join(BUILD, "labels.txt")
 PRODUCTS = tm.PRODUCTS
-VERSION = "0.6.1"
+VERSION = "0.7.0"
 
 P256, EMPTY, P384L = 0xA5, 0x00, 0x5A
 PV_NONE, PV_OK, PV_FAIL, PV_NC = 0, 1, 2, 3
