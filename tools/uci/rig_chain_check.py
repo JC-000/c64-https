@@ -25,8 +25,8 @@ damages it; every scenario ends with a follow-up fetch that must complete a
 handshake, which proves the P-256 slot was restored, and reads the
 `p384_verifier_slot` latch):
 
-  first-use        empty store. Expect CHAIN OK LETSENCRYPT YE2 for en.wikipedia.org,
-                   lwn.net, browserleaks.com (P-384 anchor: slot swap) and CHAIN OK
+  first-use        empty store. Expect CHAIN OK LETSENCRYPT YE1 for en.wikipedia.org,
+                   LETSENCRYPT YE2 for lwn.net, browserleaks.com (P-384 anchors: slot swap) and CHAIN OK
                    SECTIGO E36 for github.com (P-256 anchor: no swap). Any other host
                    (letsencrypt.org at capture time) expects the NOT CHECKED prompt
                    "CA NOT VERIFIED nn" (nn = the reason, hex; recorded as p384_reason) then
@@ -158,13 +158,13 @@ NEEDED = ("p384_chain_check", "p384_vf_name", "p384_verifier_slot", "p384_verdic
 
 #: host -> the anchor its verdict names at capture time (issuers rotate)
 EXPECT_ANCHOR = {
-    "en.wikipedia.org": "LETSENCRYPT YE2",
+    "en.wikipedia.org": "LETSENCRYPT YE1",
     "lwn.net": "LETSENCRYPT YE2",
     "browserleaks.com": "LETSENCRYPT YE2",
     "github.com": "SECTIGO E36",
 }
 PR_NAMES = {0x60: "no file", 0x61: "io", 0x62: "ring hash", 0x63: "p256 hash", 0x64: "p384 hash",
-            0x65: "slot", 0x66: "not checked (name)", 0x67: "no stash", 0x70: "verify"}
+            0x65: "slot", 0x66: "not checked (name)", 0x67: "no stash", 0x68: "anchor extent hash", 0x70: "verify"}
 VSLOT_P256 = 0xA5
 SCENARIOS = ("first-use", "second-use", "key-change", "key-change-downgrade", "key-change-local",
              "no-file", "bad-file")

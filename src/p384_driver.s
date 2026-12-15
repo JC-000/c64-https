@@ -85,12 +85,15 @@ PR_RING_HASH    = $62           ; ring image != its compiled SHA-256
 PR_P256_HASH    = $63           ; pristine P-256 image != its compiled SHA-256
 PR_P384_HASH    = $64           ; P-384 slot image != its compiled SHA-256
 PR_SLOT         = $65           ; the slot does not hold the P-256 verifier
+PR_ANCH_HASH    = $68           ; anchor extent != its compiled SHA-256 (or unreadable: PR_IO)
 PR_NOSTASH      = $67           ; comb: no hashed pristine copy in the REU
 PR_VERIFY       = $70           ; signature did not verify
 
 REC_RING        = 0             ; table records, 36 B each (src/p384/verifiers.s)
 REC_P256        = 36
 REC_P384        = 72
+REC_ANCH        = 108           ; the anchor extent (4th record; file order differs)
+ANCH_DST        = $A000         ; tls_rec_buf: dead after the session (cfg/p384-ring.cfg EXT)
 
 SCRATCH         = $A000         ; tls_rec_buf: dead after the session
 PART            = 512           ; streamed part
@@ -200,6 +203,12 @@ p384_body:
         ldx #REC_RING
         lda #<$C000
         ldy #>$C000
+        jsr p_load
+        bcc :+
+        jmp p_nc                ; A = reason
+:       ldx #REC_ANCH           ; the anchor extent, hashed in place BEFORE phase A reads
+        lda #<ANCH_DST          ;  a byte of it (never falls back to in-ring data)
+        ldy #>ANCH_DST
         jsr p_load
         bcc :+
         jmp p_nc                ; A = reason
@@ -470,6 +479,9 @@ p_hbad: ldx p384_rec            ; PR_RING_HASH + record index
         cpx #REC_P256
         beq @r
         lda #PR_P384_HASH
+        cpx #REC_P384
+        beq @r
+        lda #PR_ANCH_HASH
 @r:     sec
         rts
 p_io:   lda #PR_IO
@@ -675,12 +687,16 @@ p_name_msg:     .byte "CERTIFICATE NOT FOR THIS HOST", $0d, 0
 p_checking_msg: .byte "CHECKING CERTIFICATE (UP TO 2 MIN)", $0d, 0
 ; the ring's anchors in its table order (tools/integration/build_p384_ring.sh);
 ; tools/test_p384_policy.py pins the count and the order against the ring's
-P_ANCHORS = 2
-p_anchor_off:   .byte 0, p_anchor1 - p_anchor_names
+P_ANCHORS = 4
+p_anchor_off:   .byte 0, p_anchor1 - p_anchor_names, p_anchor2 - p_anchor_names, p_anchor3 - p_anchor_names
 p_anchor_names:
         .byte "LETSENCRYPT YE2", 0
 p_anchor1:
         .byte "SECTIGO E36", 0
+p_anchor2:
+        .byte "LETSENCRYPT YE1", 0
+p_anchor3:
+        .byte "LETSENCRYPT YE3", 0
 
 ; Initialised data (PRG bytes, not BSS) in NET_CODE beside the slot latch: they
 ; describe the machine, not the session, so boot and 'Q' leave them alone.

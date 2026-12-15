@@ -14,6 +14,8 @@ import re
 import sys
 
 IFACE = 0xCEC0
+EXT_LOAD = 0xA000       # the anchor extent's address (cfg/p384-ring.cfg EXT): tls_rec_buf
+EXT_MAX = 548
 
 
 def sha(b):
@@ -51,7 +53,11 @@ def main():
         end = 0xC000 + len(img)
         assert end <= IFACE, "ring image runs into the interface block"
         anchors_len = (s["RING_RODATA"][0] + s["RING_RODATA"][1]) - lb["anchors"]
+        efn = fn.replace("p384-ring", "p384-anchors")
+        ext = open(os.path.join(out, efn), "rb").read()
+        assert 0 < len(ext) <= EXT_MAX, "anchor extent is %d B, the window is %d" % (len(ext), EXT_MAX)
         d = {
+            "extent": {"file": efn, "load": EXT_LOAD, "length": len(ext), "sha256": sha(ext)},
             "file": fn, "length": len(img), "sha256": sha(img), "end": end - 1, "free": IFACE - end,
             "breakdown": {
                 "module (MUL_CODE + P-384 rodata)": modb,
@@ -78,6 +84,9 @@ def main():
         d = info["images"][v]
         print("ring %-4s %5d B at $C000-$%04X, free %d to $CEC0, entry $%04X, sha256 %s" % (
             v, d["length"], d["end"], d["free"], d["symbols"]["ring_phase_a"], d["sha256"][:16]))
+    e = info["images"]["prod"]["extent"]
+    print("anchor extent %d B at $%04X-$%04X (window %d), sha256 %s" % (
+        e["length"], e["load"], e["load"] + e["length"] - 1, EXT_MAX, e["sha256"][:16]))
     for k, v in info["images"]["prod"]["breakdown"].items():
         print("   %-55s %5d" % (k, v))
 

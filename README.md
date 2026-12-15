@@ -248,7 +248,8 @@ otherwise, and nothing here said it before:
   leaf certificate the server presented was signed by a CA key built into the
   verifier file `VERIFIERS-<product>-<version>.BIN` (`ONCHIP` or `COMB`; it goes
   in `/USB1/C64-HTTPS/`, next to the store, and is built with the image) and is
-  inside its dates. The anchors are Let's Encrypt's YE2 (P-384) and Sectigo DV
+  inside its dates. The anchors are Let's Encrypt's YE1, YE2 and YE3 (P-384; YE3 issues
+  nothing today and is untested against a real YE3 certificate) and Sectigo DV
   E36 (P-256). It prints one of three outcomes:
   - `CHAIN OK <CA>`: the key is recorded and the response is shown. If the
     Ultimate's clock was not set, ` CLOCK NOT SET` follows: with no usable clock
@@ -273,13 +274,13 @@ otherwise, and nothing here said it before:
     nothing; `Y` fetches once with no key check, under the UNPINNED banner, shows only that
     fetch's response and records nothing. That is the way through a wrong clock
     (`09`/`0A`) or a certificate this strict parser rejects. An issuer that is not one of
-    the two anchors, or a missing or bad verifier file, is `CA NOT VERIFIED`
+    the anchors, or a missing or bad verifier file, is `CA NOT VERIFIED`
     (below) and gets the ordinary `TRUST THIS KEY? Y/N` question. (A key *change* that
     fails still offers `CONTINUE UNPINNED? Y/N`, which fetches once without
     any key check and records nothing.)
   - `CA NOT VERIFIED <nn>` followed by `TRUST THIS KEY? Y/N`: the issuer is not
-    one of the two anchors (`42`), the verifier file is missing (`60`),
-    unreadable (`61`) or does not match the image (`62`, `65`, `67`), or the
+    one of the anchors (`42`), the verifier file is missing (`60`),
+    unreadable (`61`) or does not match the image (`62`, `65`, `67`, `68`), or the
     handshake kept no certificate to check (`41`). Only `Y` records the key and
     shows the response; RETURN or any other key is `N`. The key is then
     recorded **without** the CA-verified flag. A missing verifier file therefore
