@@ -28,7 +28,7 @@ It replaces every earlier release; see its release notes
 native images changed (the SHA-256 library swap, the trust-store folder, the
 `SERVER CLOSED CONNECTION` line), and the two UCI images gained the post-session
 certificate check (P-384 and P-256 anchors), which needs the `VERIFIERS-<ONCHIP|COMB>-0.7.0.BIN`
-file (new in this release, shipped beside the `.d64` files) (see the verifier-file bullet under
+file, new in this release and shipped beside the `.d64` files (see the verifier-file bullet under
 ["What this client does NOT authenticate"](#what-this-client-does-not-authenticate)).
 Every build is prebuilt, as a `.prg` and as a bootable `.d64`.
 No assembler, no cc65, no Python packages, no build step. `MANIFEST.txt` in
@@ -299,8 +299,8 @@ otherwise, and nothing here said it before:
 
   On a **key change** the same check runs on the new key's certificate and the
   result is part of the accept question: `NEW KEY IS CA-SIGNED. ACCEPT? Y/N`
-  after `CHAIN OK <CA>`, `CA NOT VERIFIED <nn>` then `ACCEPT? Y/N`, and no question at all
-  after `CHAIN FAIL <nn>` or `CERTIFICATE NOT FOR THIS HOST`. The default is `N`.
+  after `CHAIN OK <CA>`, `CA NOT VERIFIED <nn>` then `ACCEPT? Y/N`, and no accept question
+  after `CHAIN FAIL <nn>` or `CERTIFICATE NOT FOR THIS HOST` (nor after `PREVIOUS KEY WAS CA-VERIFIED`); `CONTINUE UNPINNED? Y/N` follows in those three cases. The default is `N`.
   A key change stops the connection before the server proves it holds the key,
   so `CHAIN OK` there means only that a CA-signed certificate for this host
   carries that key; accepting arms the next fetch, which must then pass the
@@ -319,7 +319,7 @@ otherwise, and nothing here said it before:
   and 92 s on `uci-comb` at 48 MHz (U64E), 72 s and 69 s at 64 MHz (C64
   Ultimate), and about 71 minutes at 1 MHz (on-chip, against a local listener
   presenting the same leaf); a P-256 CA takes 13 to 29 s at turbo. The
-  on-screen `CHECKING CERTIFICATE (UP TO 2 MIN)` and the dark-grey border appear for a P-384 CA only (a P-256 CA gives a blank screen and no message), and the 2 minutes are an estimate. A certificate outside its dates is
+  on-screen `CHECKING CERTIFICATE (UP TO 2 MIN)` appear for a P-384 CA only: the line is printed and the screen is blanked at once, so you see a solid dark-grey screen for the duration, not readable text (a P-256 CA gives a blank screen and no message). The 2 minutes are an estimate. A certificate outside its dates is
   refused in under a second, before the signature is checked; the dates are
   compared with the date the Ultimate reports, which is its local time. **Not covered:** revocation, the chain
   from an intermediate to a root, and the request already sent (it went out
