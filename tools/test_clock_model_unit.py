@@ -197,6 +197,95 @@ def test_clock_restore_reports_a_moved_clock():
     assert clock["held"] is True and inc == []
 
 
+def _wind(*, restore=None, disable=None, clock_restore=None, changed=False, uci_on=True, before=True,
+          failed=(), inconclusive=()):
+    """rig_chain_check.wind_down with the device, the clock and the store faked."""
+    import tempfile
+    import rig_chain_check as rig
+    seen = {}
+    rig.clean_up = lambda store: (0, "cleanup: nothing")
+    disable = disable or (lambda c: None)
+    rig.restore_device_state = restore or (lambda c, b: (True, {}))
+
+    def cr(client, clk, prg, clock, inc):
+        seen["inc"] = inc
+        clock["restore"] = {"ok": True}
+        (clock_restore or (lambda inc: None))(inc)
+    rig.clock_restore = cr
+    run = rig.Run(None, {}, "sha")
+    run.failed.extend(failed)
+    run.inconclusive.extend(inconclusive)
+    clock = {"changed": changed}
+    out = Path(tempfile.mkdtemp())
+    cleanup = rig.wind_down(object(), uci_on, {"b": 1} if before else None, run, out, object() if changed else None,
+                            b"", clock, None, lambda: disable(None))
+    return run, None, seen, cleanup
+
+
+def _boom(*a):
+    raise RuntimeError("device did not answer")
+
+
+def test_wind_down_clean_run():
+    run, _, _, cleanup = _wind()
+    assert run.failed == [] and cleanup == (0, "cleanup: nothing")
+
+
+def test_wind_down_a_raising_restore_is_a_failure():
+    run, _, _, _ = _wind(restore=_boom)
+    assert any("restore raised" in f for f in run.failed)
+
+
+def test_wind_down_a_raising_teardown_is_a_failure_and_the_restore_still_runs():
+    calls = []
+    run, _, _, _ = _wind(disable=_boom, restore=lambda c, b: (calls.append(1), (True, {}))[1])
+    assert any("teardown raised" in f for f in run.failed) and calls == [1]
+
+
+def test_main_releases_the_lock_in_a_finally_around_wind_down():
+    import ast
+    import inspect
+    import rig_chain_check as rig
+    main = ast.parse(inspect.getsource(rig.main)).body[0]
+    ok = False
+    for tr in ast.walk(main):
+        if isinstance(tr, ast.Try) and any(isinstance(n, ast.Call) and getattr(n.func, "attr", "") == "release"
+                                           for f in tr.finalbody for n in ast.walk(f)):
+            body = "\n".join(ast.unparse(x) for x in tr.body)
+            ok = ok or "wind_down(" in body
+    assert ok, "wind_down must sit in a try whose finally releases the lock"
+
+
+def test_wind_down_a_refused_restore_is_a_failure():
+    run, _, _, _ = _wind(restore=lambda c, b: (False, {}))
+    assert any("not restored" in f for f in run.failed)
+
+
+def test_wind_down_hands_clock_restore_the_runs_own_inconclusive_list():
+    run, _, seen, _ = _wind(changed=True, clock_restore=lambda inc: inc.append("moved"))
+    assert seen["inc"] is run.inconclusive and run.inconclusive == ["moved"]
+
+
+def test_exit_code_wiring():
+    import rig_chain_check as rig
+    ok, bad = (0, "ok"), (1, "cleanup failed")
+    mk = lambda failed, inc: type("R", (), {"passed": 3, "failed": ["x"] * failed, "inconclusive": ["i"] * inc})()  # noqa: E731
+    assert rig.exit_code(mk(0, 0), ok) == 0
+    assert rig.exit_code(mk(0, 1), ok) == 78          # nothing failed: INCONCLUSIVE
+    assert rig.exit_code(mk(1, 1), ok) == 1           # a failure outranks it
+    assert rig.exit_code(mk(0, 0), bad) == 1          # a failed cleanup is a failure
+    assert rig.exit_code(mk(0, 1), bad) == 1          # ... and outranks INCONCLUSIVE
+    assert rig.exit_code(mk(2, 0), ok) == 1
+
+
+def test_main_ends_with_exit_code_of_the_run():
+    import ast
+    import inspect
+    import rig_chain_check as rig
+    last = ast.parse(inspect.getsource(rig.main)).body[0].body[-1]
+    assert isinstance(last, ast.Return) and ast.unparse(last.value) == "exit_code(run, cleanup)"
+
+
 if __name__ == "__main__":
     ran = 0
     for name, fn in sorted(globals().items()):

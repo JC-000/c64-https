@@ -679,6 +679,56 @@ def clock_restore(client, clk, prg, clock, inconclusive) -> None:
           f"({err:+.0f} s from host) {'ok' if ok else 'FAILED'}")
 
 
+def wind_down(client, uci_on, before, run, out, clk, prg, clock, store, teardown):
+    """End of run, under the lock: clean the store, put the clock and the device config back
+    (`teardown` = disable_uci, between the two). Each step runs whatever an earlier one raised.
+    A step that could not put the shared device back is a FAILURE of the run (run.failed), never
+    just a warning. The caller releases the lock in its own `finally` (the #234 guard reads it
+    there). Returns the store cleanup result."""
+    cleanup = clean_up(store)
+    print(cleanup[1])
+    if clk is not None and clock.get("changed"):
+        try:
+            clock_restore(client, clk, prg, clock, run.inconclusive if run is not None else [])
+        except Exception as exc:                      # noqa: BLE001
+            clock["restore"] = {"ok": False, "error": repr(exc)}
+            print(f"CLOCK RESTORE FAILED: {exc!r}", file=sys.stderr)
+        if run is not None:
+            run.notes["clock"] = clock
+            if not clock["restore"]["ok"]:
+                run.failed.append("device clock not restored (within 60 s of the host)")
+    if client is not None:
+        try:
+            if uci_on:
+                teardown()
+        except Exception as exc:                      # noqa: BLE001
+            print(f"WARNING: teardown: {exc}")
+            if run is not None:
+                run.failed.append(f"teardown raised, the UCI interface may be left on: {exc!r}")
+        if before is not None:
+            try:
+                ok, restore = restore_device_state(client, before)
+                if run is not None:
+                    run.notes["device_restore"] = restore
+                    (out / "result.json").write_text(json.dumps(
+                        {"passed": run.passed, "failed": run.failed, "inconclusive": run.inconclusive,
+                         "notes": run.notes, "fetches": run.fetches}, indent=1, default=str))
+                if not ok and run is not None:
+                    run.failed.append("device config not restored to the lock-time state")
+            except Exception as exc:                  # noqa: BLE001
+                print(f"WARNING: restore: {exc}")
+                if run is not None:
+                    run.failed.append(f"device config restore raised, the device may be left changed: {exc!r}")
+    return cleanup
+
+
+def exit_code(run, cleanup) -> int:
+    """The run's exit code: the checks' verdict, the store cleanup, then INCONCLUSIVE (78) only
+    for a run that would otherwise exit 0."""
+    rc = final_exit(verdict(run.passed, len(run.failed), certifies=CERTIFIES), cleanup)
+    return cm.decide_exit(rc, len(run.failed), len(run.inconclusive), EXIT_INCONCLUSIVE)
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("scenario", choices=SCENARIOS)
@@ -859,39 +909,11 @@ def main() -> int:
                 {"passed": run.passed, "failed": run.failed, "inconclusive": run.inconclusive,
                  "notes": run.notes, "fetches": run.fetches}, indent=1, default=str))
             print(f"\nartifacts: {out}")
-        cleanup = clean_up(store)
-        print(cleanup[1])
-        if clk is not None and clock.get("changed"):
-            try:
-                clock_restore(client, clk, prg, clock, run.inconclusive if run is not None else [])
-            except Exception as exc:                      # noqa: BLE001
-                clock["restore"] = {"ok": False, "error": repr(exc)}
-                print(f"CLOCK RESTORE FAILED: {exc!r}", file=sys.stderr)
-            if run is not None:
-                run.notes["clock"] = clock
-                if not clock["restore"]["ok"]:
-                    run.failed.append("device clock not restored (within 60 s of the host)")
-            elif not clock["restore"]["ok"]:
-                clock_rc = 6
-        if client is not None:
-            try:
-                if uci_on:
-                    disable_uci(client)
-            except Exception as exc:                      # noqa: BLE001
-                print(f"WARNING: teardown: {exc}")
-            if before is not None:
-                try:
-                    ok, restore = restore_device_state(client, before)
-                    if run is not None:
-                        run.notes["device_restore"] = restore
-                        (out / "result.json").write_text(json.dumps(
-                            {"passed": run.passed, "failed": run.failed, "inconclusive": run.inconclusive,
-                             "notes": run.notes, "fetches": run.fetches}, indent=1, default=str))
-                    if not ok and run is not None:
-                        run.failed.append("device config not restored to the lock-time state")
-                except Exception as exc:                  # noqa: BLE001
-                    print(f"WARNING: restore: {exc}")
-        lock.release()
+        try:
+            cleanup = wind_down(client, uci_on, before, run, out, clk, prg, clock, store,
+                                lambda: disable_uci(client))
+        finally:
+            lock.release()
     for f in run.fetches:
         d = f["durations"]
         print(f"SUMMARY clock={clock.get('mode')} device_clock={f.get('device_clock_before_run')} "
@@ -901,8 +923,7 @@ def main() -> int:
               f"verdict={f['verdict_text']!r} handshake+GET={d['handshake_get']}s check={d['check']}s "
               f"total={d['total']}s +-{f['poll_gap_max_s']}s")
     print(f"\n{run.passed} passed, {len(run.failed)} failed, {len(run.inconclusive)} inconclusive")
-    rc = final_exit(verdict(run.passed, len(run.failed), certifies=CERTIFIES), cleanup)
-    return cm.decide_exit(rc, len(run.failed), len(run.inconclusive), EXIT_INCONCLUSIVE)
+    return exit_code(run, cleanup)
 
 
 if __name__ == "__main__":
