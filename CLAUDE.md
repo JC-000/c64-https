@@ -551,7 +551,7 @@ stdout.
   rig_chain_check.py                        — P-384 chain check through the menu, wall
                                               times; `--clock` sets the device clock
                                               (UCI DOS SET_TIME; restored at exit;
-                                              a clock that does not hold = exit 78);
+                                              a clock that does not hold = 78, only if nothing failed: else 1);
                                               `--unpinned y|n` answers CONTINUE UNPINNED?
   rig_https_bad_finished.py                 — forged server Finished must abort
                                               (`FINISHED_MODE=good` control first)

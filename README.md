@@ -260,8 +260,8 @@ otherwise, and nothing here said it before:
     but `notBefore` is not tested and a certificate that expires after the build
     date passes whatever the real date is.
   - `CHAIN FAIL <nn>`: the key is **not** recorded and that attempt's response is never
-    shown (`KEY NOT RECORDED`). The client sets the response's length to zero
-    and its first byte to NUL; the rest of the buffer is not cleared, but a
+    shown (`KEY NOT RECORDED`). When nothing follows (no `Y`) the client sets the
+    response's length to zero and its first byte to NUL; the rest of the buffer is not cleared, but a
     later fetch prints only up to its own length. `nn` is a hex reason code:
     the certificate does not parse, does not carry the key it was presented with, a pinned CA's
     signature on it is wrong, or it is outside its dates. The ones a user can
