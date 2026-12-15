@@ -678,12 +678,35 @@ def clock_restore(client, clk, prg, clock, inconclusive) -> None:
           f"({err:+.0f} s from host) {'ok' if ok else 'FAILED'}")
 
 
+def write_result(run, out) -> None:
+    """result.json as the run stands now. A write that fails is a failure of the run."""
+    try:
+        (out / "result.json").write_text(json.dumps(
+            {"passed": run.passed, "failed": run.failed, "inconclusive": run.inconclusive,
+             "notes": run.notes, "fetches": run.fetches}, indent=1, default=str))
+    except Exception as exc:                          # noqa: BLE001
+        print(f"WARNING: result.json: {exc}")
+        run.failed.append(f"result.json not written: {exc!r}")
+
+
 def wind_down(client, uci_on, before, run, out, clk, prg, clock, store, teardown):
     """End of run, under the lock: clean the store, put the clock and the device config back
     (`teardown` = disable_uci, between the two). Each step runs whatever an earlier one raised.
     A step that could not put the shared device back is a FAILURE of the run (run.failed), never
     just a warning. The caller releases the lock in its own `finally` (the #234 guard reads it
-    there). Returns the store cleanup result."""
+    there). Nothing before the restores can raise out of here: the latch read (it must come first,
+    the clock restore resets the C64) and the result writes record a failure instead; the final
+    result.json is written last, so it agrees with the exit code. Returns the store cleanup result."""
+    if run is not None:
+        try:
+            run.notes["latch_end"] = run.r8("p384_verifier_slot")
+            run.notes["read_retries"] = cs.ReadRetries.count
+            print(f"read retries (transient REST read failures survived): {cs.ReadRetries.count}")
+        except Exception as exc:                      # noqa: BLE001
+            print(f"WARNING: latch read: {exc}")
+            run.failed.append(f"the verifier-slot latch could not be read at the end: {exc!r}")
+        write_result(run, out)
+        print(f"\nartifacts: {out}")
     cleanup = clean_up(store)
     print(cleanup[1])
     if clk is not None and clock.get("changed"):
@@ -709,15 +732,14 @@ def wind_down(client, uci_on, before, run, out, clk, prg, clock, store, teardown
                 ok, restore = restore_device_state(client, before)
                 if run is not None:
                     run.notes["device_restore"] = restore
-                    (out / "result.json").write_text(json.dumps(
-                        {"passed": run.passed, "failed": run.failed, "inconclusive": run.inconclusive,
-                         "notes": run.notes, "fetches": run.fetches}, indent=1, default=str))
                 if not ok and run is not None:
                     run.failed.append("device config not restored to the lock-time state")
             except Exception as exc:                  # noqa: BLE001
                 print(f"WARNING: restore: {exc}")
                 if run is not None:
                     run.failed.append(f"device config restore raised, the device may be left changed: {exc!r}")
+    if run is not None:
+        write_result(run, out)
     return cleanup
 
 
@@ -900,14 +922,6 @@ def main() -> int:
                 client.read_mem, L["net_tcp_state"],
                 tls_addrs=(L["tls_state"], L["tls_reached_connected"]),
                 nudge=lambda: client.send_text("Q", finish_with_return=False))
-        if run is not None:
-            run.notes["latch_end"] = run.r8("p384_verifier_slot")
-            run.notes["read_retries"] = cs.ReadRetries.count
-            print(f"read retries (transient REST read failures survived): {cs.ReadRetries.count}")
-            (out / "result.json").write_text(json.dumps(
-                {"passed": run.passed, "failed": run.failed, "inconclusive": run.inconclusive,
-                 "notes": run.notes, "fetches": run.fetches}, indent=1, default=str))
-            print(f"\nartifacts: {out}")
         try:
             cleanup = wind_down(client, uci_on, before, run, out, clk, prg, clock, store,
                                 lambda: disable_uci(client))

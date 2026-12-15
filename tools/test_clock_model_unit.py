@@ -198,27 +198,37 @@ def test_clock_restore_reports_a_moved_clock():
 
 
 def _wind(*, restore=None, disable=None, clock_restore=None, changed=False, uci_on=True, before=True,
-          failed=(), inconclusive=()):
+          failed=(), inconclusive=(), latch=None, out=None, clock_ok=True):
     """rig_chain_check.wind_down with the device, the clock and the store faked."""
     import tempfile
     import rig_chain_check as rig
-    seen = {}
+    saved = {n: getattr(rig, n) for n in ("clean_up", "restore_device_state", "clock_restore")}
+    seen = {"calls": []}
     rig.clean_up = lambda store: (0, "cleanup: nothing")
     disable = disable or (lambda c: None)
-    rig.restore_device_state = restore or (lambda c, b: (True, {}))
+    restore = restore or (lambda c, b: (True, {}))
+    rig.restore_device_state = lambda c, b: (seen["calls"].append("device"), restore(c, b))[1]
 
     def cr(client, clk, prg, clock, inc):
         seen["inc"] = inc
-        clock["restore"] = {"ok": True}
+        seen["calls"].append("clock")
+        clock["restore"] = {"ok": clock_ok}
         (clock_restore or (lambda inc: None))(inc)
     rig.clock_restore = cr
     run = rig.Run(None, {}, "sha")
+    run.r8 = latch or (lambda name: 0xA5)
     run.failed.extend(failed)
     run.inconclusive.extend(inconclusive)
     clock = {"changed": changed}
-    out = Path(tempfile.mkdtemp())
-    cleanup = rig.wind_down(object(), uci_on, {"b": 1} if before else None, run, out, object() if changed else None,
-                            b"", clock, None, lambda: disable(None))
+    out = out or Path(tempfile.mkdtemp())
+    seen["out"] = out
+    try:
+        cleanup = rig.wind_down(object(), uci_on, {"b": 1} if before else None, run, out,
+                                object() if changed else None, b"", clock, None, lambda: disable(None))
+    finally:
+        for n, f in saved.items():
+            setattr(rig, n, f)
+    seen["lock"] = "released"           # main's own finally; wind_down must simply return
     return run, None, seen, cleanup
 
 
@@ -254,6 +264,37 @@ def test_main_releases_the_lock_in_a_finally_around_wind_down():
             body = "\n".join(ast.unparse(x) for x in tr.body)
             ok = ok or "wind_down(" in body
     assert ok, "wind_down must sit in a try whose finally releases the lock"
+
+
+def _result(seen):
+    import json
+    return json.loads((seen["out"] / "result.json").read_text())
+
+
+def test_result_json_agrees_with_a_raising_restore():
+    run, _, seen, _ = _wind(restore=_boom)
+    assert any("restore raised" in f for f in _result(seen)["failed"])
+
+
+def test_result_json_agrees_with_a_refused_restore_and_has_the_device_restore_entry():
+    run, _, seen, _ = _wind(restore=lambda c, b: (False, {"why": "x"}))
+    r = _result(seen)
+    assert any("not restored" in f for f in r["failed"]) and r["notes"]["device_restore"] == {"why": "x"}
+
+
+def test_a_latch_read_that_raises_is_a_failure_and_the_restores_still_run():
+    run, _, seen, _ = _wind(latch=_boom, changed=True)
+    assert any("latch" in f for f in run.failed) and seen["calls"] == ["clock", "device"]
+
+
+def test_a_result_write_that_raises_is_a_failure_and_the_restores_still_run():
+    run, _, seen, _ = _wind(out=Path("/nonexistent-dir/x"), changed=True)
+    assert any("result.json" in f for f in run.failed) and seen["calls"] == ["clock", "device"]
+
+
+def test_a_clock_restore_that_reports_not_ok_is_a_failure():
+    run, _, _, _ = _wind(changed=True, clock_ok=False)
+    assert any("clock not restored" in f for f in run.failed)
 
 
 def test_wind_down_a_refused_restore_is_a_failure():
