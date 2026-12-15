@@ -87,6 +87,27 @@ def restore_ok(device_local: dt.datetime, host_utc: dt.datetime, offset: dt.time
     return abs(clock_error_s(device_local, host_utc, offset)) <= limit_s
 
 
+HOLD_TOLERANCE_S = 120.0
+
+
+def clock_held(set_to: dt.datetime, read_at_end: dt.datetime, elapsed_s: float,
+               tolerance_s: float = HOLD_TOLERANCE_S) -> bool:
+    """Did a clock this run SET keep running from that value? The Ultimate's SNTP client can
+    resync the RTC mid-run; a date case whose clock moved then proves nothing, so the rig
+    reports it INCONCLUSIVE. `elapsed_s` is the host's time between the set and the read."""
+    return abs((read_at_end - (set_to + dt.timedelta(seconds=elapsed_s))).total_seconds()) <= tolerance_s
+
+
+def decide_exit(base_rc: int, failed: int, inconclusive: int, inconclusive_rc: int = 78) -> int:
+    """The rig's exit code. A failure always exits non-zero (the base code, else 1); 78 only when
+    the run would otherwise have exited 0."""
+    if base_rc != 0:
+        return base_rc
+    if failed:
+        return 1
+    return inconclusive_rc if inconclusive else 0
+
+
 def parse_clock_arg(text: str):
     """--clock: 'as-is', 'correct', or an explicit device-local 'YYYY-MM-DD[ HH:MM[:SS]]' (default 12:00)."""
     t = text.strip()

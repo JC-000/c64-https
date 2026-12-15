@@ -749,6 +749,7 @@ https_redial:                   ; trust_post's one-fetch UNPINNED retry
         jsr p384_dial_reset     ; and no stash / verdict of an earlier dial
 .endif
 .endif
+https_dial:                     ; (global: tools/test_p384_policy.py [W] enters here)
         ; --- DNS resolve (UCI: stages the name for TCP_CONNECT) ---
         lda #<tls_hostname
         ldx #>tls_hostname
@@ -890,6 +891,16 @@ https_redial:                   ; trust_post's one-fetch UNPINNED retry
 
         ; --- build HTTP GET request ---
         jsr http_build_get
+.ifdef TRUST_STORE
+        ; The typed path sits in http_resp_buf (https_target_prompt), which the
+        ; response overwrites; https_redial builds the request again. The request
+        ; holds its own copy: point the path at it (http_build_get then copies it
+        ; onto itself, at the same offset 4, and the host is tls_hostname).
+        lda #<(http_req_buf+4)
+        sta http_path_ptr
+        lda #>(http_req_buf+4)
+        sta http_path_ptr+1
+.endif
 
         ; --- send request via TLS ---
         lda #<http_req_buf
@@ -1139,7 +1150,9 @@ ascii_chrout:
 ; The typed path goes into http_resp_buf. Its only reader is http_build_get,
 ; which runs before the first response byte is stored there
 ; (http.s's body_append and http_body_finish's REU fetch-back are its only
-; writers, both in the receive path), and the next GET prompts again.
+; writers, both in the receive path), and the next GET prompts again. A
+; TRUST_STORE redial builds the request a second time, after the response:
+; do_https_get repoints http_path_ptr into http_req_buf by then.
 ;
 ; Its own segment, TARGET_PROMPT_CODE, because the room is in a different
 ; region per cfg: CRYPTO_OVERLAY under c64-https-uci.cfg, LOADER under the

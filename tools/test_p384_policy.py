@@ -26,6 +26,10 @@ scripted keys the policy consumed, and the latch.
                      offers accept only on CHAIN OK (NOT CHECKED: 'PREVIOUS KEY WAS CA-VERIFIED')
   [R] redial state   a redial / dial that fails before its ServerHello does not re-check a
                      consumed stash; the per-dial reset; UNPINNED is never checked
+  [W] the way through the redial's own request: a first-use CHAIN FAIL answered Y, through the
+                     REAL do_https_get tail (https_dial..https_finish..https_redial) with the network and
+                     TLS calls stubbed: the response of the first fetch overwrites http_resp_buf, and the
+                     redial's request is still `GET <typed path>` (byte for byte the first one's)
   [E] error exits    no response -> the typed path is never printed as a body;
                      the border colour is the one the screen had before the check
   [X] combined       (slow, ~13 min of warp per verify) the REAL P-384 module and the real
@@ -34,7 +38,7 @@ scripted keys the policy consumed, and the latch.
                      CHAIN FAIL 70, nothing recorded. Part of the default set (the mutant
                      runs name their letters and never pay for it)
 
-Usage:  python3 tools/test_p384_policy.py [--product onchip|comb|both] [--only F,M,C,A,D,R,E,X]
+Usage:  python3 tools/test_p384_policy.py [--product onchip|comb|both] [--only F,M,C,A,D,R,E,W,X]
 Env:    C64_SKIP_BUILD=1 reuses build/ (one product); P384_TEST_BUILD_DIR points at
         another build dir (mutant runs, tools/mutate_p384_policy.py).
 """
@@ -61,13 +65,16 @@ STORE_BANK = 7
 KEYCODE, KEYIDX, KEYN, KEYOVER, KEYS = 0x0380, 0x03A0, 0x03A1, 0x03A2, 0x03A3   # stub 32 B; idx; count; overrun flag; up to 6 keys
 CLRSCR = 0x03A9                                       # 6 B; $03B0.. is _pq_testlib's
 BK_NONE, BK_PRINT = 0, 1
+SENDS = 0x03AF                   # [W]: the tls_send stub's counter (page 3, between CLRSCR and _pq_testlib's $03B0)
+FIRSTRESP, SECONDRESP = b"FIRSTRESPONSEBODYXXX", b"BODYTEXT"
 HOST = "en.wikipedia.org"
 OTHER_SPKI = bytes([0x5A]) * 32
 Y, N, RET, OTHER = 0x59, 0x4E, 0x0D, 0x58          # PETSCII Y, N, RETURN, X
 
 NEEDED = ["https_finish", "trust_pre", "trust_post", "show_body_gated", "http_resp_buf", "p384_body_kind",
           "p384_body_deny", "tp_ovr_armed", "tp_override", "tp_ovr_key", "ts_state", "dos_write",
-          "p384_print_verdict", "p384_name_ok", "net_initialized"]
+          "p384_print_verdict", "p384_name_ok", "net_initialized", "https_dial", "http_req_len",
+          "http_path_ptr", "http_host_ptr", "tls_send", "tls_connect"]
 
 
 class PRig(D.Rig):
@@ -141,6 +148,53 @@ class PRig(D.Rig):
         else:
             self.wr(0x00C6, [0])
 
+    def install_way(self):
+        """[W]: the dial's network and TLS calls, stubbed in place (the product's own bytes, saved for
+        remove_way): DNS, TCP, the handshake and the closes succeed; tls_send counts its calls and copies
+        the FIRST request; http_recv_body 'receives' a response over http_resp_buf (the first dial's
+        longer than the typed path, the redial's BODY). Everything else is the real do_https_get."""
+        L = self.L
+        saved = {}
+
+        def patch(name, data):
+            saved[name] = (L(name), bytes(self.rd(L(name), len(data))))
+            self.wr(L(name), data)
+
+        for nm in ("net_dns_resolve", "net_tcp_connect", "tls_connect", "tls_close", "net_tcp_close"):
+            patch(nm, bytes([0x18, 0x60]))                      # clc / rts
+        lab = lambda n: [L(n) & 255, L(n) >> 8]                 # noqa: E731
+        # the receive stub, its two responses and the request capture ride in tls_connect's own body
+        # (stubbed to clc/rts above, so its other 250+ bytes are dead for this call)
+        base = L("tls_connect") + 2
+        assert L("tls_send") - base >= 232, "tls_connect is too small to carry the stubs"
+        tbl, cap = base + 40, base + 104
+        rcv = bytes([0xAD, SENDS & 255, SENDS >> 8, 0x38, 0xE9, 0x01, 0x0A, 0x0A, 0x0A, 0x0A, 0x0A, 0xAA, 0xA0, 0x00,
+                     0xBD, tbl & 255, tbl >> 8, 0x99] + lab("http_resp_buf") + [0xF0, 0x04, 0xE8, 0xC8, 0xD0, 0xF4,
+                     0x8C] + lab("http_resp_len") + [0xA9, 0x00, 0x8D, (L("http_resp_len") + 1) & 255,
+                     (L("http_resp_len") + 1) >> 8, 0x18, 0x60])
+        assert len(rcv) <= 40, len(rcv)
+        rcv = rcv.ljust(40, b"\xEA") + FIRSTRESP.ljust(32, b"\x00") + SECONDRESP.ljust(32, b"\x00")
+        assert len(rcv) == 104
+        snd = bytes([0xAD, SENDS & 255, SENDS >> 8, 0xD0, 0x0D, 0xA2, 0x00, 0xBD] + lab("http_req_buf") + [0x9D,
+                     cap & 255, cap >> 8, 0xE8, 0xE0, 0x80, 0xD0, 0xF5, 0xEE, SENDS & 255, SENDS >> 8, 0x18, 0x60])
+        self.wr(SENDS, [0])
+        saved["recv"] = (base, bytes(self.rd(base, 104 + 128)))
+        self.wr(base, rcv)
+        patch("http_recv_body", bytes([0x4C, base & 255, base >> 8]))
+        saved["send"] = (L("tls_send"), bytes(self.rd(L("tls_send"), len(snd))))
+        self.wr(L("tls_send"), snd)
+        saved["cap"] = cap
+        return saved
+
+    def remove_way(self, saved):
+        for k, v in saved.items():
+            if k == "cap":
+                continue
+            if isinstance(v, tuple) and k not in ("recv", "send"):
+                self.wr(v[0], v[1])
+        self.wr(*saved["recv"])
+        self.wr(*saved["send"])
+
     def keys_used(self):
         return self.rd(KEYIDX, 1)[0]
 
@@ -174,7 +228,7 @@ class Out:
 
 def play(R, *, host=HOST, leaf=None, store=None, sflags=0, armed=False, module="ok", clk=0, file="good", stash=True,
          keys=(), connected=None, body=True, hook=True, status_hint=None, unpinned=False, dns_fail=False, typeahead=False,
-         cold_refuse=False, slow=False):
+         cold_refuse=False, slow=False, way=False):
     """One dial's tail. store: None (absent) / 'match' / 'other' (a record for `host`);
     module: 'ok' / 'fail' (the fake P-384 module's verdict); file: good / missing / badring;
     connected: tls_reached_connected (default: 1 unless the store holds another key).
@@ -239,7 +293,7 @@ def play(R, *, host=HOST, leaf=None, store=None, sflags=0, armed=False, module="
         s.wr(R.L("p384_stash_len"), [0, 0])
     if clk:
         R.wr(R.st["st_clock"], b"2000/01/01 00:00:00")       # before the build date: dates skipped
-    if body:
+    if body and not way:
         s.wr(R.L("http_resp_buf"), BODY + b"\x00")
         s.wr(R.L("http_resp_len"), [len(BODY), 0])
         s.wr(R.L("p384_body_kind"), [BK_PRINT])
@@ -255,14 +309,27 @@ def play(R, *, host=HOST, leaf=None, store=None, sflags=0, armed=False, module="
     s.wr(0xD020, [border0])
     t0 = text(s)
     s.wr(R.L("p384_verdict"), [0x77, 0x77, 0x77, 0x77])    # nothing may survive from an earlier case
+    if way:                                                 # as https_target_prompt leaves the target
+        s.wr(R.L("http_path_ptr"), [R.L("http_resp_buf") & 255, R.L("http_resp_buf") >> 8])
+        s.wr(R.L("http_path_len"), [len(TYPED)])
+        s.wr(R.L("http_host_ptr"), [R.L("tls_hostname") & 255, R.L("tls_hostname") >> 8])
+        s.wr(R.L("http_host_len"), [len(h)])
+        saved = R.install_way()
     try:
-        a, p = s.call("https_finish", timeout=4 * 3600.0 if slow else D.FAST_TIMEOUT)
+        a, p = s.call("https_dial" if way else "https_finish", timeout=4 * 3600.0 if slow else D.FAST_TIMEOUT)
     except Exception as e:                                  # noqa: BLE001
-        R.T.check(False, f"WATCHDOG: https_finish returned ({type(e).__name__})", "a key the script did not supply?")
+        R.T.check(False, f"WATCHDOG: the dial's tail returned ({type(e).__name__})", "a key the script did not supply?")
         raise D.Abort()
+    o = Out()
+    if way:
+        o.sends = s.rd(SENDS, 1)[0]
+        o.first_req = s.rd(saved["cap"], 128)
+        n = int.from_bytes(s.rd(R.L("http_req_len"), 2), "little")
+        o.last_req = s.rd(R.L("http_req_buf"), n)
+        o.first_len = n
+        R.remove_way(saved)
     if cold_saved is not None:
         s.wr(R.L("cold_stashed"), cold_saved)
-    o = Out()
     o.status = status
     o.screen = text(s)
     o.pre = t0
@@ -346,16 +413,30 @@ def case_first(R, T):
         post(R, T, tag, o)
 
     # --- CHAIN FAIL ---
-    o = play(R, module="fail")
+    o = play(R, module="fail", keys=[N])
     T.check(o.verdict == PV_FAIL and has(o, "CHAIN FAIL 70") and "CHAIN OK" not in o.screen,
             "CHAIN FAIL: the screen says CHAIN FAIL 70", o.screen)
     T.check(o.written == 0 and o.rec is None and o.sa is None and o.sb is None, "CHAIN FAIL: nothing recorded (no store write)")
     T.check(not o.body and o.deny == 1, "CHAIN FAIL: the body never appears")
-    T.check(o.keys_used == 0 and "TRUST THIS KEY" not in o.screen and has(o, "KEY NOT RECORDED"),
-            "CHAIN FAIL: no question, 'KEY NOT RECORDED'")
+    T.check(o.keys_used == 1 and "TRUST THIS KEY" not in o.screen and has(o, "KEY NOT RECORDED", "CONTINUE UNPINNED? Y/N"),
+            "CHAIN FAIL: no trust question; 'KEY NOT RECORDED', then 'CONTINUE UNPINNED? Y/N' (answered N)", o.screen)
+    T.check("** UNPINNED" not in o.screen, "CHAIN FAIL, N: no unpinned redial")
     post(R, T, "CHAIN FAIL", o)
+    for kname, key in (("RETURN", RET), ("other key", OTHER)):
+        o = play(R, module="fail", keys=[key])
+        T.check(o.keys_used == 1 and "** UNPINNED" not in o.screen and o.written == 0 and not o.body and o.deny == 1,
+                f"CHAIN FAIL, {kname}: default N: no redial, nothing recorded, no body", o.screen)
+    # Y: one fetch without the check. Nothing recorded; the first dial's body never shown; the
+    # redial arm runs (its DNS fails here: nothing dialled, so no verdict is left behind). The
+    # redial's request and body are [W]'s.
+    o = play(R, module="fail", keys=[Y], dns_fail=True)
+    T.check(o.verdict == PV_NONE and has(o, "CHAIN FAIL 70", "** UNPINNED") and o.keys_used == 1,
+            "CHAIN FAIL, Y: the unpinned redial arm ran (banner on the screen); the stale CHAIN FAIL verdict is gone", o.screen)
+    T.check(o.written == 0 and o.rec is None and o.sa is None and o.sb is None and not o.body and o.armed == 0,
+            "CHAIN FAIL, Y: nothing recorded, the first dial's body is never shown, nothing armed")
+    post(R, T, "CHAIN FAIL, Y", o)
     # a first-use CHAIN FAIL entered with an armed accept spends it (the deny exit must not keep it)
-    o = play(R, module="fail", armed=1)
+    o = play(R, module="fail", armed=1, keys=[N])
     T.check(o.verdict == PV_FAIL and o.written == 0 and o.rec is None and o.deny == 1 and o.armed == 0,
             "CHAIN FAIL with an armed accept: nothing recorded, no body, and the armed accept is cleared",
             f"verdict {o.verdict} written {o.written} deny {o.deny} armed {o.armed}")
@@ -384,7 +465,7 @@ def case_first(R, T):
                         f"{tag}: default N: nothing recorded, no body")
             post(R, T, tag, o)
     # a leftover verdict does not leak into the next dial: a FAIL, then an OK on the same boot
-    o = play(R, module="fail")
+    o = play(R, module="fail", keys=[N])
     o2 = play(R)
     T.check(o.verdict == PV_FAIL and o2.verdict == PV_OK and o2.rec is not None and o2.body,
             "a CHAIN FAIL, then a redial that is OK: the second does not inherit the first's verdict, and records")
@@ -400,7 +481,7 @@ def case_match(R, T):
     T.check("CHAIN" not in o.screen and "CA NOT VERIFIED" not in o.screen, "stored match: no chain text on the screen", o.screen)
     T.check(has(o, "TRUST: KNOWN KEY"), "stored match: 'TRUST: KNOWN KEY' (unchanged from master)")
     post(R, T, "stored match", o)
-    o = play(R, module="fail")                         # FAIL first ...
+    o = play(R, module="fail", keys=[N])                       # FAIL first ...
     o2 = play(R, store="match", module="fail")         # ... then a match: no leftover FAIL
     T.check(o.verdict == PV_FAIL and o2.verdict == PV_NONE and o2.body and "CHAIN FAIL" not in o2.screen,
             "a CHAIN FAIL, then a stored match: no verdict inherited, body shown")
@@ -555,6 +636,35 @@ def case_redial(R, T):
             "UNPINNED: the check never runs (verifier file untouched), nothing recorded, body shown", o.screen)
 
 
+def case_way(R, T):
+    print(f"\n[W] first use + CHAIN FAIL + Y: the redial's own request and body ({R.prod})")
+    head = b"GET " + TYPED + b" HTTP/1.1\r\nHost: " + HOST.encode() + b"\r\n"
+    # N: one fetch, whose response (longer than the typed path) overwrote http_resp_buf; no redial
+    o = play(R, module="fail", keys=[N], way=True)
+    T.check(o.sends == 1 and o.first_req[:len(head)] == head,
+            "CHAIN FAIL, N: one request went out, `GET <typed path>`", f"sends {o.sends}: {bytes(o.first_req[:60])!r}")
+    T.check("** UNPINNED" not in o.screen and not o.body and FIRSTRESP.decode() not in o.screen and o.deny == 1
+            and o.written == 0 and o.rec is None,
+            "CHAIN FAIL, N: no redial, no body (the first response is withheld), nothing recorded", o.screen)
+    # Y: the first fetch's response overwrote the typed path in http_resp_buf; the redial must still ask for it
+    o = play(R, module="fail", keys=[Y], way=True)
+    T.check(o.sends == 2, "CHAIN FAIL, Y: two requests went out (the fetch and the redial)", f"sends {o.sends}: {o.screen}")
+    T.check(o.first_req[:len(head)] == head, "the first request is `GET <typed path>` with the typed host",
+            repr(bytes(o.first_req[:70])))
+    T.check(o.last_req[:len(head)] == head,
+            "the REDIAL's request is `GET <typed path>` with the typed host (not what the first response left in http_resp_buf)",
+            repr(bytes(o.last_req[:70])))
+    T.check(o.last_req == bytes(o.first_req[:o.first_len]), "the redial's request is the first request, byte for byte",
+            repr(bytes(o.last_req)))
+    T.check(has(o, "CHAIN FAIL 70", "KEY NOT RECORDED", "CONTINUE UNPINNED? Y/N", "** UNPINNED"),
+            "the screen: CHAIN FAIL 70, KEY NOT RECORDED, CONTINUE UNPINNED? Y/N, the UNPINNED banner", o.screen)
+    T.check(o.body and FIRSTRESP.decode() not in o.screen and o.deny == 0,
+            "the redial's body is shown; the failed attempt's response never is", o.screen)
+    T.check(o.written == 0 and o.rec is None and o.sa is None and o.sb is None and o.armed == 0 and o.verdict == PV_NONE,
+            "nothing recorded, nothing armed, no verdict left over")
+    post(R, T, "way", o)
+
+
 def case_errors(R, T):
     print(f"\n[E] error exits and the border ({R.prod})")
     # a dial that never got a response: the typed path sits in http_resp_buf
@@ -563,10 +673,10 @@ def case_errors(R, T):
     o = play(R, body=False)                                    # handshake completed, request failed: no response
     T.check(o.verdict == PV_OK and o.rec is not None and not o.typed and not o.body,
             "handshake completed, no response: the key is recorded, the typed path is not printed as a body", o.screen)
-    o = play(R, body=False, module="fail")
+    o = play(R, body=False, module="fail", keys=[N])
     T.check(not o.typed and not o.body, "CHAIN FAIL with no response: nothing printed as a body")
     # the border colour the screen had before the check is the one after it
-    for tag, kw in (("CHAIN OK", {}), ("CHAIN FAIL", dict(module="fail"))):
+    for tag, kw in (("CHAIN OK", {}), ("CHAIN FAIL", dict(module="fail", keys=[N]))):
         o = play(R, **kw)
         T.check(o.border == 0x02, f"{tag}: the border is back to the colour it had before the check ($02, not the constant)",
                 f"${o.border:02X}")
@@ -673,6 +783,8 @@ def run(prod, T, only):
                 case_downgrade(R, T)
             if "R" in only:
                 case_redial(R, T)
+            if "W" in only:
+                case_way(R, T)
             if "E" in only:
                 case_errors(R, T)
             if "X" in only:
@@ -686,7 +798,7 @@ def main():
     which = "both"
     if "--product" in sys.argv:
         which = sys.argv[sys.argv.index("--product") + 1]
-    only = set("FMCADREX")
+    only = set("FMCADREWX")
     if "--only" in sys.argv:
         only = set(sys.argv[sys.argv.index("--only") + 1].replace(",", ""))
     prods = ["onchip", "comb"] if which == "both" else [which]

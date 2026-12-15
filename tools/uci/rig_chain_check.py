@@ -31,7 +31,10 @@ handshake, which proves the P-256 slot was restored, and reads the
                    (letsencrypt.org at capture time) expects the NOT CHECKED prompt
                    "CA NOT VERIFIED nn" (nn = the reason, hex; recorded as p384_reason) then
                    "TRUST THIS KEY? Y/N", answered by --answer (default n). A CHAIN FAIL nn
-                   on first use prints KEY NOT RECORDED and asks nothing (no way through).
+                   on first use prints KEY NOT RECORDED and asks "CONTINUE UNPINNED? Y/N",
+                   answered by --unpinned (default n: nothing recorded, no body; y: one more
+                   fetch with no key check, the UNPINNED banner, the body shown, nothing
+                   recorded). The way to get one is a wrong clock: --clock 2040-01-01.
                    A listed host whose verdict is NOT CHECKED is INCONCLUSIVE (exit 78):
                    the issuer is fetched with openssl and reported, never called a fail.
   second-use       a first use (answered y) as setup, then the measured fetch: a stored
@@ -82,6 +85,9 @@ p384_clockf against it. Where the clock stands in for "now" is the device's GET_
 Output: result.json under build/rig_chain_check/<time>/ and a one-line summary.
 TIMING: every time is when a screen poll first SAW the text, so it is late by up to
 one poll gap; the largest gap seen is reported as the uncertainty.
+
+A clock this rig set is read back at the end; one that did not keep running (the Ultimate's SNTP
+client resyncing the RTC mid-run) makes the whole run INCONCLUSIVE (78), whatever the checks said.
 
 Exit: 0 pass, 1 a check failed, 2 could not run, 3 lock timeout, 4 device
 prep/preflight/load refused, 78 inconclusive (a listed host's issuer rotated).
@@ -212,6 +218,7 @@ class Run:
         self.passed, self.failed, self.notes, self.fetches = 0, [], {}, []
         self.inconclusive: list[str] = []
         self.clock_expect = None
+        self.unpinned = "n"
 
     def check(self, cond, what):
         if cond:
@@ -404,14 +411,27 @@ def expect_clock_verdict(run, rec, host, exp):
                   f"{label}: CHAIN FAIL {exp.reason:02X} (got {rec['verdict_text']!r}, "
                   f"p384_reason ${rec['p384_reason']:02X})")
         run.check(rec["store_record"] is None, f"{label}: the key is not recorded ({rec['store_record']})")
-        run.check("body" not in rec["t_rel"], f"{label}: no body shown (t_rel {sorted(rec['t_rel'])})")
+        shown = " ".join(rec["final_screen"])
+        asked = [x for x in rec["answers"] if x[0] == "unpinned"]
+        run.check(asked and asked[0][1] == run.unpinned,
+                  f"{label}: CONTINUE UNPINNED? Y/N was asked and answered {run.unpinned.upper()} ({rec['answers']})")
+        run.check("KEY NOT RECORDED" in " ".join(rec["after_close_rows"]),
+                  f"{label}: KEY NOT RECORDED is on the screen")
+        if run.unpinned == "y":
+            run.check("** UNPINNED: KEY NOT CHECKED **" in shown,
+                      f"{label}, Y: the redial ran under the UNPINNED banner")
+            run.check("body" in rec["t_rel"], f"{label}, Y: the redial's body is shown (t_rel {sorted(rec['t_rel'])})")
+        else:
+            run.check("** UNPINNED" not in shown, f"{label}, N: no redial (no UNPINNED banner)")
+            run.check("body" not in rec["t_rel"], f"{label}, N: no body shown (t_rel {sorted(rec['t_rel'])})")
 
 
 # --- scenarios ----------------------------------------------------------------------
 
 def sc_first_use(run, store, a):
     store.delete_store_files()
-    rec = (yield spec(a.host, a.path, {"nv_trust": a.answer}, label="first use"))
+    rec = (yield spec(a.host, a.path, {"nv_trust": a.answer, "unpinned": a.unpinned}, label="first use"))
+    run.unpinned = a.unpinned
     exp = run.clock_expect
     if exp is not None and a.host in EXPECT_ANCHOR:
         expect_clock_verdict(run, rec, a.host, exp)
@@ -616,6 +636,8 @@ def clock_phase(client, clk, prg, a, clock, product) -> None:
         clock["changed"] = True                 # from here a restore is owed, even if the set fails
         got = clk.set_reads_as(target)
         clock["set"] = {"target": str(target), "read_back": str(got)}
+        clock["set_at"] = time.monotonic()
+        clock["set_value"] = got
         print(f"device clock set to {target}; GET_TIME reads {got}")
         t_dev = got
     clock["before_run"] = str(t_dev)
@@ -632,12 +654,22 @@ def clock_phase(client, clk, prg, a, clock, product) -> None:
             print("NOTE: BUILD_LINE has no P384_BUILD_DATE=: no expectation derived from the date rules")
 
 
-def clock_restore(client, clk, prg, clock) -> None:
+def clock_restore(client, clk, prg, clock, inconclusive) -> None:
     """Put the clock back to what the device showed at lock time (host UTC + its offset) and read
-    it back. Fills clock["restore"]; ok only when within 60 s of the host."""
+    it back. Fills clock["restore"]; ok only when within 60 s of the host. A clock this run set
+    that did not keep running adds an item to `inconclusive`."""
     boot_to_basic(client, prg)
     clk.install()
-    clock["at_end"] = str(clk.get())
+    at_end = clk.get()
+    clock["at_end"] = str(at_end)
+    if "set_value" in clock:                  # the SNTP guard: did the clock this run set keep running?
+        clock["held"] = cm.clock_held(clock["set_value"], at_end, time.monotonic() - clock["set_at"])
+        if not clock["held"]:
+            print(f"CLOCK MOVED: set to {clock['set_value']}, {time.monotonic() - clock['set_at']:.0f} s later it "
+                  f"reads {at_end}: the Ultimate resynced its clock mid-run (SNTP?), so a date case proves nothing")
+            inconclusive.append("the device clock moved during the run (it was set to "
+                                f"{clock['set_value']}, read {at_end} at the end): "
+                                "the verdicts above were taken on an unknown date")
     off = dt.timedelta(seconds=clock["offset_s"])
     got = clk.set_reads_as(utc_now() + off)
     err = cm.clock_error_s(got, utc_now(), off)
@@ -653,6 +685,8 @@ def main() -> int:
     ap.add_argument("--host", default=os.environ.get("TARGET_HOST", "en.wikipedia.org"))
     ap.add_argument("--path", default=os.environ.get("TARGET_PATH", "/"))
     ap.add_argument("--answer", choices=("y", "n"), default=None)
+    ap.add_argument("--unpinned", choices=("y", "n"), default="n",
+                    help="first-use CHAIN FAIL: the answer to CONTINUE UNPINNED? Y/N")
     ap.add_argument("--clock", default="as-is", help="as-is | correct | device-local YYYY-MM-DD[ HH:MM[:SS]]")
     ap.add_argument("--device-offset-minutes", type=int, default=None,
                     help="the device clock's offset from UTC, when it cannot be learned from the lock-time read")
@@ -829,7 +863,7 @@ def main() -> int:
         print(cleanup[1])
         if clk is not None and clock.get("changed"):
             try:
-                clock_restore(client, clk, prg, clock)
+                clock_restore(client, clk, prg, clock, run.inconclusive if run is not None else [])
             except Exception as exc:                      # noqa: BLE001
                 clock["restore"] = {"ok": False, "error": repr(exc)}
                 print(f"CLOCK RESTORE FAILED: {exc!r}", file=sys.stderr)
@@ -868,7 +902,7 @@ def main() -> int:
               f"total={d['total']}s +-{f['poll_gap_max_s']}s")
     print(f"\n{run.passed} passed, {len(run.failed)} failed, {len(run.inconclusive)} inconclusive")
     rc = final_exit(verdict(run.passed, len(run.failed), certifies=CERTIFIES), cleanup)
-    return EXIT_INCONCLUSIVE if rc == 0 and run.inconclusive else rc
+    return cm.decide_exit(rc, len(run.failed), len(run.inconclusive), EXIT_INCONCLUSIVE)
 
 
 if __name__ == "__main__":

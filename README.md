@@ -269,14 +269,12 @@ otherwise, and nothing here said it before:
     this CA's, or a damaged one), `06` the certificate does not carry the key the
     handshake used. The rest (`01`-`05`, `07`, `0B`, `0C`) mean the certificate
     is not well-formed DER of the shape the check accepts. **A first use with
-    `CHAIN FAIL` stops there:** nothing is recorded, nothing is shown, and no
-    question is asked. Fix the clock (`09`/`0A`) and fetch again. A legitimate
-    certificate this strict parser rejects makes that host unreachable on first
-    use until the parser changes. The stop covers only a certificate the check
-    could read and found wrong. A certificate from an issuer that is not one of
+    `CHAIN FAIL` asks `CONTINUE UNPINNED? Y/N`** (default `N`): `N` records and shows
+    nothing; `Y` fetches once with no key check, under the UNPINNED banner, shows only that
+    fetch's response and records nothing. That is the way through a wrong clock
+    (`09`/`0A`) or a certificate this strict parser rejects. An issuer that is not one of
     the two anchors, or a missing or bad verifier file, is `CA NOT VERIFIED`
-    (below) and gets the ordinary `TRUST THIS KEY? Y/N` question, so the hard
-    stop is not by itself protection against interception. (A key *change* that
+    (below) and gets the ordinary `TRUST THIS KEY? Y/N` question. (A key *change* that
     fails still offers `CONTINUE UNPINNED? Y/N`, which fetches once without
     any key check and records nothing.)
   - `CA NOT VERIFIED <nn>` followed by `TRUST THIS KEY? Y/N`: the issuer is not
@@ -312,7 +310,7 @@ otherwise, and nothing here said it before:
   and 92 s on `uci-comb` at 48 MHz (U64E), 72 s and 69 s at 64 MHz (C64
   Ultimate), and about 71 minutes at 1 MHz (on-chip, against a local listener
   presenting the same leaf); a P-256 CA takes 13 to 29 s at turbo. The
-  on-screen `ABOUT 90 S` is an estimate. A certificate outside its dates is
+  on-screen `UP TO 2 MIN` is an estimate. A certificate outside its dates is
   refused in under a second, before the signature is checked; the dates are
   compared with the date the Ultimate reports, which is its local time. **Not covered:** revocation, the chain
   from an intermediate to a root, and the request already sent (it went out

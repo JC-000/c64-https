@@ -672,7 +672,7 @@ p_ok_msg:       .byte "CHAIN OK ", 0
 p_clock_msg:    .byte " CLOCK NOT SET", 0
 p_fail_msg:     .byte "CHAIN FAIL ", 0
 p_name_msg:     .byte "CERTIFICATE NOT FOR THIS HOST", $0d, 0
-p_checking_msg: .byte "CHECKING CERTIFICATE (ABOUT 90 S)", $0d, 0
+p_checking_msg: .byte "CHECKING CERTIFICATE (UP TO 2 MIN)", $0d, 0
 ; the ring's anchors in its table order (tools/integration/build_p384_ring.sh);
 ; tools/test_p384_policy.py pins the count and the order against the ring's
 P_ANCHORS = 2

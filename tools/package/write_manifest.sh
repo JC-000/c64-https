@@ -178,9 +178,8 @@ echo "  trusted-hosts store:"
 echo
 echo "      /USB1/C64-HTTPS/<file name below>"
 echo
-echo "  The program reads it from there through the Ultimate's DOS. The copy on"
-echo "  the .d64 (a SEQ file named verifiers) is for distribution only: the"
-echo "  C64 never reads it from the 1541 drive. Without the file on the USB drive"
+echo "  The program reads it from there through the Ultimate's DOS; it is not on"
+echo "  the .d64, and the C64 never reads it from the 1541 drive. Without the file on the USB drive"
 echo "  the image still works for ordinary fetches, but the chain check cannot"
 echo "  run: a first-use connection prints CA NOT VERIFIED 60 (the 60 says the"
 echo "  file is missing) and asks TRUST THIS KEY? Y/N. If the file is damaged or from another build,"

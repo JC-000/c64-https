@@ -9,7 +9,7 @@ fetch prints it after the response body (the policy withholds the body until
 it has decided):
 
     CONNECTION CLOSED
-    CHECKING CERTIFICATE (ABOUT 90 S)        only when the check runs
+    CHECKING CERTIFICATE (UP TO 2 MIN)        only when the check runs
     CHAIN OK <ANCHOR>[ CLOCK NOT SET]        verdict lines; each is a line
     CHAIN FAIL <reason hex>                  of its own
     CERTIFICATE NOT FOR THIS HOST            (NOT CHECKED, name mismatch)
