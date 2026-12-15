@@ -14,7 +14,6 @@ import re
 import sys
 
 IFACE = 0xCEC0
-EXT_LOAD = 0xA000       # the anchor extent's address (cfg/p384-ring.cfg EXT): tls_rec_buf
 EXT_MAX = 548
 
 
@@ -57,7 +56,7 @@ def main():
         ext = open(os.path.join(out, efn), "rb").read()
         assert 0 < len(ext) <= EXT_MAX, "anchor extent is %d B, the window is %d" % (len(ext), EXT_MAX)
         d = {
-            "extent": {"file": efn, "load": EXT_LOAD, "length": len(ext), "sha256": sha(ext)},
+            "extent": {"file": efn, "load": s["RING_EXTDATA"][0], "length": len(ext), "sha256": sha(ext)},
             "file": fn, "length": len(img), "sha256": sha(img), "end": end - 1, "free": IFACE - end,
             "breakdown": {
                 "module (MUL_CODE + P-384 rodata)": modb,

@@ -231,8 +231,8 @@ Variables:
     with every `NET_CODE` tenant) under ip65. The 63/100/63-char asserts in
     `boot.s` are per-string, not a joint fit: host + path at maximum does
     not link on the two shipped UCI products (`TRUST_STORE=1 PQ_HYBRID=1`, onchip and
-    comb: `CRYPTO_OVERLAY` overflows); ip65 and the UCI profiles without `TRUST_STORE`
-    linked at maximum when tried (no `HTTPS_SNI`), so build the target on the profile you ship. Do not read ld65's `NET_BSS … EMPTY`
+    comb) nor on comb with `TRUST_STORE=1` alone (`CRYPTO_OVERLAY` overflows); every other
+    profile linked at maximum when tried (no `HTTPS_SNI`), so build the target on the profile you ship. Do not read ld65's `NET_BSS … EMPTY`
     as headroom; that span is the ip65 blob's own BSS.
   - `TLS_STREAM_DEFRAME` — streaming handshake deframer; ON under uci, OFF
     (compiled out) under ip65.

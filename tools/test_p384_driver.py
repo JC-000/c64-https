@@ -535,7 +535,10 @@ def case_extent(R, T):
     T.check(ext["off"] == ring["off"] + ring["len"] and ext["len"] == ring_json["length"] > 0,
             "the table's extent record is the file's bytes right behind the ring image", f"{ext}")
     T.check(sha(R.file[ext["off"]:ext["off"] + ext["len"]]) == ext["h"], "the extent record hashes to the file's extent")
-    T.check(ring_json["load"] == 0xA000 and 0xA000 + ext["len"] <= 0xA224, "the extent loads at $A000 and fits tls_rec_buf (548 B)")
+    trb = R.L("tls_rec_buf")
+    T.check(ring_json["load"] == trb and ext["len"] <= R.L("tls_rec_buf_end") - trb,
+            "the ring link's own extent address (RING_EXTDATA in its map) is the PRG's tls_rec_buf, and the extent fits it",
+            f"ring ${ring_json['load']:04X}, PRG ${trb:04X}")
 
     def refused(tag, blob, want_reason, *, nreads=None, setup=None):
         R.reset(wiki)
