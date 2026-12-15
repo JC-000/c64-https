@@ -577,8 +577,10 @@ make package                  # the three release products into dist/
 make package-verify           # rebuild, compare PRG hashes, boot each .d64 in VICE
 ```
 
-**Reproducing a release from its tag.** A release is built from a checkout
-of its own tag with no extra arguments:
+**Reproducing a release from its tag.** The three native images and the two
+verifier files of a release are built from a checkout of its own tag with no
+extra arguments (the M3 demo assets of a release can be carried forward from an
+earlier one and then do not rebuild from the tag; see that release's notes):
 
 ```bash
 git clone --recursive https://github.com/JC-000/c64-https.git

@@ -22,15 +22,16 @@ Hashes are filled in after the merge, from the tagged build (see Validation).
 | `c64-https-ip65-onchip` | stock C64 + RR-Net, no REU, no turbo | TBD after merge |
 | `c64-https-uci-onchip` | U64E / C64 Ultimate, turbo, no REU | TBD after merge |
 | `c64-https-uci-comb` | U64E / C64 Ultimate, turbo + REU (fastest) | TBD after merge |
-| `c64-https-uci-m3-demo` | U64E with the TLS-socket (ESP32) firmware | TBD after merge (see M3 demo) |
+| `c64-https-uci-m3-demo` | U64E with the TLS-socket (ESP32) firmware | unchanged from v0.6.1: `f5c1e287bdf21d5bfa40d1240928be3e7fab2e7bbe130fdddf846c1789a31e2a` (see M3 demo) |
 
 | file | sha256 |
 |---|---|
 | the three `.d64` disks | TBD after merge |
+| `c64-https-uci-m3-demo.d64` | unchanged from v0.6.1: `2a8c11fb136472d559a8b461839aea617d9f6f324b3c813cf14ab3284dc96b22` |
 | `VERIFIERS-ONCHIP-0.7.0.BIN` (for `uci-onchip`) | TBD after merge |
 | `VERIFIERS-COMB-0.7.0.BIN` (for `uci-comb`) | TBD after merge |
 
-Each image ships as a `.prg` and as a bootable `.d64`. The two UCI images also need their **verifier file**, attached beside them (not inside the `.d64`). Also attached: `MANIFEST.txt`, `build-info.txt`, `c64-https-listener.py`, and a top-level `SHA256SUMS` over every other asset.
+Each image ships as a `.prg` and as a bootable `.d64`. The two UCI images also need their **verifier file**, attached beside them (not inside the `.d64`). Also attached: `MANIFEST.txt`, `build-info.txt`, `c64-https-listener.py`, the M3 demo's `c64-https-uci-m3-demo-README.txt` and `c64-https-uci-m3-demo-SHA256SUMS` (v0.6.1's files, unchanged), and a top-level `SHA256SUMS` over every other asset. The M3 checksum file names its README `README.txt`; rename the asset before `shasum -c` on it.
 
 The 1541 filenames (`ip65-noreu`, `uci-noreu`, `uci-comb`) and the PRG sizes (47,105 B, 47,105 B, 51,201 B) are the same as v0.6.0 and v0.6.1.
 
@@ -88,11 +89,13 @@ Which CA signs a given site changes over time. A site whose issuer is not one of
 - `make package` needs the two pins for the UCI products: the chain ring's build date (`P384_BUILD_DATE`, else the commit date of `HEAD`) and the verifier-file version (`VERIFIERS_VERSION`, else the annotated `vX.Y.Z` tag at `HEAD`). From the `v0.7.0` tag, `make package` alone reproduces the release; on an untagged commit pass `VERIFIERS_VERSION=0.7.0`. The Makefile's own `VERIFIERS_VERSION` default (now `0.7.0`) applies to direct `make BACKEND=uci ...` builds.
 - Host plus path at their maximum length do not link on the two shipped UCI products.
 - `libs/nistcurves` must be v0.17.x; `git submodule update --init --recursive` also fetches `libs/sha2`.
-- M3 variant: see below.
+- M3 variant: `BACKEND=uci-m3` at this tree does not reproduce the shipped demo bytes (see M3 demo).
 
 ## M3 demo
 
-TBD after merge. The M3 build does not link the 6510 TLS or crypto code, but it is **not byte-identical to v0.6.1's**: building `BACKEND=uci-m3 HTTPS_HOST=en.wikipedia.org HTTPS_PATH=/wiki/Commodore_64` at this release gives `e6eb3d472accc9909df49a901019329705cff6b7717be9cde45318b7d644743e`, against v0.6.1's `f5c1e287bdf21d5bfa40d1240928be3e7fab2e7bbe130fdddf846c1789a31e2a`. The change is #329: it shrank a BSS section, which moved later labels (1,073 bytes of the 6,459 differ; the code itself is unchanged). Builds at v0.6.1, at #327's merge and at #328's merge reproduce `f5c1e287…`; the build at #329's merge does not. The supervisor decides whether the demo assets are carried forward from v0.6.1 or rebuilt and re-measured.
+Carried forward from v0.6.1 unchanged: `c64-https-uci-m3-demo.prg` (`f5c1e287bdf21d5bfa40d1240928be3e7fab2e7bbe130fdddf846c1789a31e2a`), `.d64` (`2a8c11fb136472d559a8b461839aea617d9f6f324b3c813cf14ab3284dc96b22`), its README and checksum file are the v0.6.1 files, byte for byte. They were built from the v0.6.1 tag and measured then (against the GideonZ/1541ultimate#997 build named in its README); that measurement is the only hardware evidence for them.
+
+The v0.7.0 tree does **not** reproduce those bytes: `make BACKEND=uci-m3 HTTPS_HOST=en.wikipedia.org HTTPS_PATH=/wiki/Commodore_64` here gives `e6eb3d472accc9909df49a901019329705cff6b7717be9cde45318b7d644743e` (1,073 of 6,459 bytes differ). The cause is #329, which shrank a BSS section and moved later labels; the code itself is unchanged. That rebuilt image was not measured on hardware, which is why it is not shipped. `tools/package/build_m3_demo.sh` was not used for this release.
 
 ---
 
