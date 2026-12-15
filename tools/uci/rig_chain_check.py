@@ -25,10 +25,10 @@ damages it; every scenario ends with a follow-up fetch that must complete a
 handshake, which proves the P-256 slot was restored, and reads the
 `p384_verifier_slot` latch):
 
-  first-use        empty store. Expect CHAIN OK LETSENCRYPT YE2 for en.wikipedia.org,
-                   lwn.net, browserleaks.com (P-384 anchor: slot swap) and CHAIN OK
+  first-use        empty store. Expect CHAIN OK LETSENCRYPT YE2 for lwn.net,
+                   browserleaks.com (P-384 anchor: slot swap) and CHAIN OK
                    SECTIGO E36 for github.com (P-256 anchor: no swap). Any other host
-                   (letsencrypt.org at capture time) expects the NOT CHECKED prompt
+                   (en.wikipedia.org, on YE1, and letsencrypt.org at 2026-12-14) expects the NOT CHECKED prompt
                    "CA NOT VERIFIED nn" (nn = the reason, hex; recorded as p384_reason) then
                    "TRUST THIS KEY? Y/N", answered by --answer (default n). A CHAIN FAIL nn
                    on first use prints KEY NOT RECORDED and asks "CONTINUE UNPINNED? Y/N",
@@ -87,7 +87,7 @@ TIMING: every time is when a screen poll first SAW the text, so it is late by up
 one poll gap; the largest gap seen is reported as the uncertainty.
 
 A clock this rig set is read back at the end; one that did not keep running (the Ultimate's SNTP
-client resyncing the RTC mid-run) makes the whole run INCONCLUSIVE (78), whatever the checks said.
+client resyncing the RTC mid-run) makes the run INCONCLUSIVE (78) when it would otherwise exit 0; a failed check still exits 1.
 
 Exit: 0 pass, 1 a check failed, 2 could not run, 3 lock timeout, 4 device
 prep/preflight/load refused, 78 inconclusive (a listed host's issuer rotated).
@@ -158,7 +158,6 @@ NEEDED = ("p384_chain_check", "p384_vf_name", "p384_verifier_slot", "p384_verdic
 
 #: host -> the anchor its verdict names at capture time (issuers rotate)
 EXPECT_ANCHOR = {
-    "en.wikipedia.org": "LETSENCRYPT YE2",
     "lwn.net": "LETSENCRYPT YE2",
     "browserleaks.com": "LETSENCRYPT YE2",
     "github.com": "SECTIGO E36",
@@ -732,7 +731,7 @@ def exit_code(run, cleanup) -> int:
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("scenario", choices=SCENARIOS)
-    ap.add_argument("--host", default=os.environ.get("TARGET_HOST", "en.wikipedia.org"))
+    ap.add_argument("--host", default=os.environ.get("TARGET_HOST", "lwn.net"))
     ap.add_argument("--path", default=os.environ.get("TARGET_PATH", "/"))
     ap.add_argument("--answer", choices=("y", "n"), default=None)
     ap.add_argument("--unpinned", choices=("y", "n"), default="n",
