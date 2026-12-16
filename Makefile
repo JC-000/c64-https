@@ -499,7 +499,7 @@ P384_DEPS :=
 P384_STAMP_TAIL :=
 ifeq ($(TRUST_STORE)$(PQ_HYBRID),11)
 P384_CHAIN := 1
-VERIFIERS_VERSION ?= 0.6.1
+VERIFIERS_VERSION ?= 0.7.0
 ifneq ($(shell printf '%s' '$(VERIFIERS_VERSION)' | grep -Eqx '[0-9]+\.[0-9]+\.[0-9]+' && echo ok),ok)
 $(error VERIFIERS_VERSION must be X.Y.Z (got '$(VERIFIERS_VERSION)'))
 endif

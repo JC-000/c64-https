@@ -22,10 +22,14 @@ An HTTPS client for the Commodore 64 in 6502 assembly. Implements TLS 1.3 over T
 ## I just want to run it
 
 Grab a release — latest is
-[**v0.6.1**](https://github.com/JC-000/c64-https/releases/tag/v0.6.1).
-It replaces every earlier release; see its release notes for what changed
-(v0.6.1 updates only the M3 demo: the three native images are byte-identical
-to v0.6.0's).
+[**v0.7.0**](https://github.com/JC-000/c64-https/releases/tag/v0.7.0).
+It replaces every earlier release; see its release notes
+(`docs/release-notes-v0.7.0.md`) for what changed. Since v0.6.1 all three
+native images changed (the SHA-256 library swap, the trust-store folder, the
+`SERVER CLOSED CONNECTION` line), and the two UCI images gained the post-session
+certificate check (P-384 and P-256 anchors), which needs the `VERIFIERS-<ONCHIP|COMB>-0.7.0.BIN`
+file, new in this release and shipped beside the `.d64` files (see the verifier-file bullet under
+["What this client does NOT authenticate"](#what-this-client-does-not-authenticate)).
 Every build is prebuilt, as a `.prg` and as a bootable `.d64`.
 No assembler, no cc65, no Python packages, no build step. `MANIFEST.txt` in
 the release walks you through the choice:
@@ -66,8 +70,9 @@ check the server's certificate actually names the host they asked for.
 `ip65-onchip` does not — the check is 491 B and no free block in that layout
 comes close (issue #135). Read ["What this client does NOT
 authenticate"](#what-this-client-does-not-authenticate) before relying on
-either: there is still no certificate chain validation, so this
-is not server authentication.
+either: the handshake still validates no certificate chain (the UCI images
+can check the leaf against four built-in CA keys after the session, see the
+same section), so this is not server authentication.
 
 The screen blanks during the slow crypto on every image — that is deliberate,
 it stops the VIC-II stealing bus cycles and buys ~6.5%. The progress line
@@ -193,8 +198,11 @@ anywhere in `src/crypto/`.
 Worth stating plainly, because "TLS 1.3 / HTTPS client" reasonably implies
 otherwise, and nothing here said it before:
 
-- **No certificate chain validation.** `src/der_decode.s` skips the issuer
-  field outright (grep `Skip SEQUENCE issuer`).
+- **No certificate chain validation during the handshake.** `src/der_decode.s`
+  skips the issuer field outright (grep `Skip SEQUENCE issuer`). The two UCI
+  images add a check after the session closes, described below (the verifier-file
+  bullet): it covers the leaf's signature by four built-in CA keys, not a path
+  to a root, and `ip65-onchip` has no such check.
 - **Server name validation exists, but only on the UCI images** (`uci-onchip`,
   `uci-comb`). Since v0.4.2 they check the certificate's subjectAltName
   `dNSName` entries against the host you built for, case-insensitively, with
@@ -291,8 +299,8 @@ otherwise, and nothing here said it before:
 
   On a **key change** the same check runs on the new key's certificate and the
   result is part of the accept question: `NEW KEY IS CA-SIGNED. ACCEPT? Y/N`
-  after `CHAIN OK <CA>`, `CA NOT VERIFIED <nn>` then `ACCEPT? Y/N`, and no question at all
-  after `CHAIN FAIL <nn>` or `CERTIFICATE NOT FOR THIS HOST`. The default is `N`.
+  after `CHAIN OK <CA>`, `CA NOT VERIFIED <nn>` then `ACCEPT? Y/N`, and no accept question
+  after `CHAIN FAIL <nn>` or `CERTIFICATE NOT FOR THIS HOST` (nor after `PREVIOUS KEY WAS CA-VERIFIED`); `CONTINUE UNPINNED? Y/N` follows in those three cases. The default is `N`.
   A key change stops the connection before the server proves it holds the key,
   so `CHAIN OK` there means only that a CA-signed certificate for this host
   carries that key; accepting arms the next fetch, which must then pass the
@@ -311,7 +319,7 @@ otherwise, and nothing here said it before:
   and 92 s on `uci-comb` at 48 MHz (U64E), 72 s and 69 s at 64 MHz (C64
   Ultimate), and about 71 minutes at 1 MHz (on-chip, against a local listener
   presenting the same leaf); a P-256 CA takes 13 to 29 s at turbo. The
-  on-screen `UP TO 2 MIN` is an estimate. A certificate outside its dates is
+  on-screen `CHECKING CERTIFICATE (UP TO 2 MIN)` line appears for a P-384 CA only: the line is printed and the screen is blanked at once, so you see a solid dark-grey screen for the duration, not readable text (a P-256 CA gives a blank screen and no message). The 2 minutes are an estimate. A certificate outside its dates is
   refused in under a second, before the signature is checked; the dates are
   compared with the date the Ultimate reports, which is its local time. **Not covered:** revocation, the chain
   from an intermediate to a root, and the request already sent (it went out
@@ -569,6 +577,36 @@ make package                  # the three release products into dist/
 make package-verify           # rebuild, compare PRG hashes, boot each .d64 in VICE
 ```
 
+**Reproducing a release from its tag.** The three native images and the two
+verifier files of a release are built from a checkout of its own tag with no
+extra arguments (the M3 demo assets of a release can be carried forward from an
+earlier one and then do not rebuild from the tag; see that release's notes):
+
+```bash
+git clone --recursive https://github.com/JC-000/c64-https.git
+cd c64-https
+git checkout v0.7.0
+git submodule update --init --recursive
+make ip65-libs
+make package            # then: make package-verify
+```
+
+`make package` takes the two pins the UCI images depend on from the checkout:
+the chain ring's build date is the tag commit's commit date (in the commit's own
+timezone, the same on every machine) and the verifier-file version is the
+`vX.Y.Z` tag on `HEAD`. The PRGs of
+`uci-onchip` and `uci-comb` carry both, and so does each `VERIFIERS-*.BIN`, so a
+build on any other commit gives different bytes for those two products and their
+verifier files (`ip65-onchip` does not depend on either). On an untagged commit
+`make package` stops before building anything and asks for `VERIFIERS_VERSION=X.Y.Z`
+(the Makefile's own `VERIFIERS_VERSION` default is only for direct `make
+BACKEND=uci ...` builds, not for `make package`). The values a build used are the
+`p384_build_date` and `verifiers_version` lines of `dist/build-info.txt` and the
+"P-384 pins" line of `MANIFEST.txt`; passing `P384_BUILD_DATE=YYYYMMDD
+VERIFIERS_VERSION=X.Y.Z` with those values reproduces the same bytes from any
+commit that has the same sources. The release's `SHA256SUMS` lists every
+asset's hash.
+
 **No shipped product is built by a bare `make`.** The default is the REU
 profile, which was retired from the release lineup; every shipped image passes
 `USE_NISTCURVES_ONCHIP=1` or `USE_NISTCURVES_ONCHIP_COMB=1`. See the table
@@ -599,6 +637,7 @@ The knobs, all read straight from the Makefile:
 | `TRUST_BUNDLE_KEY_INC=` | the `.inc` holding the bundle's public key and generation floor (`tools/trust_bundle.py inc`). Default: the repository's TEST-ONLY key, whose private half is committed. |
 | `TRUST_RELEASE=1` | marks a release build: with `TRUST_BUNDLE=1` it refuses the TEST-ONLY key (at parse time, at assembly and by scanning the linked PRG). Changes no byte otherwise. |
 | `P384_BUILD_DATE=YYYYMMDD` | the P-384 chain check's build date (`TRUST_STORE=1 PQ_HYBRID=1` products only). Default: HEAD's commit date, so a build outside a git checkout must set it (the build fails with that message otherwise). |
+| `VERIFIERS_VERSION=X.Y.Z` | the version in the verifier file's name, `VERIFIERS-<ONCHIP\|COMB>-X.Y.Z.BIN` (`TRUST_STORE=1 PQ_HYBRID=1` products only; default 0.7.0, rides the PRG, so a change relinks). `make package` does not use this default: it needs the value, or a `vX.Y.Z` tag at `HEAD`. |
 | `HTTPS_BODY_TO_REU=1` | stream the response body into the REU instead of `http_resp_buf`. UCI only. |
 | `VIC_BLANK=0` | degrade `vic_blank`/`vic_unblank` to `RTS`. A/B measurement control. |
 | `CA65`, `LD65`, `VICE` | toolchain overrides. |
