@@ -19,6 +19,8 @@ the suite red, and the unmutated copy (control) must stay green:
   no-connected  FIRST/ACCEPT run although the handshake never completed
   no-name-gate  CHANGED runs although the leaf's name did not match
   name-always   cert_pin.s records "name matched" without running the check
+  p256-moved    the P-256 arm prints CHECKING / sets the busy border before the slot check
+  p256-nounbusy the P-256 arm never restores the border (runs [K] with its real verifies, a few minutes)
   port-left     phase A's caller does not restore $01 (left at $34): caught by the DOS
                 stand-in (every entry must see $01 = $36) or, on a path with no DOS call
                 after phase A, by the suite's call watchdog (P384_FAST_TIMEOUT)
@@ -112,6 +114,14 @@ MUTANTS = {
         "        jsr p_setslot\n        jsr p_hash\n.else\n        ldx #REC_P256\n",
         "        jsr p_setslot\n        clc\n.else\n        ldx #REC_P256\n",
         "S", PD),
+    "p256-moved": (      # the P-256 arm's CHECKING line/border before the slot check: printed on a PR_SLOT refusal
+        ["        jsr p_notice            ; ecdsa_verify blanks the screen itself\n", "@kind1: jsr p384_slot_check"],
+        ["", "@kind1: jsr p_notice\n        jsr p384_slot_check"],
+        "N", PD),
+    "p256-nounbusy": (   # the P-256 arm never restores the border (needs the real verify: runs [K] in full)
+        "        jsr ecdsa_verify\n        php\n        jsr p_unbusy\n        plp\n",
+        "        jsr ecdsa_verify\n",
+        "K", PD),
     "port-left": (
         "        pla\n        sta $01\n        plp\n        rts\n",
         "        pla\n        plp\n        rts\n",
@@ -172,7 +182,8 @@ def suite(root, only, product="onchip"):
     env = suite_env(dict(os.environ), product)
     env["P384_TEST_BUILD_DIR"] = str(root / "build")
     env.setdefault("P384_BUILD_DATE", "20260101")
-    env["P384_DRIVER_NO_FULL"] = "1"
+    if "K" not in only:          # [K]'s real P-256 verifies are skipped by NO_FULL
+        env["P384_DRIVER_NO_FULL"] = "1"
     env.setdefault("P384_FAST_TIMEOUT", "300")
     try:
         r = subprocess.run([sys.executable, str(REPO / "tools/test_p384_driver.py"), "--product", product,
@@ -220,7 +231,7 @@ def main():
                 base_hash = h
             else:
                 assert h != base_hash, "the mutant built the control's bytes (stale link?)"
-            only = "ANSGE" if name == "control" else {"N": "AN", "S": "ANS", "G": "AG", "E": "AE"}[MUTANTS[name][2]]
+            only = "ANSGE" if name == "control" else {"N": "AN", "S": "ANS", "G": "AG", "E": "AE", "K": "AK"}[MUTANTS[name][2]]
             rc, fails, out = suite(root, only, product)
             hung = rc is None or "HUNG" in out
             if hung and name != "control":

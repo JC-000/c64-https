@@ -41,7 +41,7 @@ exercises the whole swap, hash, latch and restore path in seconds.
 Usage:  python3 tools/test_p384_driver.py [--product onchip|comb|both] [--only A,N,E,S,G,P,K,F]
 Env:    C64_SKIP_BUILD=1 reuses build/ (one product); P384_TEST_BUILD_DIR points
         at another build dir (mutant runs); P384_DRIVER_NO_FULL=1 skips [F]
-        and the real-verify half of [K]; C64_INIT_WAIT (comb boots precompute).
+        and all of [K] (every [K] check needs a real verify); C64_INIT_WAIT (comb boots precompute).
 """
 import hashlib
 import json
@@ -74,6 +74,7 @@ PRODUCTS = tm.PRODUCTS
 VERSION = "0.7.0"
 
 P256, EMPTY, P384L = 0xA5, 0x00, 0x5A
+BORDER_PRIOR = 0x06
 PV_NONE, PV_OK, PV_FAIL, PV_NC = 0, 1, 2, 3
 STUB_WANT_MAX = 64            # st_want: .res 64 (tools/p384_driver_test/*.s)
 STUB_ADDR = 0xAF4A
@@ -328,6 +329,7 @@ class Rig:
         """One p384_chain_check. Fast cases get FAST_TIMEOUT (the real-verify cases pass their
         own): a call that does not return is a named failure, never an hours-long hang."""
         timeout = FAST_TIMEOUT if timeout is None else timeout
+        self.wr(0xD020, [BORDER_PRIOR])   # a prior border that is not the busy colour ($0B)
         try:
             a, p, port = self.s.call_port("p384_chain_check", 0, timeout=timeout)
         except Exception as e:                       # noqa: BLE001 - any harness timeout/transport error
@@ -338,7 +340,7 @@ class Rig:
             self.s.call("p384_print_verdict", timeout=60.0)       # the policy's outcome line (trust_post calls it)
         v = self.rd(self.L("p384_verdict"), 4)
         return dict(verdict=v[0], reason=v[1], anchor=v[2], clockf=v[3], P=p, port=port,
-                    screen=screen(self.s))
+                    screen=screen(self.s), border=self.rd(0xD020, 1)[0] & 15)
 
     def slot_ok(self):
         return sha(self.rd(self.slot[0], self.slot[1])) == sha(self.pristine)
@@ -356,6 +358,12 @@ class Rig:
         a, p = s.call("ecdsa_verify", timeout=120.0)
         entered = s.rd(MARK, 1)[0]
         return (entered == 1 and p & 1 == 0) if expect_enter else (entered == 0 and p & 1 == 1)
+
+
+def quiet(T, r, tag):
+    """A path refused before any signature work prints no CHECKING line and leaves the border alone."""
+    T.check("CHECKING" not in r["screen"], f"{tag}: no CHECKING line")
+    T.check(r["border"] == BORDER_PRIOR, f"{tag}: the border is untouched", f"${r['border']:X}")
 
 
 def screen(s):
@@ -432,6 +440,7 @@ def case_fast(R, T):
     r = R.run()
     check_after(R, T, "unknown issuer", PV_NC, 0x42, res=r, expect_slot_wr=0)
     T.check("CHAIN" not in r["screen"], "unknown issuer: no CHAIN line (the policy asks instead)")
+    quiet(T, r, "unknown issuer")
 
     # no stash
     R.reset(wiki)
@@ -459,6 +468,15 @@ def case_fast(R, T):
     r = R.run()
     check_after(R, T, "no file", PV_NC, 0x60, res=r, expect_slot_wr=0)
     T.check("CHAIN" not in r["screen"], "no file: no CHAIN line (the policy asks instead)")
+    quiet(T, r, "no file")
+
+    # a P-256 anchor whose slot is not the verifier: refused (PR_SLOT) before any verify
+    R.reset(leaf("github.com"))
+    R.wr(R.L("p384_verifier_slot"), [EMPTY])
+    r = R.run()
+    check_after(R, T, "P-256 anchor, slot latch EMPTY", PV_NC, 0x65, res=r, expect_slot_wr=0, latch_exp=EMPTY, trap=False)
+    quiet(T, r, "P-256 anchor, slot latch EMPTY")
+    R.wr(R.L("p384_verifier_slot"), [P256])
 
     # short file: the ring image comes back short
     R.reset(wiki)
@@ -521,6 +539,7 @@ def case_fast(R, T):
     r = R.run()
     check_after(R, T, "expired leaf", PV_FAIL, 9, res=r, expect_slot_wr=0)
     T.check("CHAIN FAIL" in r["screen"], "expired leaf: the screen says CHAIN FAIL")
+    quiet(T, r, "expired leaf")
 
 
 def case_extent(R, T):
@@ -865,7 +884,6 @@ def case_kind1(R, T):
     print(f"\n[K] P-256 anchor, resident verifier ({R.prod})")
     gh = leaf("github.com")
     R.reset(gh)
-    R.wr(0xD020, [0x06])                  # a prior border that is not the busy colour ($0B)
     R.wr(R.L("p384_border"), [0x77])
     r = R.run(timeout=14400.0)
     T.check("CHECKING CERTIFICATE" in r["screen"], "github: the CHECKING notice is printed for a P-256 anchor too")
@@ -880,7 +898,6 @@ def case_kind1(R, T):
             f"{R.sget('st_reads')} reads")
     T.check("CHAIN OK SECTIGO E36" in r["screen"], "github: CHAIN OK SECTIGO E36 on screen")
     R.reset(flip_sig_bit(gh))
-    R.wr(0xD020, [0x06])
     r = R.run(timeout=14400.0)
     T.check("CHECKING CERTIFICATE" in r["screen"], "github flipped: the CHECKING notice is printed")
     T.check(R.rd(0xD020, 1)[0] & 15 == 0x06, "github flipped: the border is back after a REJECTED verify")

@@ -24,10 +24,11 @@
 ;                      p384_verdict  PV_OK / PV_FAIL / PV_NC (0 = did not run)
 ;                      p384_reason   the ring's RR_/RN_ code or one of ours (PR_*)
 ;                      p384_anchor, p384_clockf   (PV_OK)
-;                    It prints only CHECKING CERTIFICATE (both anchor kinds). The outcome line is the
-;                    policy's (p384_print_verdict, called from trust_post); a
-;                    matched store record (MATCH) and an armed ACCEPT never run
-;                    the check: the accept's key was checked when it was offered.
+;                    It prints only CHECKING CERTIFICATE (both anchor
+;                    kinds). The outcome line is the policy's
+;                    (p384_print_verdict, called from trust_post); a matched
+;                    store record (MATCH) and an armed ACCEPT never run the
+;                    check: the accept's key was checked when it was offered.
 ;
 ; Sequence (design 7): GET_TIME into the ring's clock field; open the verifier
 ; file; read the ring image to $C000 and SHA-256 it against the compiled hash
