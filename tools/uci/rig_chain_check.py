@@ -348,6 +348,7 @@ def fetch(run, store, typed_host, path, answers, *, label, patch=None):
                                                   if cs.CLOSED in r), 0):][:30],
         "final_screen": final,
         "latch_p384_verifier_slot": run.r8("p384_verifier_slot"),
+        "border_color_after": run.client.read_mem(0xD020, 1)[0] & 15,   # the check's busy border ($0B) must be gone
         "p384_verdict": run.r8("p384_verdict"), "p384_reason": run.r8("p384_reason"),
         "diag": run.diag(),
         "p384_anchor": run.r8("p384_anchor"), "p384_clockf": run.r8("p384_clockf"),

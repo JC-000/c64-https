@@ -24,7 +24,7 @@
 ;                      p384_verdict  PV_OK / PV_FAIL / PV_NC (0 = did not run)
 ;                      p384_reason   the ring's RR_/RN_ code or one of ours (PR_*)
 ;                      p384_anchor, p384_clockf   (PV_OK)
-;                    It prints only CHECKING CERTIFICATE. The outcome line is the
+;                    It prints only CHECKING CERTIFICATE (both anchor kinds). The outcome line is the
 ;                    policy's (p384_print_verdict, called from trust_post); a
 ;                    matched store record (MATCH) and an armed ACCEPT never run
 ;                    the check: the accept's key was checked when it was offered.
@@ -269,7 +269,11 @@ p384_body:
         bpl @cp
         lda #0
         sta ecdsa_curve_id      ; P-256
+        jsr p_notice            ; ecdsa_verify blanks the screen itself
         jsr ecdsa_verify
+        php
+        jsr p_unbusy
+        plp
         bcs p_vbad
 p_vok:  lda #PV_OK
         sta p384_verdict
@@ -317,11 +321,8 @@ p_swap:
         sta p384_verdict        ;  turns it into OK
         lda #PR_VERIFY
         sta p384_reason
-        lda #<p_checking_msg
-        ldy #>p_checking_msg
-        jsr print_string
+        jsr p_notice
         jsr vic_blank
-        jsr p_busy
         lda p384_vf_entry+2     ; ecdsa_verify_384, I/O banked in ($01 = $36)
         sta @call+1
         lda p384_vf_entry+3
@@ -624,6 +625,11 @@ p384_note_skip:
         rts
 .endif
 
+; p_notice -- the CHECKING line, then falls into p_busy (both anchor kinds).
+p_notice:
+        lda #<p_checking_msg
+        ldy #>p_checking_msg
+        jsr print_string
 ; p_busy / p_unbusy -- the "working" border and back to what it was before.
 p_busy: lda border_color
         sta p384_border

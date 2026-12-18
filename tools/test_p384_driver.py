@@ -865,7 +865,12 @@ def case_kind1(R, T):
     print(f"\n[K] P-256 anchor, resident verifier ({R.prod})")
     gh = leaf("github.com")
     R.reset(gh)
+    R.wr(0xD020, [0x06])                  # a prior border that is not the busy colour ($0B)
+    R.wr(R.L("p384_border"), [0x77])
     r = R.run(timeout=14400.0)
+    T.check("CHECKING CERTIFICATE" in r["screen"], "github: the CHECKING notice is printed for a P-256 anchor too")
+    T.check(R.rd(R.L("p384_border"), 1)[0] & 15 == 0x06, "github: the busy border was entered (saved the prior colour)")
+    T.check(R.rd(0xD020, 1)[0] & 15 == 0x06, "github: the border is back to its prior value after the check")
     # the P-256 verify itself leaves the slot data-dependent (test_p384_module [A]): what is
     # asserted is that the DRIVER never wrote it (no read landed in the slot) and the latch
     check_after(R, T, "github (Sectigo E36)", PV_OK, 0, res=r, expect_slot_wr=0, trap=False, slot_clean=False)
@@ -875,7 +880,10 @@ def case_kind1(R, T):
             f"{R.sget('st_reads')} reads")
     T.check("CHAIN OK SECTIGO E36" in r["screen"], "github: CHAIN OK SECTIGO E36 on screen")
     R.reset(flip_sig_bit(gh))
+    R.wr(0xD020, [0x06])
     r = R.run(timeout=14400.0)
+    T.check("CHECKING CERTIFICATE" in r["screen"], "github flipped: the CHECKING notice is printed")
+    T.check(R.rd(0xD020, 1)[0] & 15 == 0x06, "github flipped: the border is back after a REJECTED verify")
     check_after(R, T, "github, one signature bit flipped", PV_FAIL, 0x70, res=r, expect_slot_wr=0, trap=False, slot_clean=False)
     T.check("CHAIN FAIL" in r["screen"], "github flipped: CHAIN FAIL on screen")
 

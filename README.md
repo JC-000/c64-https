@@ -319,7 +319,7 @@ otherwise, and nothing here said it before:
   and 92 s on `uci-comb` at 48 MHz (U64E), 72 s and 69 s at 64 MHz (C64
   Ultimate), and about 71 minutes at 1 MHz (on-chip, against a local listener
   presenting the same leaf); a P-256 CA takes 13 to 29 s at turbo. The
-  on-screen `CHECKING CERTIFICATE (UP TO 2 MIN)` line appears for a P-384 CA only: the line is printed and the screen is blanked at once, so you see a solid dark-grey screen for the duration, not readable text (a P-256 CA gives a blank screen and no message). The 2 minutes are an estimate. A certificate outside its dates is
+  on-screen `CHECKING CERTIFICATE (UP TO 2 MIN)` line appears for a P-384 CA and a P-256 CA alike: the line is printed and the screen is blanked at once, so you see a solid dark-grey screen for the duration, not readable text (a P-256 CA finishes well inside the 2 minutes). The 2 minutes are an estimate. A certificate outside its dates is
   refused in under a second, before the signature is checked; the dates are
   compared with the date the Ultimate reports, which is its local time. **Not covered:** revocation, the chain
   from an intermediate to a root, and the request already sent (it went out
