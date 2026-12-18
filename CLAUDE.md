@@ -155,7 +155,7 @@ file has no P-256 image; `uci_dos.s` is resident `TRUST_DOS_CODE` in NET_CODE th
 the driver must not run from `cert_buf`, which `ecdsa_verify_256`/`ec_precompute_256` use as scratch). Code that runs
 while the slot is not P256 must stay outside the slot, `$A000-$BFFF` and `$D000+`. `tools/test_p384_driver.py` (VICE,
 DOS stand-ins `tools/p384_driver_test/dosstub.s` (driver) and `policystub.s` (policy: also serves/captures the store files); `P384_DRIVER_NO_FULL=1` skips the ~75 min-emulated real verifies),
-`tools/mutate_p384_driver.py` (nine mutants, onchip; a mutant run that hangs is reported HUNG, not as a kill).
+`tools/mutate_p384_driver.py` (mutants, onchip; a mutant run that hangs is reported HUNG, not as a kill).
 `make p384-module` (uci onchip/comb only; the same steps, re-run against the final PRG) links the P-384 verifier
 at the PRG's `LIB_NISTCURVES_P256_CODE` slot into `build/p384/` (slot image, ring image,
 pristine slot, JSON); `tools/test_p384_module.py` swaps it in under VICE and checks both curves.

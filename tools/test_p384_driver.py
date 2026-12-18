@@ -314,6 +314,7 @@ class Rig:
             s.wr(self.L("p384_name_ok"), [name_ok])
         self.stage(host_leaf)
         self.wr(0x0400, b"\x20" * 1000)
+        self.wr(0xD020, [BORDER_PRIOR])   # a prior border that is not the busy colour ($0B); before any snapshot
         self.wr(self.L("p384_verdict"), [0x77, 0x77, 0x77, 0x77])
 
     def has(self, name):
@@ -329,7 +330,6 @@ class Rig:
         """One p384_chain_check. Fast cases get FAST_TIMEOUT (the real-verify cases pass their
         own): a call that does not return is a named failure, never an hours-long hang."""
         timeout = FAST_TIMEOUT if timeout is None else timeout
-        self.wr(0xD020, [BORDER_PRIOR])   # a prior border that is not the busy colour ($0B)
         try:
             a, p, port = self.s.call_port("p384_chain_check", 0, timeout=timeout)
         except Exception as e:                       # noqa: BLE001 - any harness timeout/transport error
@@ -905,12 +905,20 @@ def case_kind1(R, T):
     T.check("CHAIN FAIL" in r["screen"], "github flipped: CHAIN FAIL on screen")
 
 
+REG_SPANS = ((0xD000, 0x11), (0xD015, 0x0A), (0xD020, 0x0F), (0xDC02, 2), (0xDC0E, 2), (0xDD02, 2), (0xDD0E, 2))
+
+
+def reg_diff(a, b):
+    """The register addresses where two 'regs' snapshots differ, as text."""
+    addrs = [x for st, n in REG_SPANS for x in range(st, st + n)]
+    return ",".join("$%04X:%02X->%02X" % (ad, x, y) for ad, x, y in zip(addrs, a, b) if x != y)
+
+
 def snapshot(R):
     s = R.s
     ram = lambda a, n: tm.rd_ram(s.tr, a, n)
     return dict(vec=ram(0xFFFA, 6), sq=s.rd(R.L("sqtab_lo"), 0x400), ring=s.rd(R.L("tcp_recv_head"), 4),
-                regs=b"".join(s.rd(a, n) for a, n in ((0xD000, 0x11), (0xD015, 0x0A), (0xD020, 0x0F),
-                                                      (0xDC02, 2), (0xDC0E, 2), (0xDD02, 2), (0xDD0E, 2))),
+                regs=b"".join(s.rd(a, n) for a, n in REG_SPANS),
                 stash=ram(0xD000, 2048))
 
 
@@ -935,7 +943,8 @@ def case_full(R, T):
         for k, nm in (("vec", "RAM vectors $FFFA-$FFFF"), ("sq", "sqtab $BC00-$BFFF"),
                       ("ring", "TCP ring pointers"), ("regs", "VIC/CIA registers"),
                       ("stash", "the $D000 stash")):
-            T.check(before[k] == after[k], f"{tag}: {nm} unchanged")
+            T.check(before[k] == after[k], f"{tag}: {nm} unchanged",
+                    reg_diff(before[k], after[k]) if k == "regs" else "")
         # P-256 afterwards: a KAT (comb: the comb path)
         for idx in (0, 3):
             v = kat.KAT_VECTORS[idx]

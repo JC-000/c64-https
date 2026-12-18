@@ -173,9 +173,12 @@ def verdict(rc, fails, out):
     suite's own call watchdog, count."""
     if rc == 0:
         return "survived"
-    if fails or "WATCHDOG" in out:
+    real = [f for f in fails if "WATCHDOG" not in f]
+    if real:
         return "kill"
-    return "problem"
+    if "WATCHDOG" in out and "ConnectionError" not in out:
+        return "kill"           # the call never returned (a hang the suite's watchdog named)
+    return "problem"            # no failed check: a lost VICE connection or a broken build is not a kill
 
 
 def suite(root, only, product="onchip"):
@@ -231,7 +234,8 @@ def main():
                 base_hash = h
             else:
                 assert h != base_hash, "the mutant built the control's bytes (stale link?)"
-            only = "ANSGE" if name == "control" else {"N": "AN", "S": "ANS", "G": "AG", "E": "AE", "K": "AK"}[MUTANTS[name][2]]
+            ksel = any(MUTANTS[m][2] == "K" for m in MUTANTS if m in want)
+            only = ("ANSGEK" if ksel else "ANSGE") if name == "control" else {"N": "AN", "S": "ANS", "G": "AG", "E": "AE", "K": "AK"}[MUTANTS[name][2]]
             rc, fails, out = suite(root, only, product)
             hung = rc is None or "HUNG" in out
             if hung and name != "control":
