@@ -348,6 +348,7 @@ def fetch(run, store, typed_host, path, answers, *, label, patch=None):
                                                   if cs.CLOSED in r), 0):][:30],
         "final_screen": final,
         "latch_p384_verifier_slot": run.r8("p384_verifier_slot"),
+        "border_color_after": run.client.read_mem(0xD020, 1)[0] & 15,   # asserted in fetch(): the busy border ($0B) must be gone
         "p384_verdict": run.r8("p384_verdict"), "p384_reason": run.r8("p384_reason"),
         "diag": run.diag(),
         "p384_anchor": run.r8("p384_anchor"), "p384_clockf": run.r8("p384_clockf"),
@@ -362,6 +363,8 @@ def fetch(run, store, typed_host, path, answers, *, label, patch=None):
         "mode": r.mode, "flags": r.flags, "spki4": r.spki[:4].hex().upper()}
     run.fetches.append(rec)
     d = rec["durations"]
+    run.check(rec["border_color_after"] != 0x0B,
+              f"{label}: the busy border ($0B) is gone after the fetch (${rec['border_color_after']:X})")
     print(f"  [{label}] {typed_host}: verdict={rec['verdict_text']!r} prompts={rec['prompts']} "
           f"handshake+GET={d['handshake_get']}s check={d['check']}s total={d['total']}s "
           f"(poll gap max {rec['poll_gap_max_s']}s)")
@@ -376,6 +379,10 @@ def followup(run, host, path, answers, why):
     run.check(rec["tls_reached_connected"] != 0 or "CONNECTION CLOSED" in " ".join(rec["final_screen"]),
               f"{why}: the follow-up fetch completed a handshake (P-256 verify works)")
     return rec
+
+
+def checking_shown(rec):
+    return "CHECKING CERTIFICATE" in " ".join(rec["after_close_rows"] + rec["final_screen"])
 
 
 def expect_verdict(run, rec, host, *, label):
@@ -394,6 +401,7 @@ def expect_verdict(run, rec, host, *, label):
         return
     run.check(v is not None and v["kind"] == "ok" and v["anchor"] == anchor,
               f"{label}: CHAIN OK {anchor} (got {rec['verdict_text']!r})")
+    run.check(checking_shown(rec), f"{label}: CHECKING CERTIFICATE was printed (a verify ran)")
 
 
 def expect_clock_verdict(run, rec, host, exp):
@@ -406,6 +414,7 @@ def expect_clock_verdict(run, rec, host, exp):
         run.check(v is not None and v["kind"] == "ok" and v["anchor"] == anchor
                   and bool(v.get("clock_not_set")) == bool(exp.suffix),
                   f"{label}: CHAIN OK {anchor}{exp.suffix} (got {rec['verdict_text']!r})")
+        run.check(checking_shown(rec), f"{label}: CHECKING CERTIFICATE was printed (a verify ran)")
         run.check(rec["p384_clockf"] == exp.clockf, f"{label}: p384_clockf == {exp.clockf} (got {rec['p384_clockf']})")
     else:
         run.check(v is not None and v["kind"] == "fail" and v["reason"].upper() == f"{exp.reason:02X}",

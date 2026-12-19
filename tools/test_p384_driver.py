@@ -41,7 +41,7 @@ exercises the whole swap, hash, latch and restore path in seconds.
 Usage:  python3 tools/test_p384_driver.py [--product onchip|comb|both] [--only A,N,E,S,G,P,K,F]
 Env:    C64_SKIP_BUILD=1 reuses build/ (one product); P384_TEST_BUILD_DIR points
         at another build dir (mutant runs); P384_DRIVER_NO_FULL=1 skips [F]
-        and the real-verify half of [K]; C64_INIT_WAIT (comb boots precompute).
+        and all of [K] (every [K] check needs a real verify); C64_INIT_WAIT (comb boots precompute).
 """
 import hashlib
 import json
@@ -74,6 +74,7 @@ PRODUCTS = tm.PRODUCTS
 VERSION = "0.7.0"
 
 P256, EMPTY, P384L = 0xA5, 0x00, 0x5A
+BORDER_PRIOR = 0x06
 PV_NONE, PV_OK, PV_FAIL, PV_NC = 0, 1, 2, 3
 STUB_WANT_MAX = 64            # st_want: .res 64 (tools/p384_driver_test/*.s)
 STUB_ADDR = 0xAF4A
@@ -313,6 +314,7 @@ class Rig:
             s.wr(self.L("p384_name_ok"), [name_ok])
         self.stage(host_leaf)
         self.wr(0x0400, b"\x20" * 1000)
+        self.wr(0xD020, [BORDER_PRIOR])   # a prior border that is not the busy colour ($0B); before any snapshot
         self.wr(self.L("p384_verdict"), [0x77, 0x77, 0x77, 0x77])
 
     def has(self, name):
@@ -338,7 +340,7 @@ class Rig:
             self.s.call("p384_print_verdict", timeout=60.0)       # the policy's outcome line (trust_post calls it)
         v = self.rd(self.L("p384_verdict"), 4)
         return dict(verdict=v[0], reason=v[1], anchor=v[2], clockf=v[3], P=p, port=port,
-                    screen=screen(self.s))
+                    screen=screen(self.s), border=self.rd(0xD020, 1)[0] & 15)
 
     def slot_ok(self):
         return sha(self.rd(self.slot[0], self.slot[1])) == sha(self.pristine)
@@ -356,6 +358,12 @@ class Rig:
         a, p = s.call("ecdsa_verify", timeout=120.0)
         entered = s.rd(MARK, 1)[0]
         return (entered == 1 and p & 1 == 0) if expect_enter else (entered == 0 and p & 1 == 1)
+
+
+def quiet(T, r, tag):
+    """A path refused before any signature work prints no CHECKING line and leaves the border alone."""
+    T.check("CHECKING" not in r["screen"], f"{tag}: no CHECKING line")
+    T.check(r["border"] == BORDER_PRIOR, f"{tag}: the border is untouched", f"${r['border']:X}")
 
 
 def screen(s):
@@ -432,6 +440,7 @@ def case_fast(R, T):
     r = R.run()
     check_after(R, T, "unknown issuer", PV_NC, 0x42, res=r, expect_slot_wr=0)
     T.check("CHAIN" not in r["screen"], "unknown issuer: no CHAIN line (the policy asks instead)")
+    quiet(T, r, "unknown issuer")
 
     # no stash
     R.reset(wiki)
@@ -459,6 +468,15 @@ def case_fast(R, T):
     r = R.run()
     check_after(R, T, "no file", PV_NC, 0x60, res=r, expect_slot_wr=0)
     T.check("CHAIN" not in r["screen"], "no file: no CHAIN line (the policy asks instead)")
+    quiet(T, r, "no file")
+
+    # a P-256 anchor whose slot is not the verifier: refused (PR_SLOT) before any verify
+    R.reset(leaf("github.com"))
+    R.wr(R.L("p384_verifier_slot"), [EMPTY])
+    r = R.run()
+    check_after(R, T, "P-256 anchor, slot latch EMPTY", PV_NC, 0x65, res=r, expect_slot_wr=0, latch_exp=EMPTY, trap=False)
+    quiet(T, r, "P-256 anchor, slot latch EMPTY")
+    R.wr(R.L("p384_verifier_slot"), [P256])
 
     # short file: the ring image comes back short
     R.reset(wiki)
@@ -521,6 +539,7 @@ def case_fast(R, T):
     r = R.run()
     check_after(R, T, "expired leaf", PV_FAIL, 9, res=r, expect_slot_wr=0)
     T.check("CHAIN FAIL" in r["screen"], "expired leaf: the screen says CHAIN FAIL")
+    quiet(T, r, "expired leaf")
 
 
 def case_extent(R, T):
@@ -865,7 +884,11 @@ def case_kind1(R, T):
     print(f"\n[K] P-256 anchor, resident verifier ({R.prod})")
     gh = leaf("github.com")
     R.reset(gh)
+    R.wr(R.L("p384_border"), [0x77])
     r = R.run(timeout=14400.0)
+    T.check("CHECKING CERTIFICATE" in r["screen"], "github: the CHECKING notice is printed for a P-256 anchor too")
+    T.check(R.rd(R.L("p384_border"), 1)[0] & 15 == 0x06, "github: the busy border was entered (saved the prior colour)")
+    T.check(R.rd(0xD020, 1)[0] & 15 == 0x06, "github: the border is back to its prior value after the check")
     # the P-256 verify itself leaves the slot data-dependent (test_p384_module [A]): what is
     # asserted is that the DRIVER never wrote it (no read landed in the slot) and the latch
     check_after(R, T, "github (Sectigo E36)", PV_OK, 0, res=r, expect_slot_wr=0, trap=False, slot_clean=False)
@@ -876,16 +899,26 @@ def case_kind1(R, T):
     T.check("CHAIN OK SECTIGO E36" in r["screen"], "github: CHAIN OK SECTIGO E36 on screen")
     R.reset(flip_sig_bit(gh))
     r = R.run(timeout=14400.0)
+    T.check("CHECKING CERTIFICATE" in r["screen"], "github flipped: the CHECKING notice is printed")
+    T.check(R.rd(0xD020, 1)[0] & 15 == 0x06, "github flipped: the border is back after a REJECTED verify")
     check_after(R, T, "github, one signature bit flipped", PV_FAIL, 0x70, res=r, expect_slot_wr=0, trap=False, slot_clean=False)
     T.check("CHAIN FAIL" in r["screen"], "github flipped: CHAIN FAIL on screen")
+
+
+REG_SPANS = ((0xD000, 0x11), (0xD015, 0x0A), (0xD020, 0x0F), (0xDC02, 2), (0xDC0E, 2), (0xDD02, 2), (0xDD0E, 2))
+
+
+def reg_diff(a, b):
+    """The register addresses where two 'regs' snapshots differ, as text."""
+    addrs = [x for st, n in REG_SPANS for x in range(st, st + n)]
+    return ",".join("$%04X:%02X->%02X" % (ad, x, y) for ad, x, y in zip(addrs, a, b) if x != y)
 
 
 def snapshot(R):
     s = R.s
     ram = lambda a, n: tm.rd_ram(s.tr, a, n)
     return dict(vec=ram(0xFFFA, 6), sq=s.rd(R.L("sqtab_lo"), 0x400), ring=s.rd(R.L("tcp_recv_head"), 4),
-                regs=b"".join(s.rd(a, n) for a, n in ((0xD000, 0x11), (0xD015, 0x0A), (0xD020, 0x0F),
-                                                      (0xDC02, 2), (0xDC0E, 2), (0xDD02, 2), (0xDD0E, 2))),
+                regs=b"".join(s.rd(a, n) for a, n in REG_SPANS),
                 stash=ram(0xD000, 2048))
 
 
@@ -910,7 +943,8 @@ def case_full(R, T):
         for k, nm in (("vec", "RAM vectors $FFFA-$FFFF"), ("sq", "sqtab $BC00-$BFFF"),
                       ("ring", "TCP ring pointers"), ("regs", "VIC/CIA registers"),
                       ("stash", "the $D000 stash")):
-            T.check(before[k] == after[k], f"{tag}: {nm} unchanged")
+            T.check(before[k] == after[k], f"{tag}: {nm} unchanged",
+                    reg_diff(before[k], after[k]) if k == "regs" else "")
         # P-256 afterwards: a KAT (comb: the comb path)
         for idx in (0, 3):
             v = kat.KAT_VECTORS[idx]
