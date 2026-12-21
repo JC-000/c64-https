@@ -27,14 +27,16 @@ the suite red, and the unmutated copy (control) must stay green:
                 stand-in (every entry must see $01 = $36) or, on a path with no DOS call
                 after phase A, by the suite's call watchdog (P384_FAST_TIMEOUT)
 
-A mutant the suite cannot finish (the call never returns, or the run exceeds its
-bound) is reported HUNG and counted as a PROBLEM, not as a kill: only a suite that
-goes red AND exits is a kill.
+A mutant run that exceeds the suite bound (P384_MUTANT_TIMEOUT) is reported HUNG and
+counted as a PROBLEM, not as a kill. A single call that never returns is different: the
+suite's own watchdog (P384_FAST_TIMEOUT) names it and the suite exits red, which verdict()
+counts as a kill (port-left depends on it) unless the output shows a lost VICE
+(ConnectionError), which is a PROBLEM. Only a suite that goes red AND exits is a kill.
 
 Same-second relink precaution (make 3.81, 1 s mtime): the copy is cold-built,
 the objects and the PRG are unlinked before every build, and each mutant's PRG
 sha256 must differ from the control's. Usage:
-    python3 tools/mutate_p384_driver.py [--product onchip|comb] [--only name,name]  (needs ca65/ld65, VICE)
+    python3 tools/mutate_p384_driver.py [--product onchip|comb] [--only name,name] [--cases ANK]  (needs ca65/ld65, VICE)
 """
 import hashlib
 import os
@@ -132,6 +134,18 @@ MUTANTS = {
         "p_unbusy:\n        lda p384_border\n        sta border_color\n        rts\n",
         "p_unbusy:\n        lda p384_border\n        sta border_color\n        lda #$01\n        sta $d021\n        rts\n",
         "F", PD),
+    "unbusy-bg": (       # the border restored from $D021 (the KERNAL's $06) instead of the saved colour
+        "p_unbusy:\n        lda p384_border\n        sta border_color\n        rts\n",
+        "p_unbusy:\n        lda bg_color\n        sta border_color\n        rts\n",
+        "N", PD),
+    "busy-save-bg": (    # the prior colour saved from $D021 instead of the border
+        "p_busy: lda border_color\n        sta p384_border\n",
+        "p_busy: lda bg_color\n        sta p384_border\n",
+        "N", PD),
+    "busy-nowrite": (    # the busy colour is never written: the saved/restored border looks right, nothing is visible
+        "        lda #BUSY_BORDER\n        sta border_color\n        rts\np_unbusy:",
+        "        rts\np_unbusy:",
+        "N", PD),
     "port-left": (
         "        pla\n        sta $01\n        plp\n        rts\n",
         "        pla\n        plp\n        rts\n",
@@ -197,6 +211,8 @@ def suite(root, only, product="onchip"):
     env.setdefault("P384_BUILD_DATE", "20260101")
     if "K" not in only and "F" not in only:   # [K]'s and [F]'s real verifies are skipped by NO_FULL
         env["P384_DRIVER_NO_FULL"] = "1"
+    else:
+        env.pop("P384_DRIVER_NO_FULL", None)     # an inherited NO_FULL would silently drop [K]/[F] from the control
     env.setdefault("P384_DRIVER_F_ITERS", "1")   # [F] in a mutant run: the first leaf only
     env.setdefault("P384_FAST_TIMEOUT", "300")
     try:
@@ -219,6 +235,10 @@ def main():
     want = set(MUTANTS)
     if "--only" in sys.argv:
         want = set(sys.argv[sys.argv.index("--only") + 1].split(","))
+        unknown = sorted(want - set(MUTANTS))
+        if unknown:
+            sys.exit("unknown mutant name(s): %s (known: %s)" % (", ".join(unknown), ", ".join(MUTANTS)))
+    cases = sys.argv[sys.argv.index("--cases") + 1] if "--cases" in sys.argv else None   # override every mutant's case letters
     work = Path(tempfile.mkdtemp(prefix="p384-mutate-"))
     bad = 0
     try:
@@ -249,6 +269,8 @@ def main():
             fsel = any(MUTANTS[m][2] == "F" for m in MUTANTS if m in want)
             only = (("ANSGE" + ("K" if ksel else "") + ("F" if fsel else "")) if name == "control"
                     else {"N": "AN", "S": "ANS", "G": "AG", "E": "AE", "K": "AK", "F": "AF"}[MUTANTS[name][2]])
+            if cases:
+                only = "".join(sorted(set("ANSGE") | set(cases))) if name == "control" else cases
             rc, fails, out = suite(root, only, product)
             hung = rc is None or "HUNG" in out
             if hung and name != "control":
