@@ -21,6 +21,9 @@ the suite red, and the unmutated copy (control) must stay green:
   name-always   cert_pin.s records "name matched" without running the check
   p256-moved    the P-256 arm prints CHECKING / sets the busy border before the slot check
   p256-nounbusy the P-256 arm never restores the border (runs [K] with its real verifies, a few minutes)
+  unbusy-bg     the border is restored from $D021 (bg_color), not the saved colour
+  busy-save-bg  the prior colour is saved from $D021, not the border
+  busy-nowrite  the busy colour is never written (save/restore look right, nothing visible)
   unblank-skipped  the P-384 path never unblanks (only [F]'s $D011 compare sees it)
   reg-left      p_unbusy leaves $D021 changed (only [F]'s register compare sees it)
   port-left     phase A's caller does not restore $01 (left at $34): caught by the DOS
@@ -31,7 +34,7 @@ A mutant run that exceeds the suite bound (P384_MUTANT_TIMEOUT) is reported HUNG
 counted as a PROBLEM, not as a kill. A single call that never returns is different: the
 suite's own watchdog (P384_FAST_TIMEOUT) names it and the suite exits red, which verdict()
 counts as a kill (port-left depends on it) unless the output shows a lost VICE
-(ConnectionError), which is a PROBLEM. Only a suite that goes red AND exits is a kill.
+(ConnectionError, ConnectionResetError, BrokenPipeError, EOFError, ...), which is a PROBLEM. Only a suite that goes red AND exits is a kill.
 
 Same-second relink precaution (make 3.81, 1 s mtime): the copy is cold-built,
 the objects and the PRG are unlinked before every build, and each mutant's PRG
@@ -40,6 +43,7 @@ sha256 must differ from the control's. Usage:
 """
 import hashlib
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -191,6 +195,9 @@ def suite_env(env, product):
     return env
 
 
+LOST_VICE = re.compile(r"Connection(?:Reset|Aborted|Refused)?Error|BrokenPipeError|EOFError")
+
+
 def verdict(rc, fails, out):
     """'kill' | 'survived' | 'problem'. A red run with no FAIL line is not a kill
     (the menu never appeared, the build is wrong): only failed checks, or the
@@ -200,7 +207,7 @@ def verdict(rc, fails, out):
     real = [f for f in fails if "WATCHDOG" not in f]
     if real:
         return "kill"
-    if "WATCHDOG" in out and "ConnectionError" not in out:
+    if "WATCHDOG" in out and not LOST_VICE.search(out):
         return "kill"           # the call never returned (a hang the suite's watchdog named)
     return "problem"            # no failed check: a lost VICE connection or a broken build is not a kill
 
@@ -235,7 +242,7 @@ def main():
     want = set(MUTANTS)
     if "--only" in sys.argv:
         want = set(sys.argv[sys.argv.index("--only") + 1].split(","))
-        unknown = sorted(want - set(MUTANTS))
+        unknown = sorted(want - set(MUTANTS) - {"control"})   # "control" alone runs only the control
         if unknown:
             sys.exit("unknown mutant name(s): %s (known: %s)" % (", ".join(unknown), ", ".join(MUTANTS)))
     cases = sys.argv[sys.argv.index("--cases") + 1] if "--cases" in sys.argv else None   # override every mutant's case letters
