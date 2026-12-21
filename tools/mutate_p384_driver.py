@@ -21,6 +21,8 @@ the suite red, and the unmutated copy (control) must stay green:
   name-always   cert_pin.s records "name matched" without running the check
   p256-moved    the P-256 arm prints CHECKING / sets the busy border before the slot check
   p256-nounbusy the P-256 arm never restores the border (runs [K] with its real verifies, a few minutes)
+  unblank-skipped  the P-384 path never unblanks (only [F]'s $D011 compare sees it)
+  reg-left      p_unbusy leaves $D021 changed (only [F]'s register compare sees it)
   port-left     phase A's caller does not restore $01 (left at $34): caught by the DOS
                 stand-in (every entry must see $01 = $36) or, on a path with no DOS call
                 after phase A, by the suite's call watchdog (P384_FAST_TIMEOUT)
@@ -122,6 +124,14 @@ MUTANTS = {
         "        jsr ecdsa_verify\n        php\n        jsr p_unbusy\n        plp\n",
         "        jsr ecdsa_verify\n",
         "K", PD),
+    "unblank-skipped": (  # the P-384 path never unblanks: DEN ($D011 bit 4) left clear; only [F]'s register compare sees it
+        "        jsr vic_unblank\n        jsr p_unbusy\n        plp\n        bcs :+ ",
+        "        jsr p_unbusy\n        plp\n        bcs :+ ",
+        "F", PD),
+    "reg-left": (        # p_unbusy also leaves $D021 changed: a span register that check_after (border only) does not read
+        "p_unbusy:\n        lda p384_border\n        sta border_color\n        rts\n",
+        "p_unbusy:\n        lda p384_border\n        sta border_color\n        lda #$01\n        sta $d021\n        rts\n",
+        "F", PD),
     "port-left": (
         "        pla\n        sta $01\n        plp\n        rts\n",
         "        pla\n        plp\n        rts\n",
@@ -185,8 +195,9 @@ def suite(root, only, product="onchip"):
     env = suite_env(dict(os.environ), product)
     env["P384_TEST_BUILD_DIR"] = str(root / "build")
     env.setdefault("P384_BUILD_DATE", "20260101")
-    if "K" not in only:          # [K]'s real P-256 verifies are skipped by NO_FULL
+    if "K" not in only and "F" not in only:   # [K]'s and [F]'s real verifies are skipped by NO_FULL
         env["P384_DRIVER_NO_FULL"] = "1"
+    env.setdefault("P384_DRIVER_F_ITERS", "1")   # [F] in a mutant run: the first leaf only
     env.setdefault("P384_FAST_TIMEOUT", "300")
     try:
         r = subprocess.run([sys.executable, str(REPO / "tools/test_p384_driver.py"), "--product", product,
@@ -235,7 +246,9 @@ def main():
             else:
                 assert h != base_hash, "the mutant built the control's bytes (stale link?)"
             ksel = any(MUTANTS[m][2] == "K" for m in MUTANTS if m in want)
-            only = ("ANSGEK" if ksel else "ANSGE") if name == "control" else {"N": "AN", "S": "ANS", "G": "AG", "E": "AE", "K": "AK"}[MUTANTS[name][2]]
+            fsel = any(MUTANTS[m][2] == "F" for m in MUTANTS if m in want)
+            only = (("ANSGE" + ("K" if ksel else "") + ("F" if fsel else "")) if name == "control"
+                    else {"N": "AN", "S": "ANS", "G": "AG", "E": "AE", "K": "AK", "F": "AF"}[MUTANTS[name][2]])
             rc, fails, out = suite(root, only, product)
             hung = rc is None or "HUNG" in out
             if hung and name != "control":

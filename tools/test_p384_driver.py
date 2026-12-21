@@ -129,6 +129,8 @@ def tp_of(entry):
     return M.tp_model(entry) or bytes(32)
 
 
+F_ITERS = int(os.environ.get("P384_DRIVER_F_ITERS", "4"))   # [F]: only the first N leaves (mutant runs use 1)
+
 FAST_TIMEOUT = float(os.environ.get("P384_FAST_TIMEOUT", "900"))
 
 
@@ -905,7 +907,15 @@ def case_kind1(R, T):
     T.check("CHAIN FAIL" in r["screen"], "github flipped: CHAIN FAIL on screen")
 
 
-REG_SPANS = ((0xD000, 0x11), (0xD015, 0x0A), (0xD020, 0x0F), (0xDC02, 2), (0xDC0E, 2), (0xDD02, 2), (0xDD0E, 2))
+REG_SPANS = ((0xD000, 0x12), (0xD015, 0x0A), (0xD020, 0x0F), (0xDC02, 2), (0xDC0E, 2), (0xDD02, 2), (0xDD0E, 2))
+# Bits the hardware changes by itself, so a before/after compare must not see them. Only bits
+# shown to move with no driver code running are here (probe in the 2026-12-21 report):
+#   $D019 bit 0  the raster IRQ latch. The VIC sets it whenever the raster passes the compare
+#                line, even with the IRQ disabled ($D01A low nibble 0); after an ack write and
+#                four non-driver calls it was set again. Nothing in src/ acks or reads $D019.
+#   $D011 bit 7  reads back the raster line's bit 8 (the compare MSB is write-only there).
+# $D011 is in the span so a driver that leaves the display blanked (DEN, bit 4) is caught.
+REG_MASK = {0xD019: 0xFE, 0xD011: 0x7F}
 
 
 def reg_diff(a, b):
@@ -914,11 +924,17 @@ def reg_diff(a, b):
     return ",".join("$%04X:%02X->%02X" % (ad, x, y) for ad, x, y in zip(addrs, a, b) if x != y)
 
 
+def mask_regs(raw):
+    """The 'regs' bytes with REG_MASK applied (the bits that change with no driver involved)."""
+    addrs = [x for st, n in REG_SPANS for x in range(st, st + n)]
+    return bytes(b & REG_MASK.get(a, 0xFF) for a, b in zip(addrs, raw))
+
+
 def snapshot(R):
     s = R.s
     ram = lambda a, n: tm.rd_ram(s.tr, a, n)
     return dict(vec=ram(0xFFFA, 6), sq=s.rd(R.L("sqtab_lo"), 0x400), ring=s.rd(R.L("tcp_recv_head"), 4),
-                regs=b"".join(s.rd(a, n) for a, n in REG_SPANS),
+                regs=mask_regs(b"".join(s.rd(a, n) for a, n in REG_SPANS)),
                 stash=ram(0xD000, 2048))
 
 
@@ -930,7 +946,7 @@ def case_full(R, T):
     for tag, der, want in (("wikipedia (P-384 anchor)", wiki, (PV_OK, 0)),
                            ("wikipedia, one signature bit flipped", flip_sig_bit(wiki), (PV_FAIL, 0x70)),
                            ("wikipedia YE1 (P-384 anchor 2)", ye1, (PV_OK, 0)),
-                           ("wikipedia YE1, one signature bit flipped", flip_sig_bit(ye1), (PV_FAIL, 0x70))):
+                           ("wikipedia YE1, one signature bit flipped", flip_sig_bit(ye1), (PV_FAIL, 0x70)))[:F_ITERS]:
         R.reset(der)
         before = snapshot(R)
         t0 = jiffies(R.s)
