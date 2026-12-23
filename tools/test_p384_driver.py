@@ -18,9 +18,11 @@ exercises the whole swap, hash, latch and restore path in seconds.
   [A] boot: comb's pristine slot is in REU bank 2 and equals the PRG's bytes.
   [F] full: wikipedia leaves (Let's Encrypt YE2 and YE1, P-384) -> CHAIN OK through the
       real module; then the same leaves with one signature bit flipped -> CHAIN
-      FAIL; YE2's key in the anchor extent changed and the table's record re-hashed -> CHAIN FAIL. After each: latch, slot == pristine, file closed, $01/I/D, vectors,
-      sqtab, I/O registers, TCP ring pointers; a P-256 KAT passes afterwards
-      (comb: the comb path).
+      FAIL (P384_DRIVER_F_ITERS keeps only the first N of these four); YE2's key in the
+      anchor extent changed and the table's record re-hashed -> CHAIN FAIL. After each
+      leaf: latch, slot == pristine, file closed, $01/I/D, vectors, sqtab, TCP ring
+      pointers, VIC/CIA registers (REG_MASK drops two self-changing bits); a P-256 KAT
+      passes afterwards (comb: the comb path).
   [K] P-256 anchor (github, Sectigo E36): verdict from the resident verifier,
       the slot never written; the same with one signature bit flipped.
   [E] the anchor extent (a fourth file record at $A000, hashed before phase A): wrong
@@ -31,7 +33,9 @@ exercises the whole swap, hash, latch and restore path in seconds.
       pristine one bit off (onchip); P-384 image one bit off; read error mid
       image; clock unreadable (dates skipped): the documented verdict, the
       latch, the slot, the closed file, and the NEXT ecdsa_verify (a planted trap
-      at the slot's entry runs only when the latch says P256).
+      at the slot's entry runs only when the latch says P256). Also the busy border,
+      read WHILE the verify runs (stand-in verifiers, both arms) and the prior colour
+      back afterwards.
   [R] the restore: a restore that cannot verify leaves the latch EMPTY (onchip:
       the file's pristine bytes corrupted on the restore read; comb: the REU
       stash corrupted); the gate then restores from a good file, or prints
@@ -41,7 +45,11 @@ exercises the whole swap, hash, latch and restore path in seconds.
 Usage:  python3 tools/test_p384_driver.py [--product onchip|comb|both] [--only A,N,E,S,G,P,K,F]
 Env:    C64_SKIP_BUILD=1 reuses build/ (one product); P384_TEST_BUILD_DIR points
         at another build dir (mutant runs); P384_DRIVER_NO_FULL=1 skips [F]
-        and all of [K] (every [K] check needs a real verify); C64_INIT_WAIT (comb boots precompute).
+        and all of [K] (every [K] check needs a real verify; parsed like the repo's other
+        skip flags: empty/0/no/false/off = not set); C64_INIT_WAIT (comb boots precompute).
+        P384_DRIVER_F_ITERS=n (integer >= 1, default 4) runs only the first n [F] leaves;
+        below 4 the run is PARTIAL (named in the output and in the final verdict, exit
+        still 0 if nothing failed); 0, negative or non-numeric exits 2 before VICE starts.
 """
 import hashlib
 import json
@@ -55,7 +63,7 @@ import tempfile
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _pq_testlib as _pq  # noqa: E402
 from _pq_testlib import Session, Tally  # noqa: E402
-from _skip_policy import verdict  # noqa: E402
+from _skip_policy import verdict, _print_block  # noqa: E402
 import test_p384_module as tm  # noqa: E402
 import test_ecdsa_kat_oracle as kat  # noqa: E402
 import p384_ring_model as M  # noqa: E402
@@ -74,7 +82,9 @@ PRODUCTS = tm.PRODUCTS
 VERSION = "0.7.0"
 
 P256, EMPTY, P384L = 0xA5, 0x00, 0x5A
-BORDER_PRIOR = 0x06
+BORDER_PRIOR = 0x02     # must equal none of $D021 (KERNAL $06), the busy colour $0B, the boot default $0E: a
+                        # driver that saves/restores from bg_color or hardcodes either colour must not pass
+BUSY_COLOUR = 0x0B
 PV_NONE, PV_OK, PV_FAIL, PV_NC = 0, 1, 2, 3
 STUB_WANT_MAX = 64            # st_want: .res 64 (tools/p384_driver_test/*.s)
 STUB_ADDR = 0xAF4A
@@ -128,6 +138,30 @@ def flip_sig_bit(der):
 def tp_of(entry):
     return M.tp_model(entry) or bytes(32)
 
+
+F_ITERS_ALL = 4
+F_ITERS = F_ITERS_ALL        # [F]: only the first N leaves (mutant runs use 1); set by main() via parse_f_iters()
+PARTIAL = []                 # what this run did not cover; main() prints it in the verdict
+_ENV_FALSE = frozenset({"", "0", "no", "false", "off"})   # same spellings as tools/uci/_reu_preflight.env_flag_enabled
+
+
+def env_on(name):
+    return os.environ.get(name, "").strip().lower() not in _ENV_FALSE
+
+
+def parse_f_iters():
+    """P384_DRIVER_F_ITERS as an int in 1..4, or a SystemExit(2) naming the value."""
+    raw = os.environ.get("P384_DRIVER_F_ITERS")
+    if raw is None or raw.strip() == "":
+        return F_ITERS_ALL
+    try:
+        n = int(raw.strip())
+    except ValueError:
+        n = 0
+    if n < 1:
+        print(f"P384_DRIVER_F_ITERS={raw!r}: not an integer >= 1; refusing to run with fewer than one [F] leaf")
+        sys.exit(2)
+    return min(n, F_ITERS_ALL)
 
 FAST_TIMEOUT = float(os.environ.get("P384_FAST_TIMEOUT", "900"))
 
@@ -258,7 +292,7 @@ class Rig:
         self.serve(self.cur_file)
 
     # ---- patch the table for a fake P-384 module ----
-    def fake_module(self, accept, poison=False):
+    def fake_module(self, accept, poison=False, probe=False):
         """File = ring + extent [+ p256] + a 16-byte module; table + entry patched in RAM.
         poison: the module first fills $A000-$A1FF (the anchor extent's window, which the real
         module's own BSS also uses) with $EE, as a worst case of 'the extent is gone after phase A'."""
@@ -268,6 +302,11 @@ class Rig:
             # ldx #0 / lda #$EE / L: sta $A000,x / sta $A100,x / inx / bne L / clc|sec / rts / nop
             img = bytes([0xA2, 0, 0xA9, 0xEE, 0x9D, 0, 0xA0, 0x9D, 0, 0xA1, 0xE8, 0xD0, 0xF7,
                          0x18 if accept else 0x38, 0x60, 0xEA])
+            assert len(img) == 16
+        elif probe:
+            # lda $D020 / sta MARK / clc|sec / rts: the border as the verify runs, left in MARK
+            img = bytes([0xAD, 0x20, 0xD0, 0x8D, MARK & 255, MARK >> 8,
+                         0x18 if accept else 0x38, 0x60]) + b"\xEA" * 8
             assert len(img) == 16
         else:
             img = (bytes([0x18, 0x60]) if accept else bytes([0x38, 0x60])) + b"\xEA" * 14
@@ -540,6 +579,50 @@ def case_fast(R, T):
     check_after(R, T, "expired leaf", PV_FAIL, 9, res=r, expect_slot_wr=0)
     T.check("CHAIN FAIL" in r["screen"], "expired leaf: the screen says CHAIN FAIL")
     quiet(T, r, "expired leaf")
+    case_border(R, T)
+
+
+def case_border(R, T):
+    """The busy border, observed WHILE the verify runs (fast: the verifiers are stand-ins), for
+    both arms, and the prior colour back after it. The prior colour equals none of $D021, the busy
+    colour or the boot default, so a save/restore from bg_color or a hardcoded colour fails."""
+    print(f"\n[N] busy border during the verify ({R.prod})")
+    T.check(R.rd(0xD021, 1)[0] & 15 not in (BORDER_PRIOR, BUSY_COLOUR, 0x0E),
+            "the prior border colour differs from $D021, the busy colour and the boot default",
+            f"$D021=${R.rd(0xD021, 1)[0]:02X}")
+    wiki = leaf("en.wikipedia.org")
+    gh = leaf("github.com")
+    for accept in (True, False):
+        tag = "P-384 arm, stand-in module " + ("accepts" if accept else "rejects")
+        R.reset(wiki)
+        R.wr(MARK, [0])
+        R.serve(R.fake_module(accept, probe=True))
+        r = R.run()
+        T.check(R.rd(MARK, 1)[0] & 15 == BUSY_COLOUR, f"{tag}: the border is the busy colour while the verify runs",
+                f"${R.rd(MARK, 1)[0] & 15:X}")
+        T.check(r["border"] == BORDER_PRIOR, f"{tag}: the prior border is back afterwards", f"${r['border']:X}")
+        T.check(r["verdict"] == (PV_OK if accept else PV_FAIL), f"{tag}: verdict")
+    # P-256 arm: the resident ecdsa_verify is replaced by lda $D020 / sta MARK / clc|sec / rts (restored after)
+    orig = R.rd(R.L("ecdsa_verify"), 8)
+    try:
+        for accept in (True, False):
+            tag = "P-256 arm, stand-in verify " + ("accepts" if accept else "rejects")
+            R.reset(gh)
+            R.wr(MARK, [0])
+            R.wr(R.L("ecdsa_verify"), bytes([0xAD, 0x20, 0xD0, 0x8D, MARK & 255, MARK >> 8, 0x18 if accept else 0x38, 0x60]))
+            r = R.run()
+            T.check(R.rd(MARK, 1)[0] & 15 == BUSY_COLOUR, f"{tag}: the border is the busy colour while the verify runs",
+                    f"${R.rd(MARK, 1)[0] & 15:X}")
+            T.check(r["border"] == BORDER_PRIOR, f"{tag}: the prior border is back afterwards", f"${r['border']:X}")
+            T.check(r["verdict"] == (PV_OK if accept else PV_FAIL), f"{tag}: verdict")
+    except BaseException:
+        try:
+            R.wr(R.L("ecdsa_verify"), orig)
+        except Exception as e:                       # noqa: BLE001 - the session is gone; keep the original failure
+            print(f"  (restoring ecdsa_verify after the failure also failed: {type(e).__name__}: {e})")
+        raise
+    else:
+        R.wr(R.L("ecdsa_verify"), orig)
 
 
 def case_extent(R, T):
@@ -887,8 +970,8 @@ def case_kind1(R, T):
     R.wr(R.L("p384_border"), [0x77])
     r = R.run(timeout=14400.0)
     T.check("CHECKING CERTIFICATE" in r["screen"], "github: the CHECKING notice is printed for a P-256 anchor too")
-    T.check(R.rd(R.L("p384_border"), 1)[0] & 15 == 0x06, "github: the busy border was entered (saved the prior colour)")
-    T.check(R.rd(0xD020, 1)[0] & 15 == 0x06, "github: the border is back to its prior value after the check")
+    T.check(R.rd(R.L("p384_border"), 1)[0] & 15 == BORDER_PRIOR, "github: the prior border colour was saved (the busy colour itself is [N]'s border case)")
+    T.check(R.rd(0xD020, 1)[0] & 15 == BORDER_PRIOR, "github: the border is back to its prior value after the check")
     # the P-256 verify itself leaves the slot data-dependent (test_p384_module [A]): what is
     # asserted is that the DRIVER never wrote it (no read landed in the slot) and the latch
     check_after(R, T, "github (Sectigo E36)", PV_OK, 0, res=r, expect_slot_wr=0, trap=False, slot_clean=False)
@@ -900,12 +983,21 @@ def case_kind1(R, T):
     R.reset(flip_sig_bit(gh))
     r = R.run(timeout=14400.0)
     T.check("CHECKING CERTIFICATE" in r["screen"], "github flipped: the CHECKING notice is printed")
-    T.check(R.rd(0xD020, 1)[0] & 15 == 0x06, "github flipped: the border is back after a REJECTED verify")
+    T.check(R.rd(0xD020, 1)[0] & 15 == BORDER_PRIOR, "github flipped: the border is back after a REJECTED verify")
     check_after(R, T, "github, one signature bit flipped", PV_FAIL, 0x70, res=r, expect_slot_wr=0, trap=False, slot_clean=False)
     T.check("CHAIN FAIL" in r["screen"], "github flipped: CHAIN FAIL on screen")
 
 
-REG_SPANS = ((0xD000, 0x11), (0xD015, 0x0A), (0xD020, 0x0F), (0xDC02, 2), (0xDC0E, 2), (0xDD02, 2), (0xDD0E, 2))
+REG_SPANS = ((0xD000, 0x12), (0xD015, 0x0A), (0xD020, 0x0F), (0xDC02, 2), (0xDC0E, 2), (0xDD02, 2), (0xDD0E, 2))
+# Bits a before/after compare must not see:
+#   $D019 bit 0  raster latch. Measured: clear from boot, set once the first vic_blank/vic_unblank
+#                has run, and nothing clears it, so the compare is order-dependent. Probable
+#                cause (not separately measured): the product's own $D011 read-modify-write moves
+#                the raster compare, consistent with the KERNAL init table.
+#   $D011 bit 7  reads the raster MSB (documented VIC-II behaviour); NOT observed to change
+#                in any sample.
+# $D011 is in the span so a driver that leaves the display blanked (DEN, bit 4) is caught.
+REG_MASK = {0xD019: 0xFE, 0xD011: 0x7F}
 
 
 def reg_diff(a, b):
@@ -914,11 +1006,17 @@ def reg_diff(a, b):
     return ",".join("$%04X:%02X->%02X" % (ad, x, y) for ad, x, y in zip(addrs, a, b) if x != y)
 
 
+def mask_regs(raw):
+    """The 'regs' bytes with REG_MASK applied (the two bits above are dropped)."""
+    addrs = [x for st, n in REG_SPANS for x in range(st, st + n)]
+    return bytes(b & REG_MASK.get(a, 0xFF) for a, b in zip(addrs, raw))
+
+
 def snapshot(R):
     s = R.s
     ram = lambda a, n: tm.rd_ram(s.tr, a, n)
     return dict(vec=ram(0xFFFA, 6), sq=s.rd(R.L("sqtab_lo"), 0x400), ring=s.rd(R.L("tcp_recv_head"), 4),
-                regs=b"".join(s.rd(a, n) for a, n in REG_SPANS),
+                regs=mask_regs(b"".join(s.rd(a, n) for a, n in REG_SPANS)),
                 stash=ram(0xD000, 2048))
 
 
@@ -927,10 +1025,16 @@ def case_full(R, T):
     wiki = leaf("en.wikipedia.org")
     ye1 = leaf("en.wikipedia.org-ye1")
     R.s.call("sqtab_init")
+    if F_ITERS < F_ITERS_ALL:
+        dropped = ("wikipedia (P-384 anchor)", "wikipedia, one signature bit flipped", "wikipedia YE1 (P-384 anchor 2)",
+                   "wikipedia YE1, one signature bit flipped")[F_ITERS:]
+        note = f"[F] P384_DRIVER_F_ITERS={F_ITERS}: not run: " + "; ".join(dropped)
+        print(f"  PARTIAL: {note}")
+        PARTIAL.append(note)
     for tag, der, want in (("wikipedia (P-384 anchor)", wiki, (PV_OK, 0)),
                            ("wikipedia, one signature bit flipped", flip_sig_bit(wiki), (PV_FAIL, 0x70)),
                            ("wikipedia YE1 (P-384 anchor 2)", ye1, (PV_OK, 0)),
-                           ("wikipedia YE1, one signature bit flipped", flip_sig_bit(ye1), (PV_FAIL, 0x70))):
+                           ("wikipedia YE1, one signature bit flipped", flip_sig_bit(ye1), (PV_FAIL, 0x70)))[:F_ITERS]:
         R.reset(der)
         before = snapshot(R)
         t0 = jiffies(R.s)
@@ -1023,15 +1127,20 @@ def run(prod, T, only):
             case_gate(R, T)
         if "P" in only:
             case_precompute(R, T)
-        if "K" in only and not os.environ.get("P384_DRIVER_NO_FULL"):
-            case_kind1(R, T)
-        if "F" in only and not os.environ.get("P384_DRIVER_NO_FULL"):
-            case_full(R, T)
+        for letter, fn in (("K", case_kind1), ("F", case_full)):
+            if letter in only:
+                if env_on("P384_DRIVER_NO_FULL"):
+                    print(f"\n[{letter}] SKIPPED: P384_DRIVER_NO_FULL is set, so this case did not run and certifies nothing")
+                    PARTIAL.append(f"[{letter}] skipped by P384_DRIVER_NO_FULL ({R.prod})")
+                else:
+                    fn(R, T)
       except Abort:
         print("  (the VICE session is unusable after a call that never returned; this product's run ends here)")
 
 
 def main():
+    global F_ITERS
+    F_ITERS = parse_f_iters()
     os.chdir(ROOT)
     which = "both"
     if "--product" in sys.argv:
@@ -1051,7 +1160,11 @@ def main():
             print("  emulated time: %s %s: %.0f s" % e)
         tp += T.passed
         tf += T.failed
-    sys.exit(verdict(tp, tf, certifies="the P-384 chain check's post-close driver (4b)"))
+    rc = verdict(tp, tf, certifies="the P-384 chain check's post-close driver (4b)")
+    if rc == 0 and PARTIAL:
+        _print_block("PARTIAL VERIFICATION", f"{len(PARTIAL)} part(s) of this suite did not run; the passes above do not cover them",
+                     PARTIAL + ["exit 0 = nothing that ran failed, NOT that the whole suite passed"])
+    sys.exit(rc)
 
 
 if __name__ == "__main__":
