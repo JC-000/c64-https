@@ -616,21 +616,23 @@ def run_cases(transport, labels):
     # deframer ends in CS_ENTRY_LEN with idx 0 and df_cs_entry 0, so only the
     # `df_cs_entry == 0` test at @msg_end refuses it. Without it no leaf is
     # ever extracted or name-checked and CertificateVerify would run against
-    # the previous connection's key. Three framings: whole, split inside the
+    # the previous connection's key. Two streamed framings: split inside the
     # header (the audit's repro), and byte by byte.
     empty_cert = cert_msg([])
-    # The whole message in one record takes the in-place route, whose handler
-    # (tls_handle_certificate) refuses it as ERR_DISPATCH: a different guard,
-    # kept as the control. The two spanning framings take the streaming route
-    # and only the df_cs_entry test refuses them (ERR_CERT_FMT).
-    for tag, parts, want in (
-            ("whole, in-place route", [empty_cert], ERR_DISPATCH),
-            ("streamed: split after 2 B", [empty_cert[:2], empty_cert[2:]], ERR_CERT_FMT),
-            ("streamed: byte by byte", chunks(empty_cert, 1), ERR_CERT_FMT)):
+    # Only the two STREAMED framings are pinned. A whole-record empty list
+    # takes the in-place route, where tls_handle_certificate has NO
+    # cert_list_len == 0 guard: it reads a CertificateEntry header at message
+    # offset 8, past the end of the message, so whether it is refused depends
+    # on the bytes that happen to follow (stale buffer contents, the next
+    # message type, the inner content type). That is a product finding
+    # (batch-4a review G-3), deliberately NOT pinned here in either direction.
+    for tag, parts in (
+            ("streamed: split after 2 B", [empty_cert[:2], empty_cert[2:]]),
+            ("streamed: byte by byte", chunks(empty_cert, 1))):
         rig.reset()
         ev = rig.drive(parts)
         check(f"empty certificate_list rejected ({tag})",
-              ev == [("err", want)], f"events={ev}")
+              ev == [("err", ERR_CERT_FMT)], f"events={ev}")
 
     return passed, failed
 
