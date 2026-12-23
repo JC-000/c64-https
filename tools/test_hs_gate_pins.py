@@ -40,9 +40,11 @@
       verdict: a signature valid for another transcript is refused after the
       verify ran; the right one is accepted.
 
-  [4] (X01-3, review G-3) the in-place tls_handle_certificate refuses an
-      empty / too-short certificate_list even when a well-formed stale
-      CertificateEntry follows the message in the buffer.
+  [4] (X01-3, review G-3; certlist review D-1/G-1) the in-place
+      tls_handle_certificate binds msg_len, list_len, data_len (and on ip65
+      the record length) to each other, with a well-formed stale entry after
+      the message; legitimate chains with awkward lengths are still accepted.
+  [4b] the same through the real ip65 record path (ring, AEAD, dispatch).
 
 Backend-agnostic (ip65 or BACKEND=uci, non-PQ). Mutants:
 tools/mutate_hs_gate_pins.py.
@@ -262,72 +264,191 @@ def test_cert_verify_verdict(transport, labels) -> tuple[int, int]:
 # --------------------------------------------------------------------------
 
 def test_inplace_empty_cert_list(transport, labels) -> tuple[int, int]:
-    """RFC 8446 4.4.2: a server's certificate_list MUST be non-empty.
-    tls_handle_certificate (the whole-record route: ip65, and the UCI
-    deframer's in-place dispatch) used to store cert_list_len and never test
-    it, then read a CertificateEntry header at message offset 8, PAST the end
-    of an empty-list message. The bytes after the message are deliberately a
-    well-formed stale entry (a real leaf), the reviewer's reproducer: the old
-    handler accepted and took the key from them (X01-3, batch-4a review G-3).
-    Each case rewrites tls_rec_buf itself, so nothing depends on an earlier
-    test case. The control (a real one-entry list with the same leaf) must be
-    accepted with the leaf's key: it proves the rig reaches key extraction,
-    so a refuse-everything handler cannot pass."""
-    print("\n  [4] in-place Certificate: empty / short certificate_list refused")
+    """tls_handle_certificate (the whole-record route: ip65, and the UCI
+    deframer's in-place dispatch) must bind every server-chosen length to
+    what was received (X01-3, batch-4a review G-3, certlist review D-1/G-1):
+
+      msg_len == list_len + 4           (RFC 8446 4.4.2, ctx length 0)
+      list_len >= 3 + data_len + 2      (the entry is inside the list)
+      ip65 only: msg_len + 4 <= tls_rec_len (inside the decrypted record;
+                 UCI's deframer routes here only for a message wholly inside
+                 its record, so there is no record length to compare)
+
+    Each case rewrites tls_rec_buf (and tls_rec_len) itself; bytes AFTER the
+    message are a real leaf entry, so a handler that reads past the message
+    takes the leaf's key. Accept cases prove the rig reaches key extraction
+    and that no length check falsely refuses a legitimate chain: lengths
+    chosen to cross 256 in both directions, a list - data difference of
+    exactly $100 (low byte < 5), and a multi-KB second entry. Reject cases
+    include a lying list_len on an empty message, every off-by-one of
+    msg_len, and entry/list differences whose LOW byte alone would pass."""
+    print("\n  [4] in-place Certificate: every length bound to what was received")
     need = ["tls_handle_certificate", "tls_hs_ptr_reset", "tls_rec_buf",
-            "ecdsa_pubkey_x", "ecdsa_pubkey_y"]
+            "tls_rec_len", "ecdsa_pubkey_x", "ecdsa_pubkey_y"]
     missing = [n for n in need if labels.address(n) is None]
     if missing:
         print(f"       FAIL: missing labels {missing}")
         return 0, 1
+    ip65 = labels.address("tls_deframe_pump") is None
     import test_tls_deframe as D
     if labels.address("tls_hostname_len") is not None:
         D.install_hostname(transport, labels)   # UCI: name check needs it
     leaf, px, py = D.generate_p256_cert()
     want_key = px + py
-    entry = len(leaf).to_bytes(3, "big") + leaf + b"\x00\x00"
+    L = len(leaf)
 
-    def msg(ctx: bytes, list_len: int, tail: bytes = b"") -> bytes:
-        body = bytes([len(ctx)]) + ctx + list_len.to_bytes(3, "big") + tail
-        return bytes([0x0B]) + len(body).to_bytes(3, "big") + body
+    def entry(data_len=None, ext=b"\x00\x00", pad=0):
+        d = leaf + bytes(pad)
+        return len(d).to_bytes(3, "big") + d + ext
 
+    def cert(lst: bytes, *, list_len=None, msg_len=None, b1=0, ctx=b""):
+        """Certificate message; list_len/msg_len override the honest values."""
+        ll = len(lst) if list_len is None else list_len
+        body_len = 1 + len(ctx) + 3 + len(lst)
+        ml = body_len if msg_len is None else msg_len
+        return (bytes([0x0B, b1]) + (ml & 0xFFFF).to_bytes(2, "big")
+                + bytes([len(ctx)]) + ctx + ll.to_bytes(3, "big") + lst)
+
+    e1 = entry()                                    # 3 + L + 2
+    second = lambda n: len(bytes(n)).to_bytes(3, "big") + bytes(n) + b"\x00\x00"
+    honest = cert(e1)
+    # (name, message, bytes after it in the buffer, rec_len or None = len(msg),
+    #  want carry, ip65-only)
     cases = [
-        # name, message, bytes following it in the buffer, want carry
-        ("control: one real entry in the list",
-         msg(b"", len(entry), entry), b"", 0),
+        ("control: one real entry", honest, b"", None, 0, False),
+        ("accept: leaf + 5 B extensions + a second entry",
+         cert(entry(ext=b"\x00\x03\x00\x0b\x00") + second(200)), b"", None, 0, False),
+        ("accept: two entries, list - data = $0100 exactly (low byte 0 < 5)",
+         cert(e1 + second(246)), b"", None, 0, False),
+        ("accept: multi-KB chain, second entry 2400 B",
+         cert(e1 + second(2400)), b"", None, 0, False),
+        ("accept: page-crossing, data_len $01FE, list = data + 5 ($0203)",
+         cert(entry(pad=0x1FE - L)), b"", None, 0, False),
+        ("accept: record longer than the message by $F8 (rec - list = $0100)",
+         honest, b"", len(honest) + 0xF8, 0, True),
         ("empty list, stale well-formed entry after the message",
-         msg(b"", 0), entry, 1),
-        ("empty list, stale entry, non-empty request context",
-         msg(b"\x01", 0), entry, 1),
-        ("list length 2 (shorter than an entry header), entry contiguous",
-         msg(b"", 2, entry[:2]), entry[2:], 1),
-        ("list length one short of the entry it holds, entry contiguous",
-         msg(b"", len(entry) - 1, entry[:-1]), entry[-1:], 1),
+         cert(b""), e1, None, 1, False),
+        ("empty message (len 4), list_len LIES = len(entry), entry in the same record",
+         cert(b"", list_len=len(e1)), e1, None, 1, False),
+        ("empty message, list_len $FFFF, entry after",
+         cert(b"", list_len=0xFFFF), e1, None, 1, False),
+        ("message holds only the entry header, list_len honest-looking, cert past the end",
+         cert(e1[:3], list_len=len(e1), msg_len=4 + 3), e1[3:], None, 1, False),
+        ("msg_len = list_len + 3", cert(e1, msg_len=len(e1) + 3), b"", None, 1, False),
+        ("msg_len = list_len + 5", cert(e1, msg_len=len(e1) + 5), b"", None, 1, False),
+        ("msg_len high byte non-zero (bytes 2-3 consistent)",
+         cert(e1, b1=1), b"", None, 1, False),
+        ("msg_len off by $0100 only in its high half",
+         cert(e1, msg_len=len(e1) + 4 + 0x100), b"", None, 1, False),
+        ("non-empty certificate_request_context", cert(e1, ctx=b"\x01"), b"", None, 1, False),
+        ("list shorter than the entry header (2), entry contiguous",
+         cert(e1[:2]), e1[2:], None, 1, False),
+        ("list one short of the entry it holds",
+         cert(e1[:-1]), e1[-1:], None, 1, False),
+        ("list < data_len by $0100 - 6, low bytes alone would pass (diff 6 >= 5)",
+         cert(e1[:(L & 0xFF) + 6]), e1[(L & 0xFF) + 6:], None, 1, False),
+        ("page-crossing, data_len $01FE, list = data + 4 ($0202)",
+         cert(entry(pad=0x1FE - L)[:-1]), b"\x00", None, 1, False),
+        ("consistent lengths but the record is one byte short of the message",
+         honest, b"", len(honest) - 1, 1, True),
+        ("consistent lengths, record 11 B, entry bytes after it",
+         honest, b"", 11, 1, True),
     ]
     passed = failed = 0
-    for name, m, after, want_c in cases:
+    window = 3072 + 64
+    saved = read_bytes(transport, labels["tls_rec_buf"], window)
+    try:
+        for name, m, after, rec_len, want_c, ip65_only in cases:
+            if ip65_only and not ip65:
+                continue
+            rl = len(m) if rec_len is None else rec_len
+            write_bytes(transport, labels["tls_rec_buf"], bytes(window))
+            write_bytes(transport, labels["tls_rec_buf"], m + after)
+            write_bytes(transport, labels["tls_rec_len"],
+                        bytes([rl & 0xFF, rl >> 8]))
+            write_bytes(transport, labels["ecdsa_pubkey_x"], bytes(64))
+            write_bytes(transport, A.DRIVER_ADDR, A.build_driver(
+                labels["tls_handle_certificate"], labels["tls_hs_ptr_reset"]))
+            write_bytes(transport, A.LATCH_ADDR, bytes([A.POISON]))
+            timed_out = False
+            try:
+                jsr(transport, A.DRIVER_ADDR, timeout=120.0, recover_on_timeout=True)
+            except Exception as e:  # noqa: BLE001
+                timed_out = True
+                print(f"        JSR did not return: {e}")
+            c = read_bytes(transport, A.LATCH_ADDR, 1)[0]
+            key = bytes(read_bytes(transport, labels["ecdsa_pubkey_x"], 32)) + \
+                bytes(read_bytes(transport, labels["ecdsa_pubkey_y"], 32))
+            if want_c == 0:
+                ok = c == 0 and key == want_key
+            else:
+                ok = c == 1 and key == bytes(64)
+            ok = ok and not timed_out
+            print(f"       {'PASS' if ok else 'FAIL'} {name}: C={c} (want {want_c}), "
+                  f"pubkey {'= LEAF KEY' if key == want_key else ('empty' if key == bytes(64) else 'other')}")
+            passed += ok
+            failed += not ok
+    finally:
+        write_bytes(transport, labels["tls_rec_buf"], bytes(saved))
+    return passed, failed
+
+
+def test_inplace_cert_full_record(transport, labels) -> tuple[int, int]:
+    """[4b] ip65 only: the same bounds through the real record path (TCP ring,
+    ChaCha20-Poly1305, tls_recv_encrypted dispatch). An EncryptedExtensions
+    record leaves a leaf at tls_rec_buf+64 in its (ignored) body; a Certificate
+    record that holds no certificate must not take its key from there."""
+    print("\n  [4b] ip65 full record path: a Certificate record that holds no "
+          "certificate takes no key from earlier plaintext")
+    if labels.address("tls_deframe_pump") is not None:
+        print("       (TLS_STREAM_DEFRAME build: no record-length route; 0 checks)")
+        return 0, 0
+    import test_tls_deframe as D
+    leaf, px, py = D.generate_p256_cert()
+    want = px + py
+    entry = len(leaf).to_bytes(3, "big") + leaf + b"\x00\x00"
+    OFF = 64
+
+    def hs(t, body):
+        return bytes([t]) + len(body).to_bytes(3, "big") + body
+
+    ee = hs(8, bytes(OFF - 4) + leaf)
+    d_at_leaf = OFF - 11 + len(leaf)
+    cases = [
+        ("control: honest one-entry list", hs(11, b"\x00" + len(entry).to_bytes(3, "big") + entry), 0),
+        ("7-byte message, list_len $0200, data_len reaches the stale leaf",
+         hs(11, b"\x00" + (0x200).to_bytes(3, "big") + d_at_leaf.to_bytes(3, "big")), 1),
+        ("empty message, list_len $0200, data_len in the 3 bytes after it",
+         hs(11, b"\x00" + (0x200).to_bytes(3, "big")) + d_at_leaf.to_bytes(3, "big"), 1),
+        ("msg_len = list_len + 4 consistent, record only 11 B, data_len reaches the stale leaf",
+         bytes([11]) + (d_at_leaf + 5 + 4).to_bytes(3, "big") + b"\x00"
+         + (d_at_leaf + 5).to_bytes(3, "big") + d_at_leaf.to_bytes(3, "big")[:3], 1),
+    ]
+    passed = failed = 0
+    for name, content, want_c in cases:
+        key, iv = secrets.token_bytes(32), secrets.token_bytes(12)
         write_bytes(transport, labels["tls_rec_buf"], bytes(548))
-        write_bytes(transport, labels["tls_rec_buf"], m + after)
+        r1 = A.run_receive(transport, labels,
+                           stream=A.seal(key, iv, 0, A.TLS_CT_HANDSHAKE, ee),
+                           state=3, keys=("tls_hs_read_key", "tls_hs_read_iv"),
+                           key=key, iv=iv, target="tls_recv_encrypted")
+        stale = bytes(read_bytes(transport, labels["tls_rec_buf"] + OFF, len(leaf))) == leaf
         write_bytes(transport, labels["ecdsa_pubkey_x"], bytes(64))
-        write_bytes(transport, A.DRIVER_ADDR, A.build_driver(
-            labels["tls_handle_certificate"], labels["tls_hs_ptr_reset"]))
-        write_bytes(transport, A.LATCH_ADDR, bytes([A.POISON]))
-        timed_out = False
-        try:
-            jsr(transport, A.DRIVER_ADDR, timeout=120.0, recover_on_timeout=True)
-        except Exception as e:  # noqa: BLE001
-            timed_out = True
-            print(f"        JSR did not return: {e}")
-        c = read_bytes(transport, A.LATCH_ADDR, 1)[0]
-        key = bytes(read_bytes(transport, labels["ecdsa_pubkey_x"], 32)) + \
+        r2 = A.run_receive(transport, labels,
+                           stream=A.seal(key, iv, 0, A.TLS_CT_HANDSHAKE, content),
+                           state=4, keys=("tls_hs_read_key", "tls_hs_read_iv"),
+                           key=key, iv=iv, target="tls_recv_encrypted")
+        k = bytes(read_bytes(transport, labels["ecdsa_pubkey_x"], 32)) + \
             bytes(read_bytes(transport, labels["ecdsa_pubkey_y"], 32))
         if want_c == 0:
-            ok = c == 0 and key == want_key
+            ok = r2["carry"] == 0 and k == want
         else:
-            ok = c == 1 and key == bytes(64)
-        ok = ok and not timed_out
-        print(f"       {'PASS' if ok else 'FAIL'} {name}: C={c} (want {want_c}), "
-              f"pubkey {'= LEAF KEY' if key == want_key else ('empty' if key == bytes(64) else 'other')}")
+            ok = r2["carry"] == 1 and k == bytes(64)
+        ok = ok and r1["carry"] == 0 and stale and not r2["timed_out"]
+        print(f"       {'PASS' if ok else 'FAIL'} {name}: EE C={r1['carry']} "
+              f"stale-leaf-in-buf={stale}; Certificate record ({len(content)} B) "
+              f"C={r2['carry']} (want {want_c}) key="
+              f"{'LEAF' if k == want else ('empty' if k == bytes(64) else 'other')}")
         passed += ok
         failed += not ok
     return passed, failed
@@ -460,7 +581,8 @@ def run_tests(transport, labels) -> tuple[int, int]:
     jsr(transport, labels["sqtab_init"], timeout=60.0)
     passed = failed = 0
     for fn in (test_ip65_sequence_gate, test_zero_ecdh_abort,
-               test_cert_verify_verdict, test_inplace_empty_cert_list):
+               test_cert_verify_verdict, test_inplace_empty_cert_list,
+               test_inplace_cert_full_record):
         try:
             p, f = fn(transport, labels)
         except Exception as e:  # noqa: BLE001
