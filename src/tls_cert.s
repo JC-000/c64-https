@@ -190,6 +190,22 @@ tls_handle_certificate:
         sta cert_data_len_lo
         iny                         ; Y=11
 
+        ; certificate_list must be non-empty (RFC 8446 4.4.2) and hold this
+        ; entry: list_len >= 3 + data_len + 2. Same refusal as the streamed
+        ; route (df_cs_entry==0): a list that is empty or too short would
+        ; otherwise read the entry from bytes past the message.
+        lda cert_list_len_lo
+        sec
+        sbc cert_data_len_lo
+        tax
+        lda cert_list_len_hi
+        sbc cert_data_len_hi
+        bcc @cert_error
+        bne @list_fits
+        cpx #5
+        bcc @cert_error
+@list_fits:
+
         ; cert_data starts at (tls_hs_ptr) + Y
         ; Store pointer to cert data
         tya

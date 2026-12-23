@@ -114,6 +114,14 @@ MUTANTS = [
     ("S3", "review G-4: the HIGH range bound of TLS_HS_SEQ_CHECK removed",
      SEQINC, "        cpx     #TLS_STATE_FINISHED+1\n        bcs     reject_label\n",
      "", IP65, PINS, "above the window"),
+    ("C1", "X01-3 in-place: the whole list-length check in tls_handle_certificate deleted, ip65",
+     CERT, '        lda cert_list_len_lo\n        sec\n        sbc cert_data_len_lo\n        tax\n        lda cert_list_len_hi\n        sbc cert_data_len_hi\n        bcc @cert_error\n        bne @list_fits\n        cpx #5\n        bcc @cert_error\n@list_fits:\n', "", IP65, PINS, "empty list, stale well-formed entry"),
+    ("C2", "X01-3 in-place: the same on the uci build (the deframer's in-place dispatch)",
+     CERT, '        lda cert_list_len_lo\n        sec\n        sbc cert_data_len_lo\n        tax\n        lda cert_list_len_hi\n        sbc cert_data_len_hi\n        bcc @cert_error\n        bne @list_fits\n        cpx #5\n        bcc @cert_error\n@list_fits:\n', "", UCI, PINS, "empty list, stale well-formed entry"),
+    ("C3", "X01-3 in-place: the list-shorter-than-entry borrow test removed (bcc after sbc)",
+     CERT, '        lda cert_list_len_lo\n        sec\n        sbc cert_data_len_lo\n        tax\n        lda cert_list_len_hi\n        sbc cert_data_len_hi\n        bcc @cert_error\n        bne @list_fits\n        cpx #5\n        bcc @cert_error\n@list_fits:\n', '        lda cert_list_len_lo\n        sec\n        sbc cert_data_len_lo\n        tax\n        lda cert_list_len_hi\n        sbc cert_data_len_hi\n        bne @list_fits\n        cpx #5\n        bcc @cert_error\n@list_fits:\n', IP65, PINS, "list length 2"),
+    ("C4", "X01-3 in-place: the 5-byte remainder test (3 header + 2 ext length) removed",
+     CERT, '        lda cert_list_len_lo\n        sec\n        sbc cert_data_len_lo\n        tax\n        lda cert_list_len_hi\n        sbc cert_data_len_hi\n        bcc @cert_error\n        bne @list_fits\n        cpx #5\n        bcc @cert_error\n@list_fits:\n', '        lda cert_list_len_lo\n        sec\n        sbc cert_data_len_lo\n        tax\n        lda cert_list_len_hi\n        sbc cert_data_len_hi\n        bcc @cert_error\n        bne @list_fits\n@list_fits:\n', IP65, PINS, "one short of the entry"),
 ]
 
 
