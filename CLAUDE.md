@@ -763,7 +763,8 @@ already refused a step later, as `DF_ERR_TYPE = $04`). Test:
     profile — never carry a figure from one to another.
   - 'Q' zeroes only the spans in `src/session_scrub.s`: a new secret buffer outside every span is silently left in RAM (add a SPAN).
     After 'Q' BASIC owns $0801-$9FFF (the image): SYS re-entry is valid only before BASIC allocates anything (variables, strings, LOAD), and BASIC is unusable after such a SYS returns; rigs park the CPU (JMP *) or type only further SYS lines.
-  - `tls_handle_certificate` (whole-record route: ip65, and the UCI deframer's in-place dispatch) refuses a `certificate_list` that is empty or shorter than its first entry (`list_len < 3 + data_len + 2`); before this it read the entry header past the message. Pins: `tools/test_hs_gate_pins.py` [4], `tools/test_tls_deframe.py` case 16.
+  - `tls_handle_certificate` (in-place route: ip65, UCI in-place dispatch) requires `msg_len == list_len + 4`, the first entry inside the list (`list_len >= data_len + 5`) and, on ip65, the message inside `tls_rec_len`; every length is the server's, none may be trusted alone.
+    Pins: `tools/test_hs_gate_pins.py` [4]/[4b], mutants B1-B6/C1-C7 in `tools/mutate_hs_gate_pins.py`.
   - `net_tcp_set_recv_cb` is an RTS stub. Boot banner: `rr-net` under ip65,
     `UCI NETWORKING` under UCI — `boot_check.py` asserts both.
 
