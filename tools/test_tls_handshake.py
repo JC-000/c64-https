@@ -1146,8 +1146,12 @@ def test_key_schedule(transport, labels):
         "tls_hs_read_key", "tls_hs_read_iv",
         "hkdf_extract", "hkdf_expand_label",
     ]
-    if not check_labels(labels, required):
-        return 0, 0
+    # A missing label is a FAILURE, never a skip (audit X03-2): this group
+    # used to return (0, 0) and, being absent from run_tests, never ran.
+    missing = [n for n in required if labels.address(n) is None]
+    if missing:
+        print(f"\n  FAIL: labels missing: {', '.join(missing)}")
+        return 0, 1
 
     derive_hs = labels["tls_derive_handshake_keys"]
 
@@ -1230,6 +1234,102 @@ def test_key_schedule(transport, labels):
         print(f"       FAIL: expected {expected_server_key[:8].hex()}...")
         print(f"             got      {got_server_key[:8].hex()}...")
 
+    # --- Test 4f: Server handshake read IV ---
+    print("  [4f] Key schedule: server handshake read IV")
+    expected_server_iv = hkdf_expand_label_ref(
+        SERVER_HS_TRAFFIC_SECRET, b"iv", b"", 12)
+    got_server_iv = read_bytes(transport, labels["tls_hs_read_iv"], 12)
+    if got_server_iv == expected_server_iv:
+        passed += 1
+        print(f"       PASS: {got_server_iv.hex()}")
+    else:
+        failed += 1
+        print(f"       FAIL: expected {expected_server_iv.hex()}")
+        print(f"             got      {got_server_iv.hex()}")
+
+    return passed, failed
+
+
+# Independent host key schedule (hashlib/hmac only, RFC 8446 7.1) over inputs
+# that are NOT the RFC 8448 ones, so a routine that hard-codes or mislabels
+# anything cannot match both vectors.
+OR_SHARED = bytes((0x30 + 7 * i) & 0xFF for i in range(32))
+OR_T1 = hashlib.sha256(b"oracle transcript CH||SH").digest()
+OR_T2 = hashlib.sha256(b"oracle transcript CH..server Finished").digest()
+
+
+def schedule_oracle(shared, t1, t2):
+    empty = hashlib.sha256(b"").digest()
+    z = b"\x00" * 32
+    early = hkdf_extract_ref(z, z)
+    hs = hkdf_extract_ref(derive_secret_ref(early, b"derived", empty), shared)
+    c_hs = derive_secret_ref(hs, b"c hs traffic", t1)
+    s_hs = derive_secret_ref(hs, b"s hs traffic", t1)
+    master = hkdf_extract_ref(derive_secret_ref(hs, b"derived", empty), z)
+    c_ap = derive_secret_ref(master, b"c ap traffic", t2)
+    s_ap = derive_secret_ref(master, b"s ap traffic", t2)
+    k = lambda sec: (hkdf_expand_label_ref(sec, b"key", b"", 32),
+                     hkdf_expand_label_ref(sec, b"iv", b"", 12))
+    return {"hs": hs, "master": master,
+            "hs_write": k(c_hs), "hs_read": k(s_hs),
+            "app_write": k(c_ap), "app_read": k(s_ap)}
+
+
+def test_key_schedule_oracle(transport, labels):
+    """tls_derive_handshake_keys AND tls_derive_traffic_keys, every output
+    (secrets, client/server key + IV at both levels) against the host
+    schedule. A client/server label swap, a swapped key/iv label, or a wrong
+    transcript pointer in either routine fails here (audit X03-2)."""
+    passed = 0
+    failed = 0
+    required = [
+        "tls_derive_handshake_keys", "tls_derive_traffic_keys",
+        "tls_shared_secret", "tls_transcript", "tls_handshake_secret",
+        "tls_master_secret",
+        "tls_hs_write_key", "tls_hs_write_iv", "tls_hs_read_key",
+        "tls_hs_read_iv", "tls_app_write_key", "tls_app_write_iv",
+        "tls_app_read_key", "tls_app_read_iv",
+    ]
+    missing = [n for n in required if labels.address(n) is None]
+    if missing:
+        print(f"\n  FAIL: labels missing: {', '.join(missing)}")
+        return 0, 1
+    report_if_stub(transport, labels["tls_derive_handshake_keys"],
+                   "tls_derive_handshake_keys")
+    report_if_stub(transport, labels["tls_derive_traffic_keys"],
+                   "tls_derive_traffic_keys")
+    want = schedule_oracle(OR_SHARED, OR_T1, OR_T2)
+    # PQ builds: tls_kex_group must read as x25519 ($1D), not left at $EC.
+    if labels.address("tls_kex_group") is not None:
+        write_bytes(transport, labels["tls_kex_group"], bytes([0x1D]))
+    write_bytes(transport, labels["tls_shared_secret"], OR_SHARED)
+    write_bytes(transport, labels["tls_transcript"], OR_T1)
+    print("\n  [4g] oracle: tls_derive_handshake_keys (minutes under VICE)...")
+    jsr(transport, labels["tls_derive_handshake_keys"], timeout=900.0)
+    write_bytes(transport, labels["tls_transcript"], OR_T2)
+    print("  [4h] oracle: tls_derive_traffic_keys...")
+    jsr(transport, labels["tls_derive_traffic_keys"], timeout=900.0)
+
+    def chk(name, label, n, exp):
+        nonlocal passed, failed
+        got = read_bytes(transport, labels[label], n)
+        if got == exp:
+            passed += 1
+            print(f"       PASS: {name}")
+        else:
+            failed += 1
+            print(f"       FAIL: {name}: expected {exp.hex()} got {got.hex()}")
+
+    chk("handshake_secret", "tls_handshake_secret", 32, want["hs"])
+    chk("hs client write key", "tls_hs_write_key", 32, want["hs_write"][0])
+    chk("hs client write iv", "tls_hs_write_iv", 12, want["hs_write"][1])
+    chk("hs server read key", "tls_hs_read_key", 32, want["hs_read"][0])
+    chk("hs server read iv", "tls_hs_read_iv", 12, want["hs_read"][1])
+    chk("master_secret", "tls_master_secret", 32, want["master"])
+    chk("app client write key", "tls_app_write_key", 32, want["app_write"][0])
+    chk("app client write iv", "tls_app_write_iv", 12, want["app_write"][1])
+    chk("app server read key", "tls_app_read_key", 32, want["app_read"][0])
+    chk("app server read iv", "tls_app_read_iv", 12, want["app_read"][1])
     return passed, failed
 
 
@@ -1434,6 +1534,10 @@ def run_tests(transport, labels, seed):
          lambda: test_key_schedule_steps(transport, labels)),
         ("Finished MAC (2 tests)",
          lambda: test_finished_mac(transport, labels)),
+        ("Key schedule vs RFC 8448 (6 tests)",
+         lambda: test_key_schedule(transport, labels)),
+        ("Key schedule + traffic keys vs host oracle (10 tests)",
+         lambda: test_key_schedule_oracle(transport, labels)),
     ]
 
     for name, test_fn in test_groups:
