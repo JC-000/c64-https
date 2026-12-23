@@ -10,6 +10,13 @@ image's own code (VICE, jsr into the real routines):
        0x0003 (wrong high byte) and 0x0401, 0x0402, 0x04FF (wrong low byte)
        stop AT the gate (tls_recv_sub_progress $21, C=1, ecdsa_curve_id
        untouched); 0x0403 gets past it ($22)
+  [1b2] tls_handle_cert_verify refuses a 0x0403 CertificateVerify whose DER
+       signature is malformed (wrong SEQUENCE / r / s tag, truncated before
+       s, zero filler) at the parse ($23, C=1, no hash or verify run), and a
+       signature length > 255 at $22. Audit F04-1: the DER-fail exit turning
+       into C=0 was an authentication bypass no suite noticed. The parser
+       checks tags only (not lengths): a length-confused signature is
+       parsed leniently and refused by the verifier, not here.
   [1c] a plain P-384 leaf through x509_extract_pubkey: C=1, ecdsa_curve_id
        and the P-256 key slots untouched
   [1d] CHARACTERISATION, not a guarantee: a P-384 leaf that ALSO carries a
@@ -66,7 +73,7 @@ CARRY_RESULT_ADDR = 0x0352
 CARRY_FLAG_ADDR = 0x0353
 
 HOST = "www.foo.invalid"
-EXPECTED_CHECKS = 6               # [1a] [1b] [1c] [1d] [1e] [1f]
+EXPECTED_CHECKS = 7               # [1a] [1b] [1b2] [1c] [1d] [1e] [1f]
 CANARY = bytes([0xA5] * 32)
 
 
@@ -216,13 +223,82 @@ def test_cert_verify_scheme_gate(transport, labels):
         p = read_bytes(transport, prog, 1)[0]
         curve = read_bytes(transport, labels["ecdsa_curve_id"], 1)[0]
         if accept:
-            ok = p >= 0x22
-            what = f"progress ${p:02X} (want >= $22: past the gate)"
+            # the zero signature fails the DER parse, which sits at $23
+            # (audit F04-1: the old `p >= 0x22` ignored the carry)
+            ok = p == 0x23 and carry == 1
+            what = (f"progress ${p:02X} (want $23: past the gate, refused "
+                    f"at the DER parse), C={carry} (want 1)")
         else:
             ok = p == 0x21 and carry == 1 and curve == 0xFF
             what = (f"progress ${p:02X} (want $21: stopped at the gate), C={carry}, "
                     f"curve_id={curve:#x}")
         print(f"       {'PASS' if ok else 'FAIL'} 0x{scheme:04x}: {what}")
+        ok_all = ok_all and ok
+    return (1, 0) if ok_all else (0, 1)
+
+
+# ---------------------------------------------------------------------------
+# [1b2] 0x0403 CertificateVerify with a malformed DER signature is refused
+# ---------------------------------------------------------------------------
+
+def _cv_msg(sig, sig_len=None, scheme=0x0403):
+    return (bytes([0x0F]) + b"\x00\x00\x00" + struct.pack(">H", scheme)
+            + struct.pack(">H", len(sig) if sig_len is None else sig_len) + sig)
+
+
+def test_cert_verify_der_refusal(transport, labels):
+    """A 0x0403 CertificateVerify whose DER signature is malformed must end
+    C=1 AT the parse (tls_recv_sub_progress $23: set before
+    ecdsa_parse_der_sig, replaced by $24 only once it returns C=0), so no
+    transcript hash and no verify ran. Audit F04-1: [1b] asserted only
+    `progress >= $22` for 0x0403, so a handler that turned the DER-failure
+    exit into C=0 (pubkey 'verified' with no signature) passed every suite.
+
+    tls_rec_buf is zero-filled first: the parser reads past the message, so
+    the 'truncated' vectors rely on zeros (not a tag 0x02) following them.
+    """
+    print("\n  [1b2] CertificateVerify, 0x0403 with a malformed DER signature")
+    need = ["tls_handle_cert_verify", "tls_hs_ptr_reset", "tls_rec_buf",
+            "tls_recv_sub_progress"]
+    missing = [n for n in need if labels.address(n) is None]
+    if missing:
+        print(f"       FAIL: missing labels {missing}")
+        return 0, 1
+    prog = labels["tls_recv_sub_progress"]
+    r32 = b"\x11" * 32
+    ok_der = b"\x30\x44\x02\x20" + r32 + b"\x02\x20" + b"\x22" * 32
+    # (name, message, expected progress)
+    cases = [
+        ("SEQUENCE tag 0x31", _cv_msg(b"\x31" + ok_der[1:]), 0x23),
+        ("SEQUENCE tag 0x00", _cv_msg(b"\x00" + ok_der[1:]), 0x23),
+        ("r tag 0x03 (BIT STRING)", _cv_msg(ok_der[:2] + b"\x03" + ok_der[3:]), 0x23),
+        ("r tag 0x04", _cv_msg(ok_der[:2] + b"\x04" + ok_der[3:]), 0x23),
+        ("s tag 0x03", _cv_msg(ok_der[:36] + b"\x03" + ok_der[37:]), 0x23),
+        ("s tag 0x30", _cv_msg(ok_der[:36] + b"\x30" + ok_der[37:]), 0x23),
+        ("truncated after r (no s)", _cv_msg(ok_der[:36]), 0x23),
+        ("truncated inside the SEQUENCE header", _cv_msg(b"\x30"), 0x23),
+        ("empty signature", _cv_msg(b""), 0x23),
+        ("48 zero bytes", _cv_msg(bytes(48)), 0x23),
+        ("signature length 0x0140 (> 255)", _cv_msg(ok_der, sig_len=0x0140), 0x22),
+        ("signature length 0xFF00", _cv_msg(ok_der, sig_len=0xFF00), 0x22),
+    ]
+    ok_all = True
+    for name, msg, want_prog in cases:
+        write_bytes(transport, labels["tls_rec_buf"], bytes(256))
+        write_bytes(transport, labels["tls_rec_buf"], msg)
+        write_bytes(transport, prog, bytes([0x00]))
+        try:
+            jsr(transport, labels["tls_hs_ptr_reset"], timeout=30.0)
+            carry = jsr_with_carry(transport, labels["tls_handle_cert_verify"],
+                                   timeout=60.0)
+        except Exception as e:
+            print(f"       FAIL {name}: raised {e}")
+            ok_all = False
+            continue
+        p = read_bytes(transport, prog, 1)[0]
+        ok = carry == 1 and p == want_prog
+        print(f"       {'PASS' if ok else 'FAIL'} {name}: C={carry} (want 1), "
+              f"progress ${p:02X} (want ${want_prog:02X})")
         ok_all = ok_all and ok
     return (1, 0) if ok_all else (0, 1)
 
@@ -335,6 +411,7 @@ def run_tests(transport, labels, seed=None):
     passed = failed = 0
     for fn in (lambda: test_client_hello_sig_algs(transport, labels, rng),
                lambda: test_cert_verify_scheme_gate(transport, labels),
+               lambda: test_cert_verify_der_refusal(transport, labels),
                lambda: test_leaves(transport, labels)):
         p, f = fn()
         passed += p

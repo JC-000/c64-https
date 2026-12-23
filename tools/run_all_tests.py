@@ -66,6 +66,7 @@ SUITE_ORDER = (
     "server_closed_msg",
     "drbg_isolation",
     "curve_refusal",
+    "hs_gate_pins",
 )
 
 # PQ_HYBRID=1 suites. They are standalone main() programs (no run_tests()), so
@@ -278,6 +279,14 @@ def run_test_suite(name, transport, labels, seed):
             # runs), and valid on the ip65 build this runner produces.
             from test_curve_refusal import run_tests as curve_refusal_run
             passed, failed = curve_refusal_run(transport, labels, seed)
+
+        elif name == "hs_gate_pins":
+            # Audit X01-1 / T01-8: the ip65 arm of the #152 sequence gate and
+            # the #153 zero-ECDH abort at tls_recv_server_hello. Backend-
+            # agnostic (the sequence half reports 0 checks on a deframer
+            # build, whose gate test_hs_sequence owns); patches are restored.
+            from test_hs_gate_pins import run_tests as hs_gate_pins_run
+            passed, failed = hs_gate_pins_run(transport, labels)
 
         elif name == "reu_row_abi":
             from test_reu_row_abi import run_tests as reu_row_abi_run

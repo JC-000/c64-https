@@ -1024,8 +1024,11 @@ vacuously (zero checks = fail; any `SKIP_*` = `PARTIAL VERIFICATION`).
   exits **2** with a CANNOT RUN message, not 0 — that is the behaviour to
   copy, along with `test_x509.py` (missing labels counted as failures) and
   `test_finished_verify.py` (missing label = FATAL)),
-  test_curve_refusal.py (P-384 / RSA / Ed25519 leaves and a 0x0503
-  CertificateVerify refused), test_finished_verify.py (18 cases), test_ecdsa_kat_oracle.py
+  test_curve_refusal.py (P-384 / RSA / Ed25519 leaves, a 0x0503
+  CertificateVerify and a malformed-DER 0x0403 signature refused),
+  test_hs_gate_pins.py (ip65 #152 sequence gate; #153 zero-ECDH abort at
+  `tls_recv_server_hello`; PQ call site in `test_pq_kem.py` [9]; mutants
+  `tools/mutate_hs_gate_pins.py`), test_finished_verify.py (18 cases), test_ecdsa_kat_oracle.py
   (6 vectors incl. 3 negative), test_tls_deframer.py, test_x25519.py.
 
 `tools/run_all_tests.py` is the aggregate runner, and **its suite list
