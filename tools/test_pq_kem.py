@@ -26,7 +26,7 @@ PQ_HYBRID=1 image, checked against libs/mlkem/tools/mlkem_ref.py.
       first encrypted record cannot be read (tls_last_state = ENCRYPTED_EXT).
       Afterwards (error exit) the seed is zero and the ML-KEM secret kept.
 
-  [9] (audit X01-1) a 001D ServerHello whose share drives the X25519 secret
+  [9] (audit X01-1, review G-1) a 001D, and an 11EC, ServerHello whose share drives the X25519 secret
       to all zero (32 zero bytes; u=1) ends tls_connect at SERVER_HELLO with
       the key schedule never entered: the #153 abort on the PQ path.
 
@@ -462,7 +462,7 @@ def phase_timeout(s, t):
             f"{polls} polls")
 
 
-def run_connect_zero_share(s, t, share, name):
+def run_connect_zero_share(s, t, share, name, hybrid=False):
     """Audit X01-1: the #153 abort at its only enforcement point on the
     PQ_HYBRID path. A classic (001D) ServerHello whose key_share makes the
     X25519 secret all zero must end tls_connect at SERVER_HELLO, with the key
@@ -470,7 +470,7 @@ def run_connect_zero_share(s, t, share, name):
     schedule is `bcs @sh_error` after tls_ecdh_compute_shared in
     tls_recv_server_hello."""
     L = s.L
-    print(f"\n[9] tls_connect, 001D ServerHello with {name}")
+    print(f"\n[9] tls_connect, {'hybrid (11EC) ServerHello whose X25519 half is' if hybrid else '001D ServerHello with'} {name}")
     s.wr(L("tls_hostname"), HOST.encode())
     s.wr(L("tls_hostname_len"), [len(HOST)])
     orig = recorder(s)
@@ -483,8 +483,15 @@ def run_connect_zero_share(s, t, share, name):
     try:
         goto(s.tr, CTL)
         wait_for_pc(s.tr, L("tls_recv_server_hello"), timeout=3600.0)
-        msg = sh_message(sv_ext() + ks_ext(GROUP_X, share), random=bytes(range(32, 64)))
-        inject(s, [msg])
+        if hybrid:
+            seed = s.rd(L("tls_pq_seed"), 64)
+            ek_ref, _ = R.mlkem_keygen(seed[:32], seed[32:])
+            K, ct = R.mlkem_encaps(ek_ref, M_FIXED)
+            msg = hybrid_sh(ct, share)
+            inject(s, split_at(msg, [512, 1024]))
+        else:
+            msg = sh_message(sv_ext() + ks_ext(GROUP_X, share), random=bytes(range(32, 64)))
+            inject(s, [msg])
         s.tr.resume()
         wait_for_pc(s.tr, end, timeout=7200.0)
     finally:
@@ -502,6 +509,9 @@ def run_connect_zero_share(s, t, share, name):
             f"${s.rd(L('tls_last_state'), 1)[0]:02X}")
     t.check(s.rd(L("tls_handshake_secret"), 32) == zero and s.rd(L("tls_hs_write_key"), 32) == zero,
             "tls_derive_handshake_keys never ran (no handshake secret, no handshake key)")
+    if hybrid:
+        t.check(s.group() == 0xEC and s.rd(L("tls_mlkem_ss"), 32) == K,
+                "the 11EC arm was taken: Decaps ran (tls_mlkem_ss == the reference K) before the abort")
 
 
 def main():
@@ -537,9 +547,11 @@ def main():
             run_connect_refused(s, t)
     if "zero" in want:
         for nm, share in (("a 32-byte zero key_share", bytes(32)),
-                          ("the order-1 point u=1", (1).to_bytes(32, "little"))):
+                          ("the small-order point u=1", (1).to_bytes(32, "little"))):
             with Session() as s:
                 run_connect_zero_share(s, t, share, nm)
+            with Session() as s:
+                run_connect_zero_share(s, t, share, nm, hybrid=True)
     if want & {"oversize", "timeout"}:
         with Session() as s:
             if "oversize" in want:

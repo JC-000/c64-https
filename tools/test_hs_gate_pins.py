@@ -30,11 +30,15 @@
       generation and ClientHello sending stubbed and
       ``tls_derive_handshake_keys`` replaced by a witness; a real
       ServerHello (001D share) arrives through the ring. A share of 32 zero
-      bytes, and the order-1 point u=1, must end the connection at
+      bytes, and the small-order point u=1, must end the connection at
       SERVER_HELLO (C=1, tls_last_state = 2) with the key schedule never
       entered; the honest base-point share (u=9) is the control: the key
       schedule IS entered and tls_shared_secret equals the host's X25519.
       The PQ_HYBRID call site is pinned in tools/test_pq_kem.py [9].
+
+  [3] (batch-4a review G-2) tls_handle_cert_verify returns ecdsa_verify's
+      verdict: a signature valid for another transcript is refused after the
+      verify ran; the right one is accepted.
 
 Backend-agnostic (ip65 or BACKEND=uci, non-PQ). Mutants:
 tools/mutate_hs_gate_pins.py.
@@ -98,6 +102,7 @@ def hs_record(typ: int, body: bytes = b"\xAA" * 4) -> bytes:
 def test_ip65_sequence_gate(transport, labels) -> tuple[int, int]:
     print("\n  [1] ip65 arm of the #152 handshake-sequence gate")
     need = ["tls_recv_encrypted", "tls_hs_read_key", "tls_hs_read_iv",
+            "tls_app_read_key", "tls_app_read_iv",
             "tls_handle_certificate", "tls_handle_cert_verify",
             "tls_verify_finished"]
     missing = [n for n in need if labels.address(n) is None]
@@ -145,6 +150,106 @@ def test_ip65_sequence_gate(transport, labels) -> tuple[int, int]:
                   f"handlers={w.hex()} polls={r['polls']}")
             passed += ok
             failed += not ok
+
+    # The gate's HIGH range bound (batch-4a review G-4). Above the window the
+    # table index would run off the end, so the byte just past the table is
+    # overwritten in RAM with the EE type: with the bound removed the compare
+    # then MATCHES and EE is accepted. (The LOW bound cannot be pinned here:
+    # the byte below tls_hs_allowed is the `rts` of @enc_error, which the
+    # reject path itself executes, so it cannot be forged; with that bound
+    # removed state 2 indexes an $60 and is refused as an unknown type anyway.
+    # That mutant is equivalent in this layout.)
+    if labels.address("tls_hs_allowed") is None:
+        print("       FAIL: label tls_hs_allowed missing")
+        return passed, failed + 1
+    table = labels["tls_hs_allowed"]
+    # The record layer picks the read key from tls_state: state 7 is fed a
+    # record sealed under the app key.
+    for state, addr, side in ((7, table + 4, "above"),):
+        stream = A.seal(key, iv, 0, A.TLS_CT_HANDSHAKE, hs_record(HS_EE))
+        kl = ("tls_app_read_key", "tls_app_read_iv")
+        p = A.Patcher(transport)
+        try:
+            p.patch(addr, bytes([HS_EE]), "table neighbour")
+            p.patch(WITNESS, bytes(3), "witness")
+            for _, (lbl, idx) in WITNESS_FOR.items():
+                p.patch(labels[lbl], witness_stub(WITNESS + idx), f"{lbl} witness")
+            r = A.run_receive(
+                transport, labels,
+                stream=stream, state=state, keys=kl,
+                key=key, iv=iv, target="tls_recv_encrypted")
+            w = read_bytes(transport, WITNESS, 3)
+        finally:
+            p.restore()
+        ok = r["carry"] == 1 and not any(w) and not r["timed_out"]
+        print(f"       {'PASS' if ok else 'FAIL'} tls_state {state} ({side} the window) "
+              f"<- EncryptedExtensions, neighbour byte forged to EE "
+              f"[range bound: C=1] C={r['carry']} handlers={w.hex()}")
+        passed += ok
+        failed += not ok
+    return passed, failed
+
+
+# --------------------------------------------------------------------------
+# [3] CertificateVerify honours the verifier's verdict
+# --------------------------------------------------------------------------
+
+def test_cert_verify_verdict(transport, labels) -> tuple[int, int]:
+    """tls_handle_cert_verify must return the verdict of ecdsa_verify. A
+    well-formed 0x0403 message whose signature is valid for another
+    transcript must be refused AFTER the verify ran (tls_recv_sub_progress
+    $27, C=1); the same message signed over the right transcript must be
+    accepted (C=0, $27), which keeps a parser or verifier that refuses
+    everything from passing. Two real P-256 verifies (~1 min each under
+    VICE on the default image). Review G-2: the only other pin, kat_oracle
+    3n, is not dispatched and runs on streaming (UCI) builds only."""
+    print("\n  [3] CertificateVerify returns the verifier's verdict")
+    need = ["tls_handle_cert_verify", "tls_hs_ptr_reset", "tls_rec_buf",
+            "tls_transcript", "ecdsa_pubkey_x", "ecdsa_pubkey_y",
+            "tls_recv_sub_progress"]
+    missing = [n for n in need if labels.address(n) is None]
+    if missing:
+        print(f"       FAIL: missing labels {missing}")
+        return 0, 1
+    import hashlib
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    key = ec.derive_private_key(0x5EC0DE0FCE27B0F, ec.SECP256R1())
+    xy = key.public_key().public_bytes(
+        serialization.Encoding.X962,
+        serialization.PublicFormat.UncompressedPoint)[1:]
+    good_t = hashlib.sha256(b"hs gate pins: the real transcript").digest()
+    bad_t = hashlib.sha256(b"hs gate pins: some other transcript").digest()
+    signed = b" " * 64 + b"TLS 1.3, server CertificateVerify" + b"\x00"
+    sig_der = key.sign(signed + bad_t, ec.ECDSA(hashes.SHA256()))
+    sig_good = key.sign(signed + good_t, ec.ECDSA(hashes.SHA256()))
+    passed = failed = 0
+    for name, sig, want_c in (("signature over THIS transcript", sig_good, 0),
+                              ("signature over ANOTHER transcript", sig_der, 1)):
+        body = b"\x04\x03" + len(sig).to_bytes(2, "big") + sig
+        msg = bytes([0x0F]) + len(body).to_bytes(3, "big") + body
+        write_bytes(transport, labels["tls_rec_buf"], bytes(256))
+        write_bytes(transport, labels["tls_rec_buf"], msg)
+        write_bytes(transport, labels["tls_transcript"], good_t)
+        write_bytes(transport, labels["ecdsa_pubkey_x"], xy[:32])
+        write_bytes(transport, labels["ecdsa_pubkey_y"], xy[32:])
+        write_bytes(transport, labels["tls_recv_sub_progress"], bytes([0]))
+        write_bytes(transport, A.DRIVER_ADDR, A.build_driver(
+            labels["tls_handle_cert_verify"], labels["tls_hs_ptr_reset"]))
+        write_bytes(transport, A.LATCH_ADDR, bytes([A.POISON]))
+        timed_out = False
+        try:
+            jsr(transport, A.DRIVER_ADDR, timeout=1500.0, recover_on_timeout=True)
+        except Exception as e:  # noqa: BLE001
+            timed_out = True
+            print(f"        JSR did not return: {e}")
+        c = read_bytes(transport, A.LATCH_ADDR, 1)[0]
+        prog = read_bytes(transport, labels["tls_recv_sub_progress"], 1)[0]
+        ok = c == want_c and prog == 0x27 and not timed_out
+        print(f"       {'PASS' if ok else 'FAIL'} {name}: C={c} (want {want_c}), "
+              f"progress ${prog:02X} (want $27: the verify ran)")
+        passed += ok
+        failed += not ok
     return passed, failed
 
 
@@ -250,7 +355,7 @@ def test_zero_ecdh_abort(transport, labels) -> tuple[int, int]:
     tally(r["secret"] == expect,
           "control: tls_shared_secret == the host's X25519(priv, 9)")
     for name, share in (("32 zero bytes", bytes(32)),
-                        ("the order-1 point u=1", (1).to_bytes(32, "little"))):
+                        ("the small-order point u=1", (1).to_bytes(32, "little"))):
         r = run_connect_share(transport, labels, share, priv)
         tally(r["progress"] == 5 and r["sh_err"] == 0,
               f"{name}: the ServerHello parsed, so the refusal is the ECDH "
@@ -274,7 +379,8 @@ def run_tests(transport, labels) -> tuple[int, int]:
     print("  shadow RAM readable (positive control OK)")
     jsr(transport, labels["sqtab_init"], timeout=60.0)
     passed = failed = 0
-    for fn in (test_ip65_sequence_gate, test_zero_ecdh_abort):
+    for fn in (test_ip65_sequence_gate, test_zero_ecdh_abort,
+               test_cert_verify_verdict):
         try:
             p, f = fn(transport, labels)
         except Exception as e:  # noqa: BLE001

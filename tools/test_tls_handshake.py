@@ -1304,7 +1304,7 @@ def test_key_schedule_oracle(transport, labels):
         write_bytes(transport, labels["tls_kex_group"], bytes([0x1D]))
     write_bytes(transport, labels["tls_shared_secret"], OR_SHARED)
     write_bytes(transport, labels["tls_transcript"], OR_T1)
-    print("\n  [4g] oracle: tls_derive_handshake_keys (minutes under VICE)...")
+    print("\n  [4g] oracle: tls_derive_handshake_keys (one HKDF chain)...")
     jsr(transport, labels["tls_derive_handshake_keys"], timeout=900.0)
     write_bytes(transport, labels["tls_transcript"], OR_T2)
     print("  [4h] oracle: tls_derive_traffic_keys...")
