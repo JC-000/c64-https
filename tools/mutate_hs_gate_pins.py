@@ -23,6 +23,7 @@ Builds in THIS checkout (overwrites build/): run it in a scratch worktree.
 """
 
 import os
+import signal
 import subprocess
 import sys
 import time
@@ -38,6 +39,7 @@ CERT = "src/tls_cert.s"
 ECDSA = "src/crypto/ecdsa_verify.s"
 DEF = "src/tls_deframe.s"
 KSF = "src/tls_keyschedule.s"
+SEQINC = "src/tls_hs_seq.inc"
 
 PINS = ["tools/test_hs_gate_pins.py"]
 CURVE = ["tools/test_curve_refusal.py"]
@@ -67,21 +69,21 @@ MUTANTS = [
     ("S1", "T01-8: the ip65 #152 sequence gate deleted (tls13.s TLS_HS_SEQ_CHECK)",
      T13, "        TLS_HS_SEQ_CHECK @enc_error\n        cmp #TLS_HS_ENCRYPTED_EXT\n",
      "        cmp #TLS_HS_ENCRYPTED_EXT\n", IP65, PINS, "[wrong type"),
-    ("D1", "F04-1: a failed DER parse in tls_handle_cert_verify returns C=0 (jmp @cv_error -> clc/rts)",
+    ("D1", "F04-1 (the one real auth bypass of D1-D5): a failed DER parse in tls_handle_cert_verify returns C=0 (jmp @cv_error -> clc/rts)",
      CERT, "        jmp @cv_error               ; DER parse failed\n",
      "        clc\n        rts\n        nop\n", IP65, CURVE, "FAIL SEQUENCE tag"),
-    ("D2", "F04-1/X01-7: signature length > 255 no longer refused",
+    ("D2", "X01-7 (PROGRESS-BYTE kill, not an auth bypass: the verifier still refuses): signature length > 255 no longer refused",
      CERT, "        jmp @cv_error               ; signature > 255 bytes\n",
      nop(3), IP65, CURVE, "FAIL signature length"),
-    ("D3", "X01-7: the SEQUENCE tag check of ecdsa_parse_der_sig removed",
+    ("D3", "X01-7 (PROGRESS-BYTE kill, not an auth bypass: the verifier still refuses): the SEQUENCE tag check of ecdsa_parse_der_sig removed",
      ECDSA, "        lda (zp_ptr),y\n        cmp #$30\n        beq :+\n        jmp @der_error\n:       iny\n",
      "        lda (zp_ptr),y\n        cmp #$30\n" + nop(5) + "        iny\n", IP65, CURVE,
      "FAIL SEQUENCE tag"),
-    ("D4", "X01-7: the INTEGER r tag check removed",
+    ("D4", "X01-7 (PROGRESS-BYTE kill, not an auth bypass: the verifier still refuses): the INTEGER r tag check removed",
      ECDSA, "        lda (zp_ptr),y\n        cmp #$02\n        beq :+\n        jmp @der_error\n:       iny\n\n        lda (zp_ptr),y\n        sta ev_der_int_len\n",
      "        lda (zp_ptr),y\n        cmp #$02\n" + nop(5) + "        iny\n\n        lda (zp_ptr),y\n        sta ev_der_int_len\n",
      IP65, CURVE, "FAIL r tag"),
-    ("D5", "X01-7: the INTEGER s tag check removed",
+    ("D5", "X01-7 (PROGRESS-BYTE kill, not an auth bypass: the verifier still refuses): the INTEGER s tag check removed",
      ECDSA, "@parse_s_tag:\n        lda (zp_ptr),y\n        cmp #$02\n        bne @der_error\n",
      "@parse_s_tag:\n        lda (zp_ptr),y\n        cmp #$02\n" + nop(2), IP65, CURVE,
      "FAIL s tag"),
@@ -97,7 +99,25 @@ MUTANTS = [
      KSF, 'lbl_c_ap_traffic:   .byte "c ap traffic"\nlbl_s_ap_traffic:   .byte "s ap traffic"\n',
      'lbl_c_ap_traffic:   .byte "s ap traffic"\nlbl_s_ap_traffic:   .byte "c ap traffic"\n',
      IP65, HANDSHAKE, "FAIL: app client write key"),
+    ("Z4", "review G-1: the zero-ECDH abort skipped ONLY for tls_kex_group = $EC (11EC arm), PQ",
+     T13, "        jsr tls_ecdh_compute_shared\n        bcs @sh_error\n",
+     ".import tls_kex_group\n        jsr tls_ecdh_compute_shared\n        bcc @zk_ok\n        lda tls_kex_group\n"
+     "        cmp #$EC\n        beq @zk_ok\n        jmp @sh_error\n@zk_ok:\n", PQ, PQKEM,
+     "tls_derive_handshake_keys never ran"),
+    ("V1", "review G-2: tls_handle_cert_verify ignores ecdsa_verify's verdict (clc before the return)",
+     CERT, "        jsr ecdsa_verify\n        ; Carry flag already set/clear by ecdsa_verify\n        php\n",
+     "        jsr ecdsa_verify\n        clc\n        php\n", IP65, PINS,
+     "FAIL signature over ANOTHER transcript"),
+    ("V2", "review P-1: ecdsa_parse_der_sig refuses EVERY signature (@der_ok clc -> sec)",
+     ECDSA, "@der_ok:\n        clc\n        rts\n", "@der_ok:\n        sec\n        rts\n",
+     IP65, PINS, "FAIL signature over THIS transcript"),
+    ("S3", "review G-4: the HIGH range bound of TLS_HS_SEQ_CHECK removed",
+     SEQINC, "        cpx     #TLS_STATE_FINISHED+1\n        bcs     reject_label\n",
+     "", IP65, PINS, "above the window"),
 ]
+
+
+FLAGS = {"--list", "--no-control"}
 
 
 def run(cmd, timeout=7200):
@@ -113,66 +133,96 @@ def build(args):
     return r.returncode, r.stdout + r.stderr
 
 
+def _term(signum, frame):
+    # SIGTERM must unwind through the finally blocks that restore the source
+    raise SystemExit(128 + signum)
+
+
 def main():
+    flags = [a for a in sys.argv[1:] if a.startswith("-")]
     args = [a for a in sys.argv[1:] if not a.startswith("-")]
-    if "--list" in sys.argv:
+    bad_flags = [f for f in flags if f not in FLAGS]
+    ids = {m[0] for m in MUTANTS}
+    bad_ids = [a for a in args if a not in ids]
+    if bad_flags or bad_ids:
+        print(f"error: unknown flag(s) {bad_flags} / mutant id(s) {bad_ids}; "
+              f"ids are case-sensitive: {' '.join(sorted(ids))}; flags: {' '.join(sorted(FLAGS))}")
+        return 2
+    if "--list" in flags:
         for m in MUTANTS:
             print(f"{m[0]}  {m[1]}  [{m[2]}]  -> {' '.join(m[6])}  marker={m[7]!r}")
         return 0
     want = [m for m in MUTANTS if not args or m[0] in args]
+    if not want:
+        print("error: no mutants selected")
+        return 2
+    dirty = subprocess.run(["git", "diff", "--quiet", "--", "src", "cfg", "Makefile"],
+                           cwd=REPO).returncode
+    if dirty:
+        print("error: src/, cfg/ or Makefile has uncommitted changes (a killed earlier "
+              "campaign?): refusing to build mutants on top of them")
+        return 2
+    signal.signal(signal.SIGTERM, _term)
     results = []
-    if "--no-control" not in sys.argv:
-        seen = set()
-        for m in want:
-            key = (tuple(m[5]), tuple(m[6]))
-            if key in seen:
+    try:
+        if "--no-control" not in flags:
+            seen = set()
+            for m in want:
+                key = (tuple(m[5]), tuple(m[6]))
+                if key in seen:
+                    continue
+                seen.add(key)
+                rc, out = build(m[5])
+                if rc:
+                    print(out[-2000:])
+                    return 2
+                crc, cout = run(m[6])
+                print(f"control {' '.join(m[5]) or 'ip65'} / {' '.join(m[6])}: rc={crc}", flush=True)
+                if crc:
+                    print(cout[-2500:])
+                    return 2
+        for mid, what, f, old, new, bargs, suite, marker in want:
+            p = REPO / f
+            orig = p.read_text()
+            if orig.count(old) != 1:
+                print(f"{mid}: pattern matches {orig.count(old)} times in {f}: FIX THE MUTANT")
+                results.append((mid, what, "BAD-PATTERN"))
                 continue
-            seen.add(key)
-            rc, out = build(m[5])
-            if rc:
-                print(out[-2000:])
-                return 2
-            crc, cout = run(m[6])
-            print(f"control {' '.join(m[5]) or 'ip65'} / {' '.join(m[6])}: rc={crc}", flush=True)
-            if crc:
-                print(cout[-2500:])
-                return 2
-    for mid, what, f, old, new, bargs, suite, marker in want:
-        p = REPO / f
-        orig = p.read_text()
-        if orig.count(old) != 1:
-            print(f"{mid}: pattern matches {orig.count(old)} times in {f}: FIX THE MUTANT")
-            results.append((mid, what, "BAD-PATTERN"))
-            continue
-        t0 = time.monotonic()
-        try:
-            p.write_text(orig.replace(old, new, 1))
-            rc, out = build(bargs)
-            if rc:
-                verdict = "BUILD-FAIL"
-                print(out[-600:])
-            else:
-                rc, out = run(suite)
-                fails = [ln.strip() for ln in out.splitlines() if "FAIL" in ln]
-                hit = [ln for ln in fails if marker in ln]
-                if rc == 0:
-                    verdict = "SURVIVED"
-                elif hit:
-                    verdict = f"KILLED by: {hit[0][:150]}"
+            t0 = time.monotonic()
+            try:
+                p.write_text(orig.replace(old, new, 1))
+                rc, out = build(bargs)
+                if rc:
+                    verdict = "BUILD-FAIL"
+                    print(out[-600:])
                 else:
-                    verdict = (f"NOT-A-KILL (rc={rc}, no FAIL line with {marker!r}); "
-                               f"first FAIL: {fails[0][:100] if fails else out.strip()[-100:]!r}")
-        finally:
-            p.write_text(orig)
-        print(f"{mid} {what}: {verdict} ({time.monotonic() - t0:.0f} s)", flush=True)
-        results.append((mid, what, verdict))
+                    try:
+                        rc, out = run(suite)
+                    except subprocess.TimeoutExpired:
+                        rc, out = None, ""
+                    fails = [ln.strip() for ln in out.splitlines() if "FAIL" in ln]
+                    hit = [ln for ln in fails if marker in ln]
+                    if rc is None:
+                        verdict = "HUNG (suite bound exceeded; NOT a kill)"
+                    elif rc == 0:
+                        verdict = "SURVIVED"
+                    elif hit:
+                        verdict = f"KILLED by: {hit[0][:150]}"
+                    else:
+                        verdict = (f"NOT-A-KILL (rc={rc}, no FAIL line with {marker!r}); "
+                                   f"first FAIL: {fails[0][:100] if fails else out.strip()[-100:]!r}")
+            finally:
+                p.write_text(orig)
+            print(f"{mid} {what}: {verdict} ({time.monotonic() - t0:.0f} s)", flush=True)
+            results.append((mid, what, verdict))
+    finally:
+        # never leave build/ holding a mutant PRG (interrupt, hang, SIGTERM)
+        build(want[-1][5])
     bad = [r for r in results if not r[2].startswith("KILLED")]
     print(f"\n{len(results) - len(bad)}/{len(results)} mutants killed")
     for r in bad:
         print("  NOT KILLED:", r)
-    # leave the tree built from the unmodified source
-    build(want[-1][5] if want else IP65)
-    return 0 if not bad else 1
+    return 0 if results and not bad else 1
 
 
 if __name__ == "__main__":
