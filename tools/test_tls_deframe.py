@@ -612,6 +612,26 @@ def run_cases(transport, labels):
     check("junk leaf rejected (no usable key)",
           ev == [("err", ERR_CERT_FMT)], f"events={ev}")
 
+    # --- 16. EMPTY certificate_list (audit X01-3). Body `00 00 00 00`: the
+    # deframer ends in CS_ENTRY_LEN with idx 0 and df_cs_entry 0, so only the
+    # `df_cs_entry == 0` test at @msg_end refuses it. Without it no leaf is
+    # ever extracted or name-checked and CertificateVerify would run against
+    # the previous connection's key. Three framings: whole, split inside the
+    # header (the audit's repro), and byte by byte.
+    empty_cert = cert_msg([])
+    # The whole message in one record takes the in-place route, whose handler
+    # (tls_handle_certificate) refuses it as ERR_DISPATCH: a different guard,
+    # kept as the control. The two spanning framings take the streaming route
+    # and only the df_cs_entry test refuses them (ERR_CERT_FMT).
+    for tag, parts, want in (
+            ("whole, in-place route", [empty_cert], ERR_DISPATCH),
+            ("streamed: split after 2 B", [empty_cert[:2], empty_cert[2:]], ERR_CERT_FMT),
+            ("streamed: byte by byte", chunks(empty_cert, 1), ERR_CERT_FMT)):
+        rig.reset()
+        ev = rig.drive(parts)
+        check(f"empty certificate_list rejected ({tag})",
+              ev == [("err", want)], f"events={ev}")
+
     return passed, failed
 
 
