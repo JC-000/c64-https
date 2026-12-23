@@ -26,6 +26,10 @@ PQ_HYBRID=1 image, checked against libs/mlkem/tools/mlkem_ref.py.
       first encrypted record cannot be read (tls_last_state = ENCRYPTED_EXT).
       Afterwards (error exit) the seed is zero and the ML-KEM secret kept.
 
+  [9] (audit X01-1) a 001D ServerHello whose share drives the X25519 secret
+      to all zero (32 zero bytes; u=1) ends tls_connect at SERVER_HELLO with
+      the key schedule never entered: the #153 abort on the PQ path.
+
     python3 tools/test_pq_kem.py            # builds the PQ image first
     C64_SKIP_BUILD=1 python3 tools/test_pq_kem.py
 """
@@ -458,6 +462,48 @@ def phase_timeout(s, t):
             f"{polls} polls")
 
 
+def run_connect_zero_share(s, t, share, name):
+    """Audit X01-1: the #153 abort at its only enforcement point on the
+    PQ_HYBRID path. A classic (001D) ServerHello whose key_share makes the
+    X25519 secret all zero must end tls_connect at SERVER_HELLO, with the key
+    schedule never entered. The ONLY thing between the mult and the key
+    schedule is `bcs @sh_error` after tls_ecdh_compute_shared in
+    tls_recv_server_hello."""
+    L = s.L
+    print(f"\n[9] tls_connect, 001D ServerHello with {name}")
+    s.wr(L("tls_hostname"), HOST.encode())
+    s.wr(L("tls_hostname_len"), [len(HOST)])
+    orig = recorder(s)
+    tramp = bytes([0x20, L("tls_connect") & 255, L("tls_connect") >> 8,
+                   0xA9, 0, 0x2A, 0x8D, CARRY & 255, CARRY >> 8, 0xEA, 0xEA])
+    s.wr(CTL, tramp)
+    end = CTL + len(tramp) - 2
+    bp_sh = set_breakpoint(s.tr, L("tls_recv_server_hello"))
+    bp_end = set_breakpoint(s.tr, end)
+    try:
+        goto(s.tr, CTL)
+        wait_for_pc(s.tr, L("tls_recv_server_hello"), timeout=3600.0)
+        msg = sh_message(sv_ext() + ks_ext(GROUP_X, share), random=bytes(range(32, 64)))
+        inject(s, [msg])
+        s.tr.resume()
+        wait_for_pc(s.tr, end, timeout=7200.0)
+    finally:
+        for b in (bp_sh, bp_end):
+            try:
+                delete_breakpoint(s.tr, b)
+            except Exception:
+                pass
+        write_bytes(s.tr, L("net_tcp_send"), orig)
+    zero = bytes(32)
+    t.check(s.rd(CARRY, 1)[0] == 1, "tls_connect fails")
+    t.check(s.err() == 0, "tls_sh_err = 0: the ServerHello itself parsed, so the refusal is the ECDH check's",
+            f"${s.err():02X}")
+    t.check(s.rd(L("tls_last_state"), 1)[0] == 2, "failed AT SERVER_HELLO (tls_last_state = 2)",
+            f"${s.rd(L('tls_last_state'), 1)[0]:02X}")
+    t.check(s.rd(L("tls_handshake_secret"), 32) == zero and s.rd(L("tls_hs_write_key"), 32) == zero,
+            "tls_derive_handshake_keys never ran (no handshake secret, no handshake key)")
+
+
 def main():
     t = Tally()
     if shutil.which("ca65") is None:
@@ -469,7 +515,7 @@ def main():
     why = require_pq_image()
     if why:
         return cannot_run(why, certifies="the PQ KeyGen/Decaps path")
-    allsec = {"prep", "ch", "decaps", "connect", "bad", "refused", "oversize", "timeout"}
+    allsec = {"prep", "ch", "decaps", "connect", "bad", "refused", "oversize", "timeout", "zero"}
     want = {a for a in sys.argv[1:] if not a.startswith("-")} & allsec or allsec
     if want & {"prep", "ch", "decaps"}:
         with Session() as s:
@@ -489,6 +535,11 @@ def main():
     if "refused" in want:
         with Session() as s:
             run_connect_refused(s, t)
+    if "zero" in want:
+        for nm, share in (("a 32-byte zero key_share", bytes(32)),
+                          ("the order-1 point u=1", (1).to_bytes(32, "little"))):
+            with Session() as s:
+                run_connect_zero_share(s, t, share, nm)
     if want & {"oversize", "timeout"}:
         with Session() as s:
             if "oversize" in want:
