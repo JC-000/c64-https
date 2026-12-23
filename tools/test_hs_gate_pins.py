@@ -361,7 +361,9 @@ def test_inplace_empty_cert_list(transport, labels) -> tuple[int, int]:
         for name, m, after, rec_len, want_c, ip65_only in cases:
             if ip65_only and not ip65:
                 continue
-            rl = len(m) if rec_len is None else rec_len
+            # default: the record holds the message AND whatever follows it
+            # (so a record bound cannot mask the length binding under test)
+            rl = len(m) + len(after) if rec_len is None else rec_len
             write_bytes(transport, labels["tls_rec_buf"], bytes(window))
             write_bytes(transport, labels["tls_rec_buf"], m + after)
             write_bytes(transport, labels["tls_rec_len"],
