@@ -154,11 +154,13 @@ def test_ip65_sequence_gate(transport, labels) -> tuple[int, int]:
     # The gate's HIGH range bound (batch-4a review G-4). Above the window the
     # table index would run off the end, so the byte just past the table is
     # overwritten in RAM with the EE type: with the bound removed the compare
-    # then MATCHES and EE is accepted. (The LOW bound cannot be pinned here:
-    # the byte below tls_hs_allowed is the `rts` of @enc_error, which the
-    # reject path itself executes, so it cannot be forged; with that bound
-    # removed state 2 indexes an $60 and is refused as an unknown type anyway.
-    # That mutant is equivalent in this layout.)
+    # then MATCHES and EE is accepted. Only state 7 is pinned: a `bcs` ->
+    # `beq` mutant that admits states 8..$FF survives.
+    # The LOW bound is not pinned. Its mutant is equivalent in the shipped
+    # image: the bytes below tls_hs_allowed are not accepted message types,
+    # and states 0-2 are unreachable from tls_connect. A pin exists (state 0
+    # with a forged table byte) but it detects by hanging, at ~180 s, so it
+    # is left out.
     if labels.address("tls_hs_allowed") is None:
         print("       FAIL: label tls_hs_allowed missing")
         return passed, failed + 1
