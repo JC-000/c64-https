@@ -40,6 +40,10 @@
       verdict: a signature valid for another transcript is refused after the
       verify ran; the right one is accepted.
 
+  [4] (X01-3, review G-3) the in-place tls_handle_certificate refuses an
+      empty / too-short certificate_list even when a well-formed stale
+      CertificateEntry follows the message in the buffer.
+
 Backend-agnostic (ip65 or BACKEND=uci, non-PQ). Mutants:
 tools/mutate_hs_gate_pins.py.
 
@@ -254,6 +258,82 @@ def test_cert_verify_verdict(transport, labels) -> tuple[int, int]:
 
 
 # --------------------------------------------------------------------------
+# [4] in-place Certificate: an empty / too-short certificate_list is refused
+# --------------------------------------------------------------------------
+
+def test_inplace_empty_cert_list(transport, labels) -> tuple[int, int]:
+    """RFC 8446 4.4.2: a server's certificate_list MUST be non-empty.
+    tls_handle_certificate (the whole-record route: ip65, and the UCI
+    deframer's in-place dispatch) used to store cert_list_len and never test
+    it, then read a CertificateEntry header at message offset 8, PAST the end
+    of an empty-list message. The bytes after the message are deliberately a
+    well-formed stale entry (a real leaf), the reviewer's reproducer: the old
+    handler accepted and took the key from them (X01-3, batch-4a review G-3).
+    Each case rewrites tls_rec_buf itself, so nothing depends on an earlier
+    test case. The control (a real one-entry list with the same leaf) must be
+    accepted with the leaf's key: it proves the rig reaches key extraction,
+    so a refuse-everything handler cannot pass."""
+    print("\n  [4] in-place Certificate: empty / short certificate_list refused")
+    need = ["tls_handle_certificate", "tls_hs_ptr_reset", "tls_rec_buf",
+            "ecdsa_pubkey_x", "ecdsa_pubkey_y"]
+    missing = [n for n in need if labels.address(n) is None]
+    if missing:
+        print(f"       FAIL: missing labels {missing}")
+        return 0, 1
+    import test_tls_deframe as D
+    if labels.address("tls_hostname_len") is not None:
+        D.install_hostname(transport, labels)   # UCI: name check needs it
+    leaf, px, py = D.generate_p256_cert()
+    want_key = px + py
+    entry = len(leaf).to_bytes(3, "big") + leaf + b"\x00\x00"
+
+    def msg(ctx: bytes, list_len: int, tail: bytes = b"") -> bytes:
+        body = bytes([len(ctx)]) + ctx + list_len.to_bytes(3, "big") + tail
+        return bytes([0x0B]) + len(body).to_bytes(3, "big") + body
+
+    cases = [
+        # name, message, bytes following it in the buffer, want carry
+        ("control: one real entry in the list",
+         msg(b"", len(entry), entry), b"", 0),
+        ("empty list, stale well-formed entry after the message",
+         msg(b"", 0), entry, 1),
+        ("empty list, stale entry, non-empty request context",
+         msg(b"\x01", 0), entry, 1),
+        ("list length 2 (shorter than an entry header), entry contiguous",
+         msg(b"", 2, entry[:2]), entry[2:], 1),
+        ("list length one short of the entry it holds, entry contiguous",
+         msg(b"", len(entry) - 1, entry[:-1]), entry[-1:], 1),
+    ]
+    passed = failed = 0
+    for name, m, after, want_c in cases:
+        write_bytes(transport, labels["tls_rec_buf"], bytes(548))
+        write_bytes(transport, labels["tls_rec_buf"], m + after)
+        write_bytes(transport, labels["ecdsa_pubkey_x"], bytes(64))
+        write_bytes(transport, A.DRIVER_ADDR, A.build_driver(
+            labels["tls_handle_certificate"], labels["tls_hs_ptr_reset"]))
+        write_bytes(transport, A.LATCH_ADDR, bytes([A.POISON]))
+        timed_out = False
+        try:
+            jsr(transport, A.DRIVER_ADDR, timeout=120.0, recover_on_timeout=True)
+        except Exception as e:  # noqa: BLE001
+            timed_out = True
+            print(f"        JSR did not return: {e}")
+        c = read_bytes(transport, A.LATCH_ADDR, 1)[0]
+        key = bytes(read_bytes(transport, labels["ecdsa_pubkey_x"], 32)) + \
+            bytes(read_bytes(transport, labels["ecdsa_pubkey_y"], 32))
+        if want_c == 0:
+            ok = c == 0 and key == want_key
+        else:
+            ok = c == 1 and key == bytes(64)
+        ok = ok and not timed_out
+        print(f"       {'PASS' if ok else 'FAIL'} {name}: C={c} (want {want_c}), "
+              f"pubkey {'= LEAF KEY' if key == want_key else ('empty' if key == bytes(64) else 'other')}")
+        passed += ok
+        failed += not ok
+    return passed, failed
+
+
+# --------------------------------------------------------------------------
 # [2] #153 all-zero ECDH abort through tls_recv_server_hello
 # --------------------------------------------------------------------------
 
@@ -380,7 +460,7 @@ def run_tests(transport, labels) -> tuple[int, int]:
     jsr(transport, labels["sqtab_init"], timeout=60.0)
     passed = failed = 0
     for fn in (test_ip65_sequence_gate, test_zero_ecdh_abort,
-               test_cert_verify_verdict):
+               test_cert_verify_verdict, test_inplace_empty_cert_list):
         try:
             p, f = fn(transport, labels)
         except Exception as e:  # noqa: BLE001
