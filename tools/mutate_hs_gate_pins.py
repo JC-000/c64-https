@@ -22,6 +22,7 @@ tree goes first, because a suite that is red unmodified kills everything.
 Builds in THIS checkout (overwrites build/): run it in a scratch worktree.
 """
 
+import hashlib
 import os
 import signal
 import subprocess
@@ -42,6 +43,7 @@ KSF = "src/tls_keyschedule.s"
 SEQINC = "src/tls_hs_seq.inc"
 
 PINS = ["tools/test_hs_gate_pins.py"]
+CERTDER = ["tools/test_certverify_der.py", "parse"]
 CURVE = ["tools/test_curve_refusal.py"]
 DEFRAME = ["tools/test_tls_deframe.py"]
 HANDSHAKE = ["tools/test_tls_handshake.py"]
@@ -75,18 +77,12 @@ MUTANTS = [
     ("D2", "X01-7 (PROGRESS-BYTE kill, not an auth bypass: the verifier still refuses): signature length > 255 no longer refused",
      CERT, "        jmp @cv_error               ; signature > 255 bytes\n",
      nop(3), IP65, CURVE, "FAIL signature length"),
-    ("D3", "X01-7 (PROGRESS-BYTE kill, not an auth bypass: the verifier still refuses): the SEQUENCE tag check of ecdsa_parse_der_sig removed",
-     ECDSA, "        lda (zp_ptr),y\n        cmp #$30\n        beq :+\n        jmp @der_error\n:       iny\n",
-     "        lda (zp_ptr),y\n        cmp #$30\n" + nop(5) + "        iny\n", IP65, CURVE,
-     "FAIL SEQUENCE tag"),
-    ("D4", "X01-7 (PROGRESS-BYTE kill, not an auth bypass: the verifier still refuses): the INTEGER r tag check removed",
-     ECDSA, "        lda (zp_ptr),y\n        cmp #$02\n        beq :+\n        jmp @der_error\n:       iny\n\n        lda (zp_ptr),y\n        sta ev_der_int_len\n",
-     "        lda (zp_ptr),y\n        cmp #$02\n" + nop(5) + "        iny\n\n        lda (zp_ptr),y\n        sta ev_der_int_len\n",
-     IP65, CURVE, "FAIL r tag"),
-    ("D5", "X01-7 (PROGRESS-BYTE kill, not an auth bypass: the verifier still refuses): the INTEGER s tag check removed",
-     ECDSA, "@parse_s_tag:\n        lda (zp_ptr),y\n        cmp #$02\n        bne @der_error\n",
-     "@parse_s_tag:\n        lda (zp_ptr),y\n        cmp #$02\n" + nop(2), IP65, CURVE,
-     "FAIL s tag"),
+    ("D3", "X01-7: the SEQUENCE tag check of ecdsa_parse_der_sig removed",
+     ECDSA, "        cmp #$30\n        bne @der_error\n",
+     "        cmp #$30\n" + nop(2), IP65, CURVE, "FAIL SEQUENCE tag"),
+    ("D4", "X01-7: the INTEGER tag check (shared by r and s) removed",
+     ECDSA, "        cmp #$02\n        bne @der_error\n",
+     "        cmp #$02\n" + nop(2), IP65, CURVE, "FAIL r tag"),
     ("E1", "X01-3: the empty certificate_list guard (df_cs_entry == 0) removed",
      DEF, "        lda df_cs_entry\n        beq @cert_fmt_err\n        lda #$34\n",
      "        lda df_cs_entry\n" + nop(2) + "        lda #$34\n", UCI, DEFRAME,
@@ -108,8 +104,9 @@ MUTANTS = [
      CERT, "        jsr ecdsa_verify\n        ; Carry flag already set/clear by ecdsa_verify\n        php\n",
      "        jsr ecdsa_verify\n        clc\n        php\n", IP65, PINS,
      "FAIL signature over ANOTHER transcript"),
-    ("V2", "review P-1: ecdsa_parse_der_sig refuses EVERY signature (@der_ok clc -> sec)",
-     ECDSA, "@der_ok:\n        clc\n        rts\n", "@der_ok:\n        sec\n        rts\n",
+    ("V2", "review P-1: ecdsa_parse_der_sig refuses EVERY signature (success exit clc -> sec)",
+     ECDSA, "        bne @der_error\n        clc\n        rts\n@der_error:\n",
+     "        bne @der_error\n        sec\n        rts\n@der_error:\n",
      IP65, PINS, "FAIL signature over THIS transcript"),
     ("S3", "review G-4: the HIGH range bound of TLS_HS_SEQ_CHECK removed",
      SEQINC, "        cpx     #TLS_STATE_FINISHED+1\n        bcs     reject_label\n",
@@ -142,6 +139,60 @@ MUTANTS = [
      CERT, '        sbc cert_data_len_hi\n        bcc @cert_error\n        bne @list_fits\n', '        sbc cert_data_len_hi\n        bcc @cert_error\n', IP65, PINS, 'two entries, list - data = $0100'),
     ("C7", "G-1/R5: high byte of list - data never compared (low byte only)",
      CERT, '        sbc cert_data_len_hi\n        bcc @cert_error\n        bne @list_fits\n', '        sbc cert_list_len_hi\n        bcc @cert_error\n        bne @list_fits\n', IP65, PINS, 'low bytes alone would pass'),
+    # --- strict DER CertificateVerify (tools/test_certverify_der.py) ---
+    ("Q1", "DER: SEQUENCE length == signature length - 2 not compared",
+     ECDSA, "        cmp zp_count\n        bne @der_error\n        iny                     ; Y=2\n",
+     "        cmp zp_count\n" + nop(2) + "        iny                     ; Y=2\n",
+     IP65, CERTDER, "SEQUENCE length +1"),
+    ("Q2", "DER: the INTEGERs need not end at the signature end (trailing bytes)",
+     ECDSA, "        cpy zp_count            ; the two INTEGERs fill the SEQUENCE exactly\n        bne @der_error\n",
+     "        cpy zp_count\n" + nop(2), IP65, CERTDER, "trailing byte inside the SEQUENCE"),
+    ("Q3", "DER: zero-length INTEGER not refused",
+     ECDSA, "        beq @der_error          ; no empty INTEGER (would copy 256 bytes)\n", "",
+     IP65, CERTDER, "r: length 0"),
+    ("Q4", "DER: negative INTEGER not refused",
+     ECDSA, "        bmi @der_error          ; negative\n", "",
+     IP65, CERTDER, "required 00 missing"),
+    ("Q5", "DER: non-minimal leading 00 not refused",
+     ECDSA, "        bpl @der_error          ; not minimal\n", "",
+     IP65, CERTDER, "r: 00 7F"),
+    ("Q6", "DER: the value zero (02 01 00) falsely refused at the parser",
+     ECDSA, "        beq @sized              ; the value zero, 02 01 00\n", "",
+     IP65, CERTDER, "values, encoded"),
+    ("Q7", "DER: 33 significant bytes accepted",
+     ECDSA, "        cmp #33\n        bcs @der_error\n", "        cmp #34\n        bcs @der_error\n",
+     IP65, CERTDER, "33 bytes, first 01"),
+    ("Q8", "DER: short values left-aligned (no right-alignment into 32 B)",
+     ECDSA, "        adc #32                 ; C=0 from the bcs\n        sec\n        sbc ev_der_int_len\n",
+     nop(5), IP65, CERTDER, "values, encoded"),
+    ("Q9", "FALSE REJECT: any value shorter than 32 bytes refused",
+     ECDSA, "        cmp #33\n        bcs @der_error\n",
+     "        cmp #33\n        bcs @der_error\n        cmp #32\n        bcc @der_error\n        clc\n",
+     IP65, CERTDER, "values, encoded"),
+    ("Q10", "FALSE REJECT: a 32-byte INTEGER starting 00 80+ refused",
+     ECDSA, "        iny\n        lda (zp_ptr),y\n        bpl @der_error          ; not minimal\n",
+     "        cmp #32\n        beq @der_error\n        iny\n        lda (zp_ptr),y\n        bpl @der_error          ; not minimal\n",
+     IP65, CERTDER, "values, encoded"),
+    ("Q11", "FALSE REJECT: a 33-byte INTEGER (00 + 32) refused",
+     ECDSA, "        dec ev_der_int_len      ; the required pad is not part of the value\n",
+     nop(3), IP65, CERTDER, "values, encoded"),
+    ("Q12", "DER: handshake length low byte not compared with signature length + 4",
+     CERT, "        cmp (tls_hs_ptr),y\n        bne @cv_bad_length\n        dey                         ; Y=2\n",
+     "        cmp (tls_hs_ptr),y\n" + nop(2) + "        dey                         ; Y=2\n",
+     IP65, CERTDER, "message length +1"),
+    ("Q13", "DER: handshake length high bytes not checked, ip65",
+     CERT, "        bne @cv_bad_length\n        ; ip65: the message", "        ; ip65: the message",
+     IP65, CERTDER, "message length +$100"),
+    ("Q14", "DER: handshake length high bytes not checked, uci",
+     CERT, "        beq @cv_length_ok\n.else\n", "        jmp @cv_length_ok\n.else\n",
+     UCI, CERTDER, "message length +$100"),
+    ("Q15", "DER: ip65 message-inside-the-record bound removed",
+     CERT, "        cmp tls_rec_len\n        bcc @cv_length_ok\n", "        cmp tls_rec_len\n        jmp @cv_length_ok\n",
+     IP65, CERTDER, "record one byte short"),
+    ("Q16", "FALSE REJECT: ip65 record bound off by one (message == record refused)",
+     CERT, "        adc #7                      ; a wrap here: the DER parser refuses\n",
+     "        adc #8                      ; a wrap here: the DER parser refuses\n",
+     IP65, CERTDER, "values, encoded"),
 ]
 
 
@@ -159,6 +210,10 @@ def build(args):
     subprocess.run(["make", "clean"], cwd=REPO, capture_output=True)
     r = subprocess.run(["make"] + args, cwd=REPO, capture_output=True, text=True)
     return r.returncode, r.stdout + r.stderr
+
+
+def prg_sha():
+    return hashlib.sha256((REPO / "build" / "c64-https.prg").read_bytes()).hexdigest()
 
 
 def _term(signum, frame):
@@ -192,7 +247,15 @@ def main():
         return 2
     signal.signal(signal.SIGTERM, _term)
     results = []
+    base = {}
     try:
+        for bargs in sorted({tuple(m[5]) for m in want}):
+            rc, out = build(list(bargs))
+            if rc:
+                print(out[-2000:])
+                return 2
+            base[bargs] = prg_sha()
+            print(f"baseline {' '.join(bargs) or 'ip65'}: PRG sha256 {base[bargs]}", flush=True)
         if "--no-control" not in flags:
             seen = set()
             for m in want:
@@ -224,13 +287,17 @@ def main():
                     verdict = "BUILD-FAIL"
                     print(out[-600:])
                 else:
+                    sha = prg_sha()
+                    print(f"{mid} PRG sha256 {sha}", flush=True)
                     try:
                         rc, out = run(suite)
                     except subprocess.TimeoutExpired:
                         rc, out = None, ""
                     fails = [ln.strip() for ln in out.splitlines() if "FAIL" in ln]
                     hit = [ln for ln in fails if marker in ln]
-                    if rc is None:
+                    if sha == base[tuple(bargs)]:
+                        verdict = "NO-OP (PRG equals the baseline; NOT a kill)"
+                    elif rc is None:
                         verdict = "HUNG (suite bound exceeded; NOT a kill)"
                     elif rc == 0:
                         verdict = "SURVIVED"
@@ -245,7 +312,13 @@ def main():
             results.append((mid, what, verdict))
     finally:
         # never leave build/ holding a mutant PRG (interrupt, hang, SIGTERM)
-        build(want[-1][5])
+        for bargs, sha in base.items():
+            rc, _ = build(list(bargs))
+            same = not rc and prg_sha() == sha
+            print(f"restored {' '.join(bargs) or 'ip65'}: PRG "
+                  f"{'== baseline' if same else 'DIFFERS FROM BASELINE'}", flush=True)
+            if not same:
+                results.append(("RESTORE", " ".join(bargs), "restored PRG differs"))
     bad = [r for r in results if not r[2].startswith("KILLED")]
     print(f"\n{len(results) - len(bad)}/{len(results)} mutants killed")
     for r in bad:
