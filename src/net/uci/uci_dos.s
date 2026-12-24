@@ -27,6 +27,9 @@
 ;   * A handle left open across a C64 reset stays open in the firmware.
 ;     Callers close on every path and close once before their first open.
 ;
+; Every entry that returns C=0 also returns A=0 (the empty status length):
+; trust_store.s leans on it to skip reloading a page-aligned pointer's low byte.
+;
 ; Every wait is a CIA1-TOD-bounded uci_cmd.s primitive (5 s, C=1 and
 ; net_last_error = $89 on expiry). No iteration-counted waits.
 ;
@@ -207,7 +210,7 @@ dos_write:
 @chunk:
         lda dos_len
         ora dos_len+1
-        beq @done
+        beq dos_ok              ; A = 0
         lda #DOS_CMD_WRITE
         jsr dos_hdr
         bcs @out
@@ -232,8 +235,23 @@ dos_write:
         jsr dos_finish
         bcc @chunk
 @out:   rts
-@done:  clc
-        rts
+
+; dos_hdr — wait idle, then send target + command A. C=1: timed out.
+dos_hdr:
+        pha
+        lda #$00
+        sta dos_cap
+        sta dos_cap+1
+        jsr uci_wait_idle
+        pla
+        bcs dos_x
+        pha
+        lda #DOS_TARGET
+        jsr uci_begin_cmd
+        pla
+        jsr uci_put_byte
+dos_ok: clc
+dos_x:  rts
 
 .ifdef P384_CHAIN
 ; dos_seek — A/X = new file position (16 bit; the position's upper two bytes
@@ -272,23 +290,6 @@ dos_gettime:
         jmp dos_finish
 @out:   rts
 .endif
-
-; dos_hdr — wait idle, then send target + command A. C=1: timed out.
-dos_hdr:
-        pha
-        lda #$00
-        sta dos_cap
-        sta dos_cap+1
-        jsr uci_wait_idle
-        pla
-        bcs @x
-        pha
-        lda #DOS_TARGET
-        jsr uci_begin_cmd
-        pla
-        jsr uci_put_byte
-        clc
-@x:     rts
 
 .segment "TRUST_STORE_BSS"
 dos_len:  .res 2

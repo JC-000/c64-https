@@ -76,6 +76,8 @@
 
 TS_BUF          = tcp_recv_buf
 TS_INFO         = TS_BUF + TS_INFO_OFF
+; A successful dos_* returns A=0, which is both buffers' low byte.
+.assert <TS_BUF = 0 && <TS_INFO = 0, error, "ts_read_file / ts_put load only the high bytes"
 TS_DIR_LEN      = .strlen(TRUST_STORE_DIR_STR)  ; ts_name[TS_DIR_LEN] is the '/'
 .assert .strlen(TRUST_STORE_PATH_STR) > TS_DIR_LEN && .strat(TRUST_STORE_PATH_STR, TS_DIR_LEN) = '/', error, "TRUST_STORE_PATH_STR must be TRUST_STORE_DIR_STR + '/' + name"
 FA_READ         = $01
@@ -255,7 +257,7 @@ trust_store_save:
         bcc ts_put              ; always (C=0 from the cmp)
 @changed:
         lda #TS_R_CHANGED
-        bne ts_refuse
+        .byte $2C               ; bit abs: skips the lda below
 @full:
         lda #TS_R_FULL
 ts_refuse:
@@ -302,8 +304,7 @@ ts_put:
         ldy #FA_WRITE_NEW
         jsr dos_open
         bcs @write_err
-        lda #<TS_BUF
-        ldx #>TS_BUF
+        ldx #>TS_BUF            ; A = 0 = <TS_BUF
         jsr dos_write
         ror ts_tmp              ; bit 7 = the write failed
         jsr dos_close           ; always: nothing is durable until close
@@ -323,10 +324,9 @@ ts_put:
         bcc ts_consume          ; always
 @write_err:
         lda #TS_R_WRITE
-        bne @refuse
+        .byte $2C               ; bit abs: skips the lda below
 @verify:
         lda #TS_R_VERIFY
-@refuse:
         jmp ts_refuse
 
 ; ts_guard — C=1, A = TS_R_BUSY while a socket owns the ring. Starts the
@@ -427,7 +427,7 @@ ts_scan:
         jsr ts_read_slot
         beq :+
         lda #TS_R_CHANGED       ; valid a moment ago, not now
-        jmp ts_fail
+        bne @jf                 ; always
 :       ldx #0
 @valid: stx ts_slot
         txa
@@ -514,7 +514,8 @@ ts_rts: rts
 ; bundle's TRUSTED-HOSTS.P), A/Y = the most bytes to read. Reads the file into
 ; TS_BUF, dos_cnt = the bytes read. Out: A = TS_SLOT_OK with Z set, or
 ; TS_SLOT_ABSENT / TS_R_NOPATH / TS_R_DOS / TS_R_IO with Z clear.
-; A failed READ_DATA assigns no status line: it looks like a short file. So
+; On 1.1.0 and 3.14d/3.15a firmware (upstream fixed it later, #1124) a failed
+; READ_DATA assigns no status line: it looks like a short file. So
 ; the size on disk is asked first (FILE_INFO), and a read short of it is IO,
 ; never a torn slot (which would let the other, older, slot be used).
 ts_read_file:
@@ -526,12 +527,10 @@ ts_read_file:
         ldy #FA_READ
         jsr dos_open
         bcs ts_open_err
-        lda #<TS_INFO
-        ldx #>TS_INFO
+        ldx #>TS_INFO           ; A = 0 = <TS_INFO
         jsr dos_info
         bcs @done
-        lda #<TS_BUF
-        ldx #>TS_BUF
+        ldx #>TS_BUF            ; and again
         jsr dos_read
         bcs @done
         lda TS_INFO             ; C=0: size - dos_cnt - 1, so C=1 iff the

@@ -177,10 +177,7 @@ trust_pre:
         sta tp_ovr_armed
         lda #<tp_fail_msg       ; "TRUST FAIL nn"
         ldy #>tp_fail_msg
-        jsr print_string
-        lda #<ts_reason
-        ldy #>ts_reason
-        jsr tp_hex1_cr
+        jsr tp_msg_reason
         jsr tp_ask_unpinned
         bcc @ret                ; Y: dial this one fetch, unpinned
         lda #<tp_nodial_msg
@@ -410,8 +407,7 @@ tp_changed:
         sec
         rts
 @half:  ldx #TP_HASH_LEN/2
-        jsr print_hexn
-        jmp tp_cr
+        jmp tp_hexn_cr
 
 .ifdef P384_CHAIN
 .segment "TRUST_CHAIN_CODE"
@@ -531,13 +527,13 @@ tp_record:
         sta ts_rec + TS_REC_FLAGS
 .endif
         ldx #0                  ; display: the host's first 12 bytes,
-        ldy #0                  ;  zero-padded (Y = 0 once it ends)
+        ldy #$FF                ;  zero-padded (Y = 0 once it ends)
 @disp:  lda tls_hostname,x
         bne :+
-        ldy #$FF
+        tay
 :       cpy #0
-        beq :+
-        lda #0
+        bne :+
+        tya
 :       sta ts_rec + TS_REC_DISPLAY,x
         inx
         cpx #DISPLAY_LEN
@@ -563,6 +559,7 @@ tp_record:
 @err:
         lda #<tp_savefail_msg
         ldy #>tp_savefail_msg
+tp_msg_reason:                  ; A/Y = a message ending in the store's reason
         jsr print_string
         lda #<ts_reason
         ldy #>ts_reason
@@ -663,6 +660,7 @@ tp_hex4_cr:
         jmp tp_cr
 tp_hex1_cr:
         ldx #1
+tp_hexn_cr:
         jsr print_hexn
 tp_cr:  lda #$0d
         jmp chrout
