@@ -141,8 +141,9 @@ def main() -> int:
     if L.address("cold_ts_load") is not None:                   # TRUST_STORE
         groups.append(("__TRUST_STORE_CODE_LOAD__", "__COLD_RUN_TRUST_START__",
                        "cold_ts_load", "__COLD_TAIL_TRUST_LOAD__"))
-        cuts.append(("LOAD stopped inside the TRUST group",
-                     L["__TRUST_STORE_CODE_LOAD__"] + 64))
+        cuts.append(("LOAD stopped inside the TRUST group",     # at the entry
+                     L["__TRUST_STORE_CODE_LOAD__"] + L["cold_ts_load"]
+                     - L["__COLD_RUN_TRUST_START__"]))
     with ViceInstanceManager(config=default_vice_config(warp=True, sound=False)) as mgr:
         inst = mgr.acquire()
         t = inst.transport

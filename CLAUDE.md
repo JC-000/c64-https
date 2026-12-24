@@ -190,7 +190,9 @@ Variables:
     `src/net/uci/cold_bank.s`; `COLD_BANK=0` = `-onchip.cfg`, resident,
     and an `$(error)` with `TRUST_STORE=1`) —
     both exist for uci only, so there is no ip65 comb build. Confirm from
-    the `ld65 -C` line, not from the profile name.
+    the `ld65 -C` line, not from the profile name. The cold bank is stashed
+    only if it hashes to `cold_image_sha`, which `tools/cold_image_hash.py`
+    writes after the link (a bare `ld65` comb PRG refuses its cold bank).
   - `PQ_HYBRID=1` — links `libs/mlkem` (c64-mlkem v0.6.0, ABI 3) for the
     X25519MLKEM768 hybrid (`tls_connect` runs KeyGen and offers 11EC; an 11EC
     ServerHello is read and Decapsed and the handshake secret is extracted
