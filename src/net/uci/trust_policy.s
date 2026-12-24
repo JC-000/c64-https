@@ -698,7 +698,7 @@ tp_unpinned_q_msg: .byte "CONTINUE UNPINNED? Y/N ", 0
 tp_unpinned_msg:   .byte "** UNPINNED: KEY NOT CHECKED **", $0d, 0
 
 ; tp_slot_notice — name each slot the load found unreadable (TS_R_IO), whether
-; it then failed or passed it over. Keeps the flags. Resident (LOADER): the
+; it then failed or passed it over. Keeps the flags. Resident (NET_CODE): the
 ; TRUST group has no room.
 .segment "TRUST_NOTICE_CODE"
 tp_slot_notice:

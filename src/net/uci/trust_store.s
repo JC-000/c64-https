@@ -717,7 +717,12 @@ ts_peek:
 ;     newer, $8000 apart or unread: fail closed.
 ; Anything else (NOPATH, DOS, an unknown VERSION) is not a torn write, and that
 ; slot may be the NEWER one: using the other would roll the store back (S3
-; §4.3). The IO case trusts the generation bytes of a read that failed later.
+; §4.3). The IO case trusts the generation bytes of a read that failed later,
+; so "provably older" means "its header says older". One power loss can make a
+; NEWER slot say so: on a drive that reorders writes, with clusters smaller
+; than the file, the new directory entry may land but not the new first sector
+; or cluster chain, leaving this slot's own earlier header on a short file. The
+; newer data is lost by then either way.
 ts_tolerable:
         cmp #TS_SLOT_ABSENT
         beq @ok
