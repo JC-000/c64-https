@@ -1805,7 +1805,7 @@ def test_other_command_line_variables_still_reach_a_submake():
         # python reads the sub-make's recipe environment: values as bytes.
         farm.path("sub.mk").write_text(
             "dump:\n\t@" + sys.executable + " dump.py $(foreach v," + names +
-            ",'$(v)=$(origin $(v))')\n\t@env | grep -c 'HTTPS_' || true\n")
+            ",'$(v)=$(origin $(v))')\n\t@env | grep -c '^HTTPS_' || true\n")
         farm.path("dump.py").write_text(
             "import json, os, sys\n"
             "origins = dict(a.split('=', 1) for a in sys.argv[1:])\n"

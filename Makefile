@@ -209,6 +209,34 @@ https_sh_word = '$(subst ','\'',$(value $(1)))'
 https_value_ok = $(if $(findstring $(HTTPS_NL),$(value $(1))),,$(shell printf '%s\n' $(call https_sh_word,$(1)) | LC_ALL=C grep -qx '$(2)*' && echo ok))
 $(foreach v,HTTPS_HOST HTTPS_SNI,$(if $(call https_value_ok,$(v),[A-Za-z0-9._-]),,$(error $(v) may hold only A-Z a-z 0-9 . _ - (a host name; the port is HTTPS_PORT, the path HTTPS_PATH))))
 $(if $(call https_value_ok,HTTPS_PATH,[ -~]),,$(error HTTPS_PATH may hold only printable ASCII (percent-encode anything else)))
+# Command-line variables also reach a sub-make as text in MAKEFLAGS, which
+# unexport does not touch, and the sub-make would expand them. Drop the three
+# from that text and nothing else: -*-command-variables-*- is make's own
+# escaped snapshot behind MAKEOVERRIDES. Its escapes (\\, \blank) and any
+# newline are parked while filter-out splits it into words.
+HTTPS_EMPTY :=
+HTTPS_SPACE := $(HTTPS_EMPTY) $(HTTPS_EMPTY)
+HTTPS_TAB := $(HTTPS_EMPTY)	$(HTTPS_EMPTY)
+ifneq ($(value MAKEOVERRIDES),)
+ifneq ($(value MAKEOVERRIDES),$${-*-command-variables-*-})
+$(error MAKEOVERRIDES is not make's own command-variable list (assigned by hand, or an unknown make): HTTPS_HOST/PATH/SNI cannot be kept from sub-makes)
+endif
+HTTPS_OV := $(subst \\,\b,$(value -*-command-variables-*-))
+HTTPS_OV := $(subst \$(HTTPS_SPACE),\s,$(HTTPS_OV))
+HTTPS_OV := $(subst \$(HTTPS_TAB),\t,$(HTTPS_OV))
+HTTPS_OV := $(subst $(HTTPS_NL),\n,$(HTTPS_OV))
+HTTPS_OV := $(filter-out $(foreach v,HTTPS_HOST HTTPS_PATH HTTPS_SNI,$(v)=% $(v):% $(v)!=%),$(HTTPS_OV))
+HTTPS_OV := $(subst \n,$(HTTPS_NL),$(HTTPS_OV))
+HTTPS_OV := $(subst \t,\$(HTTPS_TAB),$(HTTPS_OV))
+HTTPS_OV := $(subst \s,\$(HTTPS_SPACE),$(HTTPS_OV))
+HTTPS_OV := $(subst \b,\\,$(HTTPS_OV))
+MAKEOVERRIDES = $(HTTPS_OV)
+endif
+# Release packaging builds the default target. A target string set for it,
+# on the command line or in the environment, is refused, not dropped.
+ifneq ($(filter package package-verify package-m3-demo,$(MAKECMDGOALS)),)
+$(foreach v,HTTPS_HOST HTTPS_PATH HTTPS_SNI,$(if $(filter command environment,$(firstword $(origin $(v)))),$(error $(v) is set ($(origin $(v))): release packaging builds the default target only; unset it)))
+endif
 ifneq ($(strip $(value HTTPS_SNI)),)
 CA65FLAGS += -D HTTPS_SNI_OVERRIDE=1
 endif
