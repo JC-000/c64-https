@@ -617,6 +617,20 @@ def case_redial(R, T):
     v, scr = redial_only(R)
     T.check(v == PV_NONE and "CHAIN" not in scr and "CA NOT VERIFIED" not in scr,
             "FIRST, then a redial that fails before its ServerHello: no check, no verdict", f"verdict {v}: {scr}")
+    # The redial arm's own `jsr p384_dial_reset`. The case above cannot see it: the arm also clears the
+    # latch, which alone stops a FIRST check. CHANGED does not read the latch, so plant what a CHANGED
+    # attempt leaves before the check consumes it, and redial.
+    s = R.s
+    n = len(D.leaf(HOST))
+    s.wr(R.L("p384_stash_len"), [n & 255, n >> 8])
+    s.wr(R.L("p384_name_ok"), [1])
+    s.wr(R.L("cert_pin_status"), [0x80])
+    assert s.rd(R.L("tp_mode"), 1)[0] != 4, "precondition: not TP_M_UNPINNED, which is never checked"
+    R.sset("st_nbin", 0)
+    v, scr = redial_only(R)
+    T.check(v == PV_NONE and R.sget("st_nbin") == 0 and s.rd(R.L("cert_pin_status"), 1)[0] == 0,
+            "a redial resets the failed attempt's CHANGED state: no check of its stash, verifier file unopened",
+            f"verdict {v}, file reads {R.sget('st_nbin')}: {scr}")
     # the reset itself, on a dirty state
     s = R.s
     s.wr(R.L("p384_stash_len"), [0x34, 0x02])

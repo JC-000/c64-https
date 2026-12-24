@@ -11,13 +11,14 @@ network and TLS stubbed:
            response is parsed by the production path (http_recv_body): only
            tls_recv is replaced, handing over one canned record.
   net      do_net_init leaves net_initialized = 0 when a re-init fails, so
-           'G'/'H' refuse instead of dialling on a failed adapter.
+           'G' and 'H' refuse instead of dialling on a failed adapter.
   redial   (TRUST_STORE builds) https_redial starts a new attempt: a failed
            redial does not keep the last handshake's latch or HTTP status.
 
-The display group needs a build without P384_CHAIN (those gate the body in
-show_body_gated; tools/test_p384_policy.py covers it) and reports 0 checks on
-one. No network.
+On TRUST_STORE and P384_CHAIN builds the trust policy and the chain check are
+stubbed to "allow", so the display group drives the image's own parser, body
+gate and print routine there too; what the policy withholds is
+tools/test_p384_policy.py's subject. No network.
 
 Usage:
     python3 tools/test_resp_display.py [--verbose]
@@ -56,6 +57,11 @@ STUB_ADDR = 0xC800         # tls_recv stand-in
 ARMED_ADDR = 0xC7FF        # 1 = the record has not been handed over yet
 COUNT_ADDR = 0xC7FE        # DNS call counter
 LEN_ADDR = 0xC7F0          # length of the canned record
+
+# Body bytes no menu message contains, in a sequence that does not repeat within
+# 200: what is on the screen can be compared with the body byte for byte.
+MARKS = "#%&*"
+PATTERN = "".join(MARKS[(i >> s) & 3] for i in range(256) for s in (6, 4, 2, 0))
 
 CLC_RTS = bytes([0x18, 0x60])
 SEC_RTS = bytes([0x38, 0x60])
@@ -98,14 +104,24 @@ def call(t, labels, name: str) -> str:
         t.set_registers({k: saved[k] for k in ("A", "X", "Y")})
 
 
+def stub_policy(p, labels) -> None:
+    """Prompt, trust policy and chain check out of the way: every body is allowed."""
+    post = SEC_RTS
+    if labels.address("p384_body_deny") is not None:
+        # do_https_get presets the deny byte; the policy is what clears it.
+        post = bytes([0xA9, 0x00, 0x8D, *word(labels["p384_body_deny"]), 0x38, 0x60])
+    for name, code in (("https_target_prompt", CLC_RTS), ("trust_pre", CLC_RTS),
+                       ("trust_bundle", CLC_RTS), ("p384_gate", CLC_RTS),
+                       ("p384_chain_check", RTS), ("trust_post", post)):
+        if labels.address(name) is not None:
+            p.patch(labels[name], code, f"{name} stub")
+
+
 def stub_network(p, t, labels) -> None:
     for name in ("net_dns_resolve", "net_tcp_connect", "net_tcp_close",
                  "net_poll", "tls_connect", "tls_send", "tls_close"):
         p.patch(labels[name], CLC_RTS, f"{name} stub")
-    for name, code in (("https_target_prompt", CLC_RTS), ("trust_pre", CLC_RTS),
-                       ("trust_bundle", CLC_RTS), ("trust_post", SEC_RTS)):
-        if labels.address(name) is not None:
-            p.patch(labels[name], code, f"{name} stub")
+    stub_policy(p, labels)
     p.patch(labels["net_initialized"], b"\x01", "net_initialized")
     # tls_recv: hand over the canned record once, then "nothing" (C=1).
     ptr, length = labels["tls_app_ptr"], labels["tls_app_len"]
@@ -177,6 +193,15 @@ def display_cases(t, labels, results) -> None:
             ("display-256: the first 200 bytes shown", scr.count("&") == 200)],
             scr)
 
+        # Up to and past the 512-byte http_resp_buf (length $01FF, $0200, and
+        # a 513th byte that is counted but not stored).
+        for n in (511, 512, 513):
+            scr = fetch(t, labels, PATTERN[:n].encode())
+            shown = "".join(c for c in scr if c in MARKS)
+            report(results, f"a {n}-byte body", [
+                (f"display-{n}: exactly the body's first 200 bytes shown",
+                 shown == PATTERN[:200])], scr)
+
         # 'H' prints through the same routine.
         write_bytes(t, labels["http_resp_buf"], b"#" * 200)
         init = labels["http_resp_init"]
@@ -204,18 +229,20 @@ def net_init_cases(t, labels, results) -> None:
             p.patch(labels["net_dns_resolve"],
                     bytes([0xEE, *word(COUNT_ADDR), 0x38, 0x60]), "dns counter")
             p.patch(labels["net_tcp_connect"], SEC_RTS, "connect stub")
+            stub_policy(p, labels)       # a 'G' that wrongly dials must return
             p.patch(flag, b"\x01", "a good boot-time init")
             call(t, labels, "do_net_init")
             got = read_bytes(t, flag, 1)[0]
             checks = [(f"net-init: {name}: net_initialized = {want}", got == want)]
             if want == 0:
-                write_bytes(t, COUNT_ADDR, b"\x00")
-                scr = call(t, labels, "do_http_get")
-                checks += [
-                    (f"net-init: {name}: 'H' says NOT INITIALIZED",
-                     "NETWORK NOT INITIALIZED" in scr),
-                    (f"net-init: {name}: 'H' does not dial",
-                     read_bytes(t, COUNT_ADDR, 1)[0] == 0)]
+                for key, routine in (("G", "do_https_get"), ("H", "do_http_get")):
+                    write_bytes(t, COUNT_ADDR, b"\x00")
+                    scr = call(t, labels, routine)
+                    checks += [
+                        (f"net-init: {name}: '{key}' says NOT INITIALIZED",
+                         "NETWORK NOT INITIALIZED" in scr),
+                        (f"net-init: {name}: '{key}' does not dial",
+                         read_bytes(t, COUNT_ADDR, 1)[0] == 0)]
             report(results, name, checks)
         finally:
             p.restore()
@@ -242,10 +269,7 @@ def run_tests(transport, labels) -> tuple[int, int]:
     results: list = []
     assert_shadow_ram_readable(transport, labels)  # positive control: $A000+ is RAM
 
-    if labels.address("show_body_gated") is None:
-        display_cases(transport, labels, results)
-    else:
-        print("\n  display group: P384_CHAIN build, 0 checks (test_p384_policy.py)")
+    display_cases(transport, labels, results)
     net_init_cases(transport, labels, results)
     if labels.address("https_redial") is not None:
         redial_cases(transport, labels, results)
