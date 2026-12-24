@@ -976,6 +976,22 @@ def case_recovery_needs_a_valid_other_slot(env):
     check(c and m.state[1] == ts.R_IO, f"older slot, failed close after a full read: {m.state}")
 
 
+def case_no_evidence_carries_to_the_next_load(env):
+    # One boot, two loads. The first passes over an older A; A is then replaced
+    # from outside by a NEWER file whose read fails at once. Nothing the first
+    # load learned about A may speak for the second.
+    dos = Dos({A: _hosts(5), B: _hosts(6)})
+    dos.read_errors = {A: 600}
+    m = env.machine(dos)
+    c, a = m.load("h1.example")
+    check(not c and a == ts.ST_VALID and m.state[2] == 1, f"first load did not recover: {m.state}")
+    dos.files[A] = _hosts(7)
+    dos.read_errors = {A: 0}
+    c, a = m.load("h1.example")
+    check(c and a == ts.ST_FAIL and m.state[1] == ts.R_IO,
+          f"second load passed over a newer A on the first load's evidence: {m.state}")
+
+
 def case_stale_status_force(env):
     # uci_check_err arms a one-shot "keep the next status line whatever it
     # says"; a rejected push has an empty status queue, which leaves it
@@ -1215,6 +1231,7 @@ CASES = [case_empty, case_default_path, case_missing_folder, case_save_roundtrip
          case_stale_status_force, case_older_unreadable_slot_recovers,
          case_recovery_then_save_repairs, case_unreadable_slot_not_older_fails_closed,
          case_generation_bytes_must_have_arrived, case_recovery_needs_a_valid_other_slot,
+         case_no_evidence_carries_to_the_next_load,
          case_torn_save, case_full_store_and_big_image, case_save_refusals,
          case_socket_guard, case_read_cap]
 

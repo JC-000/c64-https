@@ -713,6 +713,20 @@ def sc_slot_notice(env):
     r.server_key = K1
     scr = r.get(HOST)
     check("UNREADABLE" not in scr, f"{env.name} notice: shown on a healthy store:\n{scr}")
+    # only an IO slot is named: torn, zero-length, corrupt and absent ones are not
+    flip = bytearray(newer)
+    flip[30] ^= 1
+    for how, blob in (("torn", newer[:77]), ("zero-length", b""), ("corrupt", bytes(flip)),
+                      ("absent", None)):
+        for bad, good in ((A_, B_), (B_, A_)):
+            files = {good: newer}
+            if blob is not None:
+                files[bad] = blob
+            r = Rig(env, Dos(files))
+            r.server_key = K1
+            scr = r.get(HOST)
+            check("UNREADABLE" not in scr and "TRUST: KNOWN KEY" in scr,
+                  f"{env.name} notice: {how} {bad[-1]} is named:\n{scr}")
 
 
 def sc_changed_unpinned(env):

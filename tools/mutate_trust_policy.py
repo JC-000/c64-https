@@ -131,6 +131,11 @@ MUTANTS = [
      [(STORE, "        bne @neither\n        lda ts_slot_st          ; B valid", "        nop\n        nop\n        lda ts_slot_st          ; B valid")]),
     ("the unreadable slot is not named", "sc_slot_notice",
      [(POLICY, "        jsr tp_slot_notice      ; keeps C\n", "")]),
+    ("the evidence of an earlier load is kept", "store",
+     [(STORE, "        sty ts_older_ok\n", "")]),
+    ("a torn slot is named as unreadable", "sc_slot_notice",
+     [(POLICY, "@one:   cmp #TS_R_IO\n        bne @skip",
+               "@one:   cmp #TS_R_FORMAT+1\n        bcs @skip\n        cmp #TS_R_IO\n        bcc @skip")]),
 ]
 
 
