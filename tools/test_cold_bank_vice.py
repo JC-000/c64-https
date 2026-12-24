@@ -11,6 +11,12 @@ calls a tenant, on a real 6510 with VICE's REU. The bank must refuse.
 A whole LOAD is the control: it must be accepted, so a refusal means
 something.
 
+Then the same through boot.s itself: the PRG, whole and cut at $C000, is
+LOADed from a d64 by the KERNAL (true drive emulation) over the hostile ring
+and RUN. Those cases check the call boot.s makes, in the banking state it
+makes it in: a whole LOAD must reach the banner with the bank stashed.
+They need VICE's c1541.
+
 Not dispatched by run_all_tests.py (it needs its own comb build and its own
 machine state). Usage:
 
@@ -23,8 +29,11 @@ Exit 0 pass, 1 fail, 2 could not run.
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 import sys
+import tempfile
+import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -32,7 +41,8 @@ REPO = HERE.parent
 sys.path.insert(0, str(HERE))
 
 from c64_test_harness import (                              # noqa: E402
-    Labels, ViceInstanceManager, jsr, read_bytes, wait_for_text, write_bytes,
+    DiskImage, Labels, ScreenGrid, ViceInstanceManager, jsr, read_bytes,
+    send_text, wait_for_text, write_bytes,
 )
 from _vice_helpers import default_vice_config               # noqa: E402
 from _skip_policy import cannot_run, verdict                # noqa: E402
@@ -119,6 +129,74 @@ def run_case(t, L, prg, groups, cut):
     return stashed, results
 
 
+def screen_wait(t, pred, timeout):
+    """True once pred(screen text) holds. The machine is left running."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        time.sleep(2)
+        try:
+            text = ScreenGrid.from_transport(t).continuous_text().upper()
+        finally:
+            t.resume()
+        if pred(text):
+            return True
+    return False
+
+
+def boot_cases(L, prg, groups, tmp):
+    """boot.s's own call: serial LOAD of a whole and of a cut file, then RUN."""
+    trust = groups[-1]
+    entry = L[trust[0]] + L[trust[2]] - L[trust[1]]
+    cases = [("whole", LOAD + len(prg) - 2), ("cut", L["__COLD_IMAGE_START__"])]
+    d64 = tmp / "cold.d64"
+    cmd = ["c1541", "-format", "cold,01", "d64", str(d64)]
+    for name, cut in cases:
+        f = tmp / f"{name}.prg"
+        f.write_bytes(prg[:2 + cut - LOAD])
+        cmd += ["-write", str(f), name]
+    subprocess.run(cmd, check=True, capture_output=True)
+    for name, _ in cases:
+        cfg = default_vice_config(warp=True, sound=False,
+                                  disk_image=DiskImage(str(d64)),
+                                  extra_args=["-drive8truedrive", "+trapdevice8"])
+        with ViceInstanceManager(config=cfg) as mgr:
+            inst = mgr.acquire()
+            t = inst.transport
+            if not screen_wait(t, lambda s: "READY." in s, 60):
+                check(False, f"boot, {name} file: VICE never reached READY.")
+                continue
+            ram_write(t, 0xC000, stale_ring(L, groups))
+            send_text(t, f'LOAD"{name.upper()}",8,1\r')
+            t.resume()
+            if not screen_wait(t, lambda s: "LOADING" in s
+                               and "READY." in s.split("LOADING")[-1], 600):
+                check(False, f"boot, {name} file: the LOAD never finished")
+                continue
+            send_text(t, "RUN\r")
+            t.resume()
+            banner = screen_wait(t, lambda s: "C64-HTTPS CLIENT" in s, 120)
+            check(banner, f"boot, {name} file: RUN reached the banner")
+            if not banner:
+                continue
+            stashed = read_bytes(t, L["cold_stashed"], 1)[0]
+            want = 1 if name == "whole" else 0
+            check(stashed == want, f"boot, {name} file: cold_stashed={stashed}, "
+                                   f"want {want}")
+            if name == "cut":
+                # Boot is still running; jsr() holds it and puts it back.
+                call = L["cold_call"]
+                write_bytes(t, FLAG_RAN, b"\0\0")
+                write_bytes(t, CALL_STUB, bank_out(bytes(
+                    [0xA0, len(groups) - 1, 0x20, call & 0xFF, call >> 8,
+                     0x08, 0x68, 0x8D, FLAG_P & 0xFF, FLAG_P >> 8])))
+                jsr(t, CALL_STUB, timeout=600)
+                ran, p = read_bytes(t, FLAG_RAN, 2)
+                check(ran != 0x42 and bool(p & 1) and read_bytes(t, L["cold_err"], 1)[0] != 0,
+                      f"boot, cut file: {trust[2]} refused (entry ${entry:04X}, "
+                      f"payload ran={ran == 0x42}, C={p & 1})")
+            mgr.release(inst)
+
+
 def main() -> int:
     if os.environ.get("C64_SKIP_BUILD") != "1":
         subprocess.run(["make", "clean"], cwd=REPO, capture_output=True)
@@ -135,6 +213,9 @@ def main() -> int:
                           certifies=CERTIFIES)
     groups = [("__TARGET_PROMPT_CODE_LOAD__", "__COLD_RUN_UI_START__",
                "cold_target_prompt", "__COLD_TAIL_UI_LOAD__")]
+    if shutil.which("c1541") is None:
+        return cannot_run("c1541 (VICE) not found: the boot cases need it",
+                          certifies=CERTIFIES)
     lo = L["__COLD_IMAGE_START__"]
     cuts = [("LOAD stopped at $C000", lo),
             ("LOAD stopped inside the UI group", lo + 16)]
@@ -158,6 +239,8 @@ def main() -> int:
                 check(not ran and carry,
                       f"{name}: {entry} refused (payload ran={ran}, C={int(carry)})")
         mgr.release(inst)
+    with tempfile.TemporaryDirectory() as d:
+        boot_cases(L, prg, groups, Path(d))
     print(f"{PASSED} checks passed, {len(FAILED)} failed")
     return verdict(PASSED, len(FAILED), certifies=CERTIFIES)
 

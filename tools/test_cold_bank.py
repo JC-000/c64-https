@@ -9,7 +9,8 @@ trust store's DOS model (tools/test_trust_store_6502.py):
 
   * boot: cold_bank_init stashes only an image whose SHA-256 is the one the
     build wrote into LOADER (audit C11-2: a LOAD cut short at $C000 leaves a
-    server-written TCP ring there, markers and all). It stashes exactly the PRG's two groups (UI, TRUST)
+    server-written TCP ring there, markers and all); an unpatched, all-zero
+    digest refuses. It stashes exactly the PRG's two groups (UI, TRUST)
     back to back at COLD_REU and keeps each one's XOR, once per LOAD: a
     re-run over a TCP ring whose bytes a server chose (a perfect marker
     included) does NOT re-stash, and a PRG whose image is missing stashes
@@ -311,6 +312,9 @@ def case_boot_stash(env):
     check(bytes(r.ram[L["cold_g_sum"]:L["cold_g_sum"] + 2]) == bytes([xor(ui), xor(trust)]),
           "cold_g_sum is not the groups' XORs")
     check(r.r8("cold_stashed") == 1, "cold_stashed not set")
+    r.m.cpu.call(L["cold_bank_init"])
+    check(len(r.reu.log) == 1,
+          f"a re-run with the image still intact stashed again: {r.reu.log}")
     # A re-run without a LOAD: $C000 is the TCP ring, and a server chose
     # its bytes -- including a perfect copy of the marker.
     lo = L["__COLD_IMAGE_START__"]
@@ -577,6 +581,18 @@ def case_digest_is_the_images_and_loads_first(env):
     check(at + 32 <= 0x2000, f"cold_image_sha ${at:04X} is not in LOADER")
 
 
+def case_unpatched_digest_refuses(env):
+    """A PRG linked without tools/cold_image_hash.py: 32 zero bytes."""
+    at = env.labels["cold_image_sha"]
+    r = Rig(env, init=False)
+    r.ram[at:at + 32] = bytes(32)
+    r.m.cpu.call(env.labels["cold_bank_init"], budget=40_000_000)
+    check(not r.reu.log and r.r8("cold_stashed") == 0,
+          "an all-zero (unpatched) digest was accepted")
+    c, _, _ = r.load()
+    check(c and not r.entered, "a call ran with an unpatched digest")
+
+
 def case_whole_digest_is_compared(env):
     for i in range(32):
         r = Rig(env, init=False)
@@ -589,7 +605,7 @@ def case_whole_digest_is_compared(env):
 CASES = [case_stale_ring_is_not_stashed,
          case_any_changed_image_byte_is_not_stashed,
          case_digest_is_the_images_and_loads_first,
-         case_whole_digest_is_compared,
+         case_whole_digest_is_compared, case_unpatched_digest_refuses,
          case_no_stash_refuses, case_truncated_group_is_not_stashed,
          case_boot_stash, case_call_runs_the_fetched_copy,
          case_prompt_runs_from_its_own_group, case_guard, case_corrupt_image,
