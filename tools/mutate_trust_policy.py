@@ -117,6 +117,20 @@ MUTANTS = [
     ("a failed re-read of slot A is ignored", "store",
      [(STORE, "        beq :+\n        lda #TS_R_CHANGED       ; valid",
                "        jmp :+\n        lda #TS_R_CHANGED       ; valid")]),
+    ("an equal generation counts as older", "store",
+     [(STORE, "        beq @newer              ; equal\n", "")]),
+    ("a newer unreadable slot is passed over", "store",
+     [(STORE, "        bmi @newer\n        ora ts_tmp", "        nop\n        nop\n        ora ts_tmp")]),
+    ("the generation bytes need not have arrived", "store",
+     [(STORE, "        cmp #TS_HDR_GEN+2\n        bcc @out\n", "")]),
+    ("a fully read slot is passed over", "store",
+     [(STORE, "        bcs @out                ; all of it arrived\n", "")]),
+    ("an unreadable slot's header is not checked", "store",
+     [(STORE, "        cmp ts_ident,x\n        bne @out", "        cmp ts_ident,x\n        nop\n        nop")]),
+    ("no valid other slot is required", "store",
+     [(STORE, "        bne @neither\n        lda ts_slot_st          ; B valid", "        nop\n        nop\n        lda ts_slot_st          ; B valid")]),
+    ("the unreadable slot is not named", "sc_slot_notice",
+     [(POLICY, "        jsr tp_slot_notice      ; keeps C\n", "")]),
 ]
 
 
