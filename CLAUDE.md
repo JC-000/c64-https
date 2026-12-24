@@ -1029,7 +1029,7 @@ vacuously (zero checks = fail; any `SKIP_*` = `PARTIAL VERIFICATION`).
   test_curve_refusal.py (P-384 / RSA / Ed25519 leaves, a 0x0503
   CertificateVerify and a malformed-DER 0x0403 signature refused),
   test_certverify_der.py (the CertificateVerify signature is strict DER with
-  exact lengths, `ecdsa_parse_der_sig`; accepts and refusals, mutants Q1-Q18
+  exact lengths, `ecdsa_parse_der_sig`; accepts and refusals, mutants Q1-Q18, R7
   in `mutate_hs_gate_pins.py`),
   test_hs_gate_pins.py (ip65 #152 sequence gate; #153 zero-ECDH abort at
   `tls_recv_server_hello`; PQ call site in `test_pq_kem.py` [9]; mutants
