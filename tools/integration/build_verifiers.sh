@@ -8,6 +8,7 @@
 #   CA65 LD65 CA65FLAGS LD65_BASE (-C cfg) LD65FLAGS (the full flag set, i.e.
 #   -Ln/-m/--dbgfile to the FINAL names) PRG LABELS LINK_MAP OBJS LIBS
 #   PRODUCT (ONCHIP|COMB) VERSION STORE_DIR
+#   COLD_HASH (comb cold bank only: tools/cold_image_hash.py)
 #
 #   1. a placeholder verifiers.inc of the SAME SIZE as the real one (same
 #      name, same three records, every hash $EE) and a pass-1 link, all under
@@ -61,6 +62,11 @@ $CA65 $CA65FLAGS -I "$P" src/p384/verifiers.s -o "$P/verifiers.o"
 # --- 4. pass 2 --------------------------------------------------------------------
 # shellcheck disable=SC2086
 $LD65 $LD65FLAGS -o "$PRG" $OBJS "$P/verifiers.o" $LIBS
+# The comb cold image's SHA-256 goes into the PRG (cold_bank.s) before
+# anything below records the PRG's own.
+if [ -n "${COLD_HASH:-}" ]; then
+    python3 "$COLD_HASH" "$PRG" "$LABELS"
+fi
 
 # --- 5. checks ---------------------------------------------------------------------
 # Nothing may have moved: the same-size .inc is what makes this true, so prove it.

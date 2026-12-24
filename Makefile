@@ -401,6 +401,7 @@ endif
 # guarded trampoline. Comb only, which already needs an REU. Default ON;
 # COLD_BANK=0 links that code resident again, byte-identical to the image
 # before the bank existed (it keeps the comb cfg above).
+COLD_HASH :=
 ifneq ($(filter-out 0 1,$(COLD_BANK)),)
 $(error COLD_BANK must be 1 (default on comb: cold code in the REU) or 0 (resident))
 endif
@@ -416,6 +417,7 @@ endif
 CA65FLAGS += -D COLD_BANK=1
 CFG := cfg/c64-https-$(BACKEND)-onchip-cold.cfg
 UCI_SRCS += src/net/uci/cold_bank.s
+COLD_HASH := tools/cold_image_hash.py
 else ifeq ($(TRUST_STORE),1)
 $(error COLD_BANK=0 cannot hold TRUST_STORE=1 on comb: the trust policy (#155 phase 2, L3) needs ~2 KB that only the cold bank has. Drop COLD_BANK=0)
 endif
@@ -601,6 +603,7 @@ PRG_DEPS := $(ALL_OBJS) $(SIBLING_LIB_ARCHIVES)
 else
 PRG_DEPS := $(ALL_OBJS)
 endif
+PRG_DEPS += $(COLD_HASH)
 
 # Issue #128: the recipe removes the old image BEFORE linking. ld65 writes
 # nothing when a memory area overflows, so without this a failed link silently
@@ -622,9 +625,13 @@ ifdef P384_CHAIN
 	CA65='$(CA65)' LD65='$(LD65)' CA65FLAGS='$(CA65FLAGS)' LD65_BASE='-C $(CFG)' \
 	  LD65FLAGS='$(LD65FLAGS)' PRG='$@' LABELS='$(LABELS)' LINK_MAP='$(LINK_MAP)' LINK_DBG='$(LINK_DBG)' \
 	  OBJS='$(ALL_OBJS)' LIBS='$(SIBLING_LIB_ARCHIVES)' PRODUCT='$(P384_VF_PRODUCT)' \
-	  VERSION='$(VERIFIERS_VERSION)' STORE_DIR='$(TRUST_STORE_DIR)' bash tools/integration/build_verifiers.sh
+	  VERSION='$(VERIFIERS_VERSION)' STORE_DIR='$(TRUST_STORE_DIR)' COLD_HASH='$(COLD_HASH)' \
+	  bash tools/integration/build_verifiers.sh
 else
 	$(LD65) $(LD65FLAGS) -o $@ $(ALL_OBJS) $(SIBLING_LIB_ARCHIVES)
+ifdef COLD_HASH
+	python3 $(COLD_HASH) $@ $(LABELS) || { rm -f $@; exit 1; }
+endif
 endif
 	# Rewrite ca65 label format `al XXXXXX .name` -> VICE format `al C:XXXX .name`
 	# so the c64-test-harness Labels.from_file() reader can parse it.

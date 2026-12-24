@@ -130,17 +130,19 @@ def main() -> int:
         return cannot_run("no build/c64-https.prg + labels.txt", certifies=CERTIFIES)
     L = Labels.from_file(str(LABELS))
     prg = PRG.read_bytes()
-    if L.address("cold_bank_init") is None or L.address("__COLD_TAIL_TRUST_LOAD__") is None:
-        return cannot_run("build/ is not a uci-comb TRUST_STORE=1 cold-bank image",
+    if L.address("cold_bank_init") is None:
+        return cannot_run("build/ is not a uci-comb cold-bank image",
                           certifies=CERTIFIES)
     groups = [("__TARGET_PROMPT_CODE_LOAD__", "__COLD_RUN_UI_START__",
-               "cold_target_prompt", "__COLD_TAIL_UI_LOAD__"),
-              ("__TRUST_STORE_CODE_LOAD__", "__COLD_RUN_TRUST_START__",
-               "cold_ts_load", "__COLD_TAIL_TRUST_LOAD__")]
+               "cold_target_prompt", "__COLD_TAIL_UI_LOAD__")]
     lo = L["__COLD_IMAGE_START__"]
     cuts = [("LOAD stopped at $C000", lo),
-            ("LOAD stopped inside the UI group", lo + 16),
-            ("LOAD stopped inside the TRUST group", L["__TRUST_STORE_CODE_LOAD__"] + 64)]
+            ("LOAD stopped inside the UI group", lo + 16)]
+    if L.address("cold_ts_load") is not None:                   # TRUST_STORE
+        groups.append(("__TRUST_STORE_CODE_LOAD__", "__COLD_RUN_TRUST_START__",
+                       "cold_ts_load", "__COLD_TAIL_TRUST_LOAD__"))
+        cuts.append(("LOAD stopped inside the TRUST group",
+                     L["__TRUST_STORE_CODE_LOAD__"] + 64))
     with ViceInstanceManager(config=default_vice_config(warp=True, sound=False)) as mgr:
         inst = mgr.acquire()
         t = inst.transport
