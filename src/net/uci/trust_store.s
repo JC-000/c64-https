@@ -62,7 +62,7 @@
 ; a place to spend RAM. The Makefile enforces the character set.
 .assert .strlen(TRUST_STORE_PATH_STR) <= 48, error, "TRUST_STORE_DIR too long"
 
-.import dos_open, dos_close, dos_read, dos_write, dos_len, dos_cnt
+.import dos_open, dos_close, dos_read, dos_write, dos_info, dos_len, dos_cnt
 .import uci_status_buf, uci_status_len, uci_tod_start
 .import net_tcp_state
 .import tls_transcript_init, tls_transcript_update, tls_transcript_hash
@@ -75,12 +75,14 @@
 .export ts_read_file
 
 TS_BUF          = tcp_recv_buf
+TS_INFO         = TS_BUF + TS_INFO_OFF
 TS_DIR_LEN      = .strlen(TRUST_STORE_DIR_STR)  ; ts_name[TS_DIR_LEN] is the '/'
 .assert .strlen(TRUST_STORE_PATH_STR) > TS_DIR_LEN && .strat(TRUST_STORE_PATH_STR, TS_DIR_LEN) = '/', error, "TRUST_STORE_PATH_STR must be TRUST_STORE_DIR_STR + '/' + name"
 FA_READ         = $01
 FA_WRITE_NEW    = $0A           ; FA_WRITE | FA_CREATE_ALWAYS: empties it
 
-.assert TS_FILE_MAX + 1 <= TCP_RECV_MASK + 1, error, "store image > TCP ring"
+.assert TS_FILE_MAX + 1 <= TS_INFO_OFF, error, "store image reaches the FILE_INFO reply"
+.assert TS_INFO_OFF + 256 <= TCP_RECV_MASK + 1, error, "FILE_INFO reply > TCP ring"
 ; ts_body_len computes 8 + 64 * N with shifts; these are what it assumes.
 .assert TS_HDR_SIZE = 8 && TS_SUM_SIZE = 8 && TS_REC_SIZE = 64, error, "ts_body_len"
 
@@ -284,7 +286,7 @@ ts_put:
         sta ts_snap+2           ; the generation being written
         lda TS_BUF+TS_HDR_GEN+1
         sta ts_snap+3
-        jsr ts_checksum         ; zp_ptr -> trailer, ts_size = file size
+        jsr ts_checksum         ; zp_ptr -> trailer, dos_len = file size
         ldy #TS_SUM_SIZE-1
 :       lda tls_transcript,y
         sta (zp_ptr),y
@@ -300,10 +302,6 @@ ts_put:
         ldy #FA_WRITE_NEW
         jsr dos_open
         bcs @write_err
-        lda ts_size
-        sta dos_len
-        lda ts_size+1
-        sta dos_len+1
         lda #<TS_BUF
         ldx #>TS_BUF
         jsr dos_write
@@ -322,7 +320,7 @@ ts_put:
         cmp ts_snap+3
         bne @verify
         clc                     ; saved
-        jmp ts_consume
+        bcc ts_consume          ; always
 @write_err:
         lda #TS_R_WRITE
         bne @refuse
@@ -338,12 +336,11 @@ ts_guard:
         jsr uci_tod_start
         lda net_tcp_state
         cmp #NET_TCP_CONNECTED
+        clc
         bne @free
         lda #TS_R_BUSY
         sec
-        rts
-@free:  clc
-        rts
+@free:  rts
 
 ; ts_fail — A = reason: ts_state = FAIL. Out: A = TS_ST_FAIL, C=1.
 ts_fail:
@@ -471,9 +468,9 @@ ts_read_slot:
         ldy #>(TS_FILE_MAX + 1)
         jsr ts_read_file
         bne ts_rts              ; it did not open or did not read
-        ldx #3                  ; a read shorter than the header leaves
-                                ; stale bytes here; the size check below
-                                ; (dos_cnt == 16 + 64 * N) still rejects it
+        ldx #3                  ; a file shorter than the header leaves
+                                ; stale bytes here: never OK (the size check
+                                ; below), but it can answer VERSION, not FORMAT
 :       lda TS_BUF,x
         cmp ts_hdr0,x
         bne @format
@@ -484,10 +481,10 @@ ts_read_slot:
         bne @version
         jsr ts_body_len         ; the size check comes before any hashing:
         lda dos_cnt             ; N is unchecked here, and 64 * N from $C000
-        cmp ts_size             ; would reach the I/O area
+        cmp dos_len             ; would reach the I/O area
         bne @format
         lda dos_cnt+1
-        cmp ts_size+1
+        cmp dos_len+1
         bne @format
         jsr ts_checksum
         ldy #TS_SUM_SIZE-1
@@ -517,23 +514,31 @@ ts_rts: rts
 ; bundle's TRUSTED-HOSTS.P), A/Y = the most bytes to read. Reads the file into
 ; TS_BUF, dos_cnt = the bytes read. Out: A = TS_SLOT_OK with Z set, or
 ; TS_SLOT_ABSENT / TS_R_NOPATH / TS_R_DOS / TS_R_IO with Z clear.
+; A failed READ_DATA assigns no status line: it looks like a short file. So
+; the size on disk is asked first (FILE_INFO), and a read short of it is IO,
+; never a torn slot (which would let the other, older, slot be used).
 ts_read_file:
-        sta ts_size             ; parked: dos_open does not keep dos_len
-        sty ts_size+1
+        sta dos_len             ; dos_open keeps it
+        sty dos_len+1
         jsr ts_set_name
         lda #<ts_name
         ldx #>ts_name
         ldy #FA_READ
         jsr dos_open
         bcs ts_open_err
-        lda ts_size
-        sta dos_len
-        lda ts_size+1
-        sta dos_len+1
+        lda #<TS_INFO
+        ldx #>TS_INFO
+        jsr dos_info
+        bcs @done
         lda #<TS_BUF
         ldx #>TS_BUF
         jsr dos_read
-        ror ts_tmp              ; bit 7 = the read failed
+        bcs @done
+        lda TS_INFO             ; C=0: size - dos_cnt - 1, so C=1 iff the
+        sbc dos_cnt             ; read is short of the size
+        lda TS_INFO+1
+        sbc dos_cnt+1
+@done:  ror ts_tmp              ; bit 7 = failed
         jsr dos_close
         bcs @io
         bit ts_tmp
@@ -592,13 +597,13 @@ ts_set_name:
         rts
 
 ; ts_body_len — from TS_BUF's N: zp_count = 8 + 64 * N (the checksummed
-; body) and ts_size = zp_count + 8 (the whole file).
+; body) and dos_len = zp_count + 8 (the whole file).
 ts_body_len:
         lda TS_BUF+TS_HDR_N
         lsr
         lsr
         sta zp_count+1
-        sta ts_size+1
+        sta dos_len+1
         lda TS_BUF+TS_HDR_N
         lsr
         ror
@@ -609,11 +614,11 @@ ts_body_len:
         sta zp_count
         txa
         ora #TS_HDR_SIZE + TS_SUM_SIZE
-        sta ts_size
+        sta dos_len
         rts
 
 ; ts_checksum — SHA-256 of TS_BUF's header and records into tls_transcript.
-; Out: zp_ptr -> the trailer; ts_size = file size.
+; Out: zp_ptr -> the trailer; dos_len = file size.
 ts_checksum:
         jsr tls_transcript_init
         jsr ts_body_len
@@ -672,7 +677,6 @@ ts_reason:  .res 1              ; TS_R_*, valid when FAIL or a call C=1
 ts_slot_st: .res 2              ; each slot's TS_SLOT_* / TS_R_* result
 ts_sgen:    .res 4              ; each slot's generation, when it was OK
 ts_snap:    .res 4
-ts_size:    .res 2
 ts_tmp:     .res 1
 ts_cur2:    .res 1
 ts_target:  .res 1

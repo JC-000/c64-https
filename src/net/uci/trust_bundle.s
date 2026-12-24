@@ -75,7 +75,7 @@ TB_V_BAD        = 2
 .assert TRUST_BUNDLE_KEY_IS_TEST_ONLY = 0, error, "TEST-ONLY trust-bundle key in a release build (TRUST_BUNDLE_KEY_INC)"
 .endif
 .assert TB_HEADER_LEN = 8 .and TB_RECORD_LEN = TS_REC_SIZE .and TB_SIG_LEN = 64, error, "bundle format v1"
-.assert TB_FILE_MAX + 1 <= TCP_RECV_MASK + 1, error, "bundle > TCP ring"
+.assert TB_FILE_MAX + 1 <= TS_INFO_OFF, error, "bundle reaches the FILE_INFO reply"
 .assert TB_MAX_RECORDS < 64, error, "tb_body_len: N * 64 must fit in 12 bits"
 ; The verify reads one 160 B struct: r | s | h | Qx | Qy.
 .assert ecdsa_sig_s = ecdsa_sig_r + 32, lderror, "ecdsa struct: s"

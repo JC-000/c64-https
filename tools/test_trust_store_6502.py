@@ -150,7 +150,8 @@ class Dos:
         self.open_error = {}                # path -> status text for a READ open
         self.stale_next_read_of = None      # path: serve its pre-write content
         self.info_error = None              # status text for FILE_INFO
-        self.before_status = None           # hook(op): just before the drain
+        self.after_ack = None               # hook(op): a command just ended
+        self.last_op = None
         self.junk_on_open = 0               # misbehave: data bytes on OPEN
         self.prev = {}                      # path -> content before its last W|CA
         # observations
@@ -165,8 +166,7 @@ class Dos:
         if len(c) < 2 or c[0] != UCI_TARGET_DOS:
             return b"", b"21,UNKNOWN COMMAND", False
         op = c[1]
-        if self.before_status:
-            self.before_status(op)
+        self.last_op = op
         if op == 0x02:                                  # OPEN_FILE
             mode, name = c[2], c[3:].split(b"\x00")[0].decode("latin1")
             self.log.append(("open", (name, mode)))
@@ -331,6 +331,8 @@ class Dos:
                 self.fw_wait = 2
             else:
                 self.state = ST_IDLE
+                if self.after_ack:
+                    self.after_ack(self.last_op)
             self.resp = self.stat = b""
             self.rp = self.sp = 0
         if value & ABORT:
@@ -610,7 +612,7 @@ def case_save_roundtrip(env):
     # the read-back: after the last write+close the file was opened again for read
     ops = [x[0] for x in dos.log]
     last_close = len(ops) - 1 - ops[::-1].index("close")
-    check(ops[last_close - 2:last_close + 1] == ["open", "read", "close"],
+    check(ops[last_close - 3:last_close + 1] == ["open", "info", "read", "close"],
           f"no read-back after the write: {ops[-8:]}")
     # a fresh machine loads what was written
     m2 = env.machine(dos)
@@ -792,17 +794,17 @@ def case_stale_status_force(env):
     # uci_check_err arms a one-shot "keep the next status line whatever it
     # says"; a rejected push has an empty status queue, which leaves it
     # armed. The next DOS command must not inherit it: its "00,OK" would be
-    # captured and read as a failure. Armed here between the command's push
-    # and its status drain, at each command of a load in turn.
-    for op, what in ((0x02, "OPEN"), (0x07, "FILE_INFO"), (0x04, "READ")):
+    # captured and read as a failure. Armed here between two commands of a
+    # load: before the OPEN, the FILE_INFO and the READ in turn.
+    for prev, what in ((0x03, "OPEN"), (0x02, "FILE_INFO"), (0x07, "READ")):
         dos = Dos({A: st(1, "a.example")})
         m = env.machine(dos)
 
-        def arm(got, op=op, m=m, dos=dos):
-            if got == op:
+        def arm(got, prev=prev, m=m, dos=dos):
+            if got == prev:
                 m.mem.ram[env.labels["uci_status_force"]] = 0xFF
-                dos.before_status = None
-        dos.before_status = arm
+                dos.after_ack = None
+        dos.after_ack = arm
         c, a = m.load("a.example")
         check(not c and a == ts.ST_VALID, f"status force left over at {what}: {m.state}")
 
