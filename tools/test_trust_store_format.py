@@ -127,6 +127,15 @@ def test_oversize_file_fails_as_on_the_c64():
     assert ts.slot_result(data + bytes(100)) == ts.R_IO
 
 
+def test_an_older_over_long_slot_is_passed_over():
+    long_old, newer = store(5, "a.example") + bytes(2100), store(6, "a.example")
+    for sel, slot in ((ts.select(long_old, newer), 1), (ts.select(newer, long_old), 0)):
+        assert (sel.state, sel.slot, sel.gen, sel.slot_st[slot ^ 1]) == (ts.ST_VALID, slot, 6, ts.R_IO)
+    for bad in (store(7, "a.example"), store(6, "a.example")):
+        sel = ts.select(bad + bytes(2100), newer)
+        assert (sel.state, sel.reason) == (ts.ST_FAIL, ts.R_IO)
+
+
 # --- generation compare -----------------------------------------------------
 
 def test_serial_newer():

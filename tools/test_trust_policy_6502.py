@@ -674,6 +674,47 @@ def sc_store_fail_disarms(env):
     check("finished" not in r.events, f"{env.name} disarm: the old accept still took K2")
 
 
+def sc_slot_notice(env):
+    # An unreadable slot is named on the screen. Older than the other slot: the
+    # fetch goes on, pins enforced. Otherwise TRUST FAIL, as before.
+    fill = [ts.Record.for_host(f"h{i}.example", spki_hash(K3)) for i in range(10)]
+    mine = ts.Record.for_host(HOST, spki_hash(K1))
+    older, newer = ts.encode(5, fill), ts.encode(6, fill + [mine])
+    for bad, files in ((A_, {A_: older, B_: newer}), (B_, {A_: newer, B_: older})):
+        name = bad.rsplit("/", 1)[1]
+        dos = Dos(files)
+        dos.read_errors = {bad: 600}
+        r = Rig(env, dos)
+        r.server_key = K1
+        scr = r.get(HOST)
+        check(f"{name} UNREADABLE\nTRUST: KNOWN KEY" in scr and "TRUST FAIL" not in scr
+              and "get" in r.events, f"{env.name} notice: older {name} did not recover:\n{scr}")
+        check(scr.count("UNREADABLE") == 1, f"{env.name} notice: {name} named once:\n{scr}")
+        r.server_key = K2
+        scr = r.get(HOST, keys=[0x0D, KEY_N])
+        check("KEY CHANGED" in scr.upper() and "finished" not in r.events,
+              f"{env.name} notice: pins not enforced after recovery:\n{scr} {r.events}")
+    for bad, files in ((A_, {A_: newer, B_: older}), (B_, {A_: older, B_: newer})):
+        name = bad.rsplit("/", 1)[1]
+        dos = Dos(files)
+        dos.read_errors = {bad: 600}
+        r = Rig(env, dos)
+        r.server_key = K1
+        scr = r.get(HOST, keys=[KEY_N])
+        check(f"{name} UNREADABLE\nTRUST FAIL 04" in scr and "NOT DIALLED" in scr
+              and "connect" not in r.events, f"{env.name} notice: newer {name}:\n{scr} {r.events}")
+    dos = Dos({A_: older, B_: newer})
+    dos.read_errors = {A_: 0, B_: 0}
+    r = Rig(env, dos)
+    scr = r.get(HOST, keys=[KEY_N])
+    check("TRUSTED-HOSTS.A UNREADABLE\nTRUSTED-HOSTS.B UNREADABLE\nTRUST FAIL 04" in scr,
+          f"{env.name} notice: both unreadable:\n{scr}")
+    r = Rig(env, Dos({A_: older, B_: newer}))
+    r.server_key = K1
+    scr = r.get(HOST)
+    check("UNREADABLE" not in scr, f"{env.name} notice: shown on a healthy store:\n{scr}")
+
+
 def sc_changed_unpinned(env):
     dos = Dos({A_: store_with(HOST, K1)})
     r = Rig(env, dos)
@@ -934,7 +975,7 @@ def main():
         _ALL_RIGS.clear()
         scenarios = [sc_first_use, sc_first_use_new_folder, sc_no_volume_changed_key, sc_match, sc_changed_refused, sc_accept_exact,
                      sc_accept_other_host, sc_near_collision, sc_type_ahead,
-                     sc_name_fail, sc_store_fail, sc_store_fail_disarms, sc_changed_unpinned,
+                     sc_name_fail, sc_store_fail, sc_store_fail_disarms, sc_slot_notice, sc_changed_unpinned,
                      sc_no_trust_pre, sc_interlock, sc_bank_refuses_post,
                      sc_restart]
         if env.pinned:

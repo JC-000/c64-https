@@ -17,6 +17,7 @@ scripted keys the policy consumed, and the latch.
   [F] first use      verdict {CHAIN OK, + clock not set, CHAIN FAIL, NOT CHECKED:
                      issuer not pinned / no file / bad ring hash / no stash}
                      x key {Y, N, RETURN, other} where a prompt exists
+  [S] unreadable slot  the notice names it; older than the other slot: recovered; newer: TRUST FAIL 04
   [M] stored match   the check never runs (verifier file never opened), body shown,
                      nothing written; a FAIL before it leaves no verdict behind
   [C] key changed    verdict shown in the accept prompt; CHAIN FAIL and a name
@@ -38,7 +39,7 @@ scripted keys the policy consumed, and the latch.
                      CHAIN FAIL 70, nothing recorded. Part of the default set (the mutant
                      runs name their letters and never pay for it)
 
-Usage:  python3 tools/test_p384_policy.py [--product onchip|comb|both] [--only F,M,C,A,D,R,E,W,X,O]
+Usage:  python3 tools/test_p384_policy.py [--product onchip|comb|both] [--only F,S,M,C,A,D,R,E,W,X,O]
 Env:    C64_SKIP_BUILD=1 reuses build/ (one product); P384_TEST_BUILD_DIR points at
         another build dir (mutant runs, tools/mutate_p384_policy.py).
 """
@@ -229,7 +230,7 @@ class Out:
 
 def play(R, *, host=HOST, leaf=None, store=None, sflags=0, armed=False, module="ok", clk=0, file="good", stash=True,
          keys=(), connected=None, body=True, hook=True, status_hint=None, unpinned=False, dns_fail=False, typeahead=False,
-         cold_refuse=False, slow=False, way=False):
+         cold_refuse=False, slow=False, way=False, slots=None):
     """One dial's tail. store: None (absent) / 'match' / 'other' (a record for `host`);
     module: 'ok' / 'fail' (the fake P-384 module's verdict); file: good / missing / badring;
     connected: tls_reached_connected (default: 1 unless the store holds another key).
@@ -265,6 +266,9 @@ def play(R, *, host=HOST, leaf=None, store=None, sflags=0, armed=False, module="
         spki = want_got if store == "match" else OTHER_SPKI
         R.put_store("A", TS.encode(1, [TS.Record.for_host(host, spki, mode=TS.MODE_TOFU, flags=sflags)]))
     R.put_store("B", None)
+    if slots:                                   # the two store files as given
+        R.put_store("A", slots[0])
+        R.put_store("B", slots[1])
     h = host.encode()
     s.wr(R.L("tls_hostname"), h + b"\x00")
     s.wr(R.L("tls_hostname_len"), [len(h)])
@@ -470,6 +474,30 @@ def case_first(R, T):
     o2 = play(R)
     T.check(o.verdict == PV_FAIL and o2.verdict == PV_OK and o2.rec is not None and o2.body,
             "a CHAIN FAIL, then a redial that is OK: the second does not inherit the first's verdict, and records")
+
+
+def case_slot(R, T):
+    print(f"\n[S] an unreadable store slot ({R.prod})")
+    mine = TS.Record.for_host(HOST, D.tp_of(D.leaf(HOST)), mode=TS.MODE_TOFU)
+    # over-long (the stand-in serves what it is given): the header arrives, the size does not match
+    older, newer = TS.encode(1, []) + bytes(2100), TS.encode(2, [mine])
+    for name, slots in (("TRUSTED-HOSTS.A", (older, newer)), ("TRUSTED-HOSTS.B", (newer, older))):
+        o = play(R, slots=slots)
+        T.check(has(o, f"{name} UNREADABLE|TRUST: KNOWN KEY") and "TRUST FAIL" not in o.screen,
+                f"older {name}: the notice, then the pin from the other slot", o.screen)
+        T.check(o.status == 1 and o.body and o.written == 0, f"older {name}: MATCH, body shown, nothing written",
+                f"status {o.status} written {o.written}")
+    for name, i in (("TRUSTED-HOSTS.A", 0), ("TRUSTED-HOSTS.B", 1)):
+        slots = [TS.encode(1, [mine]), TS.encode(1, [mine])]
+        slots[i] = TS.encode(2, [mine]) + bytes(2100)            # the unreadable one is newer
+        R.put_store("A", slots[0])
+        R.put_store("B", slots[1])
+        R.clear()
+        R.keys([N])
+        a, p = R.s.call("trust_pre", timeout=300.0)
+        scr = text(R.s)
+        T.check((p & 1) and f"{name} UNREADABLE|TRUST FAIL 04" in scr and "NOT DIALLED" in scr,
+                f"newer {name}: the notice, TRUST FAIL 04, not dialled", scr)
 
 
 def case_match(R, T):
@@ -807,6 +835,8 @@ def run(prod, T, only):
             s.call("sqtab_init")
             if "F" in only:
                 case_first(R, T)
+            if "S" in only:
+                case_slot(R, T)
             if "M" in only:
                 case_match(R, T)
             if "C" in only:
@@ -832,7 +862,7 @@ def main():
     which = "both"
     if "--product" in sys.argv:
         which = sys.argv[sys.argv.index("--product") + 1]
-    only = set("FMCADREWXO")
+    only = set("FSMCADREWXO")
     if "--only" in sys.argv:
         only = set(sys.argv[sys.argv.index("--only") + 1].replace(",", ""))
     prods = ["onchip", "comb"] if which == "both" else [which]

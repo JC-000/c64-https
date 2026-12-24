@@ -144,12 +144,14 @@ class Dos:
         self.tear_after_writes = None       # Reset after N WRITE_DATA
         self.tear_keeps_partial = False     # torn file = data so far
         self.write_error = None             # status text for WRITE_DATA
-        self.read_error_on = None           # (path, bytes delivered)
+        self.read_error_on = None           # (path, bytes delivered), once
+        self.read_errors = {}               # path -> bytes delivered, every read
         self.corrupt_next_read_of = None    # path: flip a byte on read
         self.extra_bytes = 0                # misbehave: send more than asked
         self.open_error = {}                # path -> status text for a READ open
         self.stale_next_read_of = None      # path: serve its pre-write content
         self.info_error = None              # status text for FILE_INFO
+        self.clear_errors_on_write = False  # a rewrite drops the path's read error
         self.close_error_on = None          # path: its next close reports a failure
         self.corrupt_read_open = None       # (path, n): the nth read open reads back bad
         self.read_opens = {}
@@ -184,6 +186,8 @@ class Dos:
             if d not in self.dirs:
                 return b"", b"PATH DOESN'T EXIST", False
             if mode & 0x08:                             # FA_CREATE_ALWAYS
+                if self.clear_errors_on_write:
+                    self.read_errors.pop(name, None)
                 self.prev[name] = self.files.get(name)
                 self.files[name] = b""                  # empties it NOW
                 self.handle = [name, mode, bytearray(), 0]
@@ -257,9 +261,12 @@ class Dos:
         name, _, data, pos = self.handle
         length = min(self.remaining, 512)
         chunk = bytes(data[pos:pos + length])
-        if self.read_error_on and self.read_error_on[0] == name:
-            chunk = chunk[:self.read_error_on[1]]       # FR_DISK_ERR mid-read
-            self.read_error_on = None
+        once = bool(self.read_error_on) and self.read_error_on[0] == name
+        bad = self.read_error_on[1] if once else self.read_errors.get(name)
+        if bad is not None and pos + length > bad:      # FR_DISK_ERR at file offset `bad`
+            if once:
+                self.read_error_on = None
+            chunk = bytes(data[pos:bad])
             self.remaining = 0
             self.handle[3] = pos + len(chunk)
             return chunk, b"", False                    # status NOT assigned
@@ -830,6 +837,145 @@ def case_close_and_reread_failures(env):
         check(c and m.state[1] == ts.R_IO, f"silent read failure after {got} B: {m.state}")
 
 
+def _hosts(gen, *extra):
+    """A store past one 512 B read part: 10 fillers plus `extra` records."""
+    return ts.encode(gen, [rec(f"h{i}.example") for i in range(10)] + list(extra))
+
+
+def _slot_files(bad, bad_blob, good_blob):
+    return {bad: bad_blob, (A if bad == B else B): good_blob}
+
+
+def _recovers(env, what, bad, files, good_gen, errors=None):
+    """The unreadable slot `bad` is provably older: the other slot is loaded."""
+    dos = Dos(files)
+    dos.read_errors = dict(errors or {})
+    m = env.machine(dos)
+    c, a = m.load("pin.example")
+    k = int(bad == B)
+    check(not c and a == ts.ST_VALID and m.state[2] == 1 - k and m.state[3] == good_gen
+          and m.state[4][k] == ts.R_IO and m.state[4][1 - k] == ts.SLOT_OK,
+          f"{what}: not recovered: C={c} A={a} {m.state}")
+    return dos, m
+
+
+def _closed(env, what, bad, files, errors=None, load="pin.example", reason=ts.R_IO):
+    """...and the opposite: FAIL IO, and nothing written afterwards."""
+    dos = Dos(files)
+    dos.read_errors = dict(errors or {})
+    m = env.machine(dos)
+    c, a = m.load(load)
+    check(c and a == ts.ST_FAIL and m.state[1] == reason and m.state[4][bad == B] == ts.R_IO,
+          f"{what}: not fail-closed: C={c} A={a} {m.state}")
+    check(m.lookup() is None, f"{what}: lookup after FAIL")
+    m.stage(rec("pin.example", SPKI_2).pack())
+    check(m.save() and not dos.write_sizes and dos.files == files, f"{what}: the store was written")
+
+
+def case_older_unreadable_slot_recovers(env):
+    pin = ts.Record.for_host("pin.example", SPKI_1, mode=ts.MODE_ACCEPTED, flags=1)      # 1: TS_F_CHAINED
+    good = _hosts(6, pin)
+    older = _hosts(5, ts.Record.for_host("pin.example", SPKI_2))
+    for bad in (A, B):
+        for got in (7, 8, 512, 513, len(older) - 1):
+            what = f"older {bad[-1]} unreadable after {got} B"
+            dos, m = _recovers(env, what, bad, _slot_files(bad, older, good), 6, {bad: got})
+            check(m.lookup() == pin.pack(), f"{what}: the good slot's pin or flags lost")
+            check(dos.handle is None, f"{what}: handle left open")
+        # over-long: the header was read, and it is older
+        long_old = older + bytes(ts.FILE_MAX + 2 - len(older))
+        dos, m = _recovers(env, f"older {bad[-1]} over-long", bad, _slot_files(bad, long_old, good), 6)
+        check(m.lookup() == pin.pack(), f"older {bad[-1]} over-long: pin lost")
+
+
+def case_recovery_then_save_repairs(env):
+    pin = ts.Record.for_host("pin.example", SPKI_1, mode=ts.MODE_ACCEPTED, flags=1)      # 1: TS_F_CHAINED
+    good = _hosts(6, pin)
+    older = _hosts(5)
+    for bad, persists in ((A, True), (B, True), (B, False)):
+        what = f"repair of {bad[-1]} ({'fault persists' if persists else 'transient'})"
+        files = _slot_files(bad, older, good)
+        dos = Dos(files)
+        if persists:
+            dos.read_errors = {bad: 600}
+        else:
+            dos.read_error_on = (bad, 600)
+        m = env.machine(dos)
+        c, a = m.load("new.example")
+        check(not c and a == ts.ST_VALID, f"{what}: load {m.state}")
+        m.stage(rec("new.example", SPKI_2).pack())
+        dos.read_errors = {} if not persists else dos.read_errors
+        # the rewrite replaces the file's sectors: a persistent fault ends with it
+        dos.clear_errors_on_write = True
+        check(not m.save(), f"{what}: save refused {m.state}")
+        other = A if bad == B else B
+        check(dos.files[other] == good, f"{what}: the good slot was touched")
+        gen, recs = ts.decode(dos.files[bad])
+        check(gen == 7 and [r.pack() for r in recs] == [r.pack() for r in ts.decode(good)[1]]
+              + [rec("new.example", SPKI_2).pack()], f"{what}: the repaired slot is wrong (gen {gen})")
+        m2 = env.machine(dos)
+        c, a = m2.load("pin.example")
+        check(not c and m2.state[2] == int(bad == B) and m2.state[3] == 7
+              and m2.state[4] == (0, 0) and m2.lookup() == pin.pack(), f"{what}: reload {m2.state}")
+
+
+def case_unreadable_slot_not_older_fails_closed(env):
+    mine = ts.Record.for_host("pin.example", SPKI_1)
+    good = _hosts(6, mine)
+    for bad in (A, B):
+        for gen, how in ((7, "newer"), (6, "equal"), (6 + 0x8000, "0x8000 apart"),
+                         (6 + 0x7FFF, "0x7FFF ahead")):
+            _closed(env, f"{how} {bad[-1]} unreadable", bad, _slot_files(bad, _hosts(gen), good), {bad: 512})
+        long_new = _hosts(7) + bytes(2100)
+        _closed(env, f"newer {bad[-1]} over-long", bad, _slot_files(bad, long_new, good))
+        _closed(env, f"equal {bad[-1]} over-long", bad, _slot_files(bad, _hosts(6) + bytes(2100), good))
+        # an older header is not evidence unless it is one of ours
+        v2 = bytearray(_hosts(5))
+        v2[4] = 2
+        _closed(env, f"older {bad[-1]} of another version", bad, _slot_files(bad, bytes(v2), good), {bad: 512})
+        _closed(env, f"older {bad[-1]} without the magic", bad,
+                _slot_files(bad, b"XXXX" + _hosts(5)[4:], good), {bad: 512})
+    # the wrap: serial order, as between two readable slots
+    wrapped = _hosts(0, mine)
+    _recovers(env, "gen $FFFF beside 0", A, {A: _hosts(0xFFFF), B: wrapped}, 0, {A: 512})
+    _closed(env, "gen 0 beside $FFFF", A, {A: _hosts(0), B: _hosts(0xFFFF, mine)}, {A: 512})
+
+
+def case_generation_bytes_must_have_arrived(env):
+    # A is the NEWER slot and fails before its generation: whatever TS_BUF held
+    # at bytes 5-6 (here the lowercased host, "new.ex..." -> $78 $61 at 5, 6)
+    # must not be read as that slot's generation. B is chosen to be newer than
+    # that stale value and older than A.
+    a, b = _hosts(0x6300), _hosts(0x6200)
+    for got in (0, 1, 4, 5, 6):
+        _closed(env, f"newer A unreadable after {got} B", A, {A: a, B: b}, {A: got}, load="new.example")
+    # B the same way: TS_BUF holds A's image when B's read starts
+    for got in (0, 4, 6):
+        _closed(env, f"newer B unreadable after {got} B", B, {A: b, B: a}, {B: got})
+    # seven bytes are enough, and they are the slot's own
+    _closed(env, "newer A after 7 B", A, {A: a, B: b}, {A: 7}, load="new.example")
+    _recovers(env, "older A after 7 B", A, {A: b, B: a}, 0x6300, {A: 7})
+
+
+def case_recovery_needs_a_valid_other_slot(env):
+    good, older = _hosts(6), _hosts(5)
+    flip = bytearray(good)
+    flip[30] ^= 1
+    for bad in (A, B):
+        other = A if bad == B else B
+        _closed(env, f"unreadable {bad[-1]} alone", bad, {bad: older}, {bad: 512})
+        _closed(env, f"unreadable {bad[-1]} beside a corrupt slot", bad,
+                {bad: older, other: bytes(flip)}, {bad: 512},
+                reason=ts.R_IO if bad == A else ts.R_CHECKSUM)     # slot A's result
+        _closed(env, f"both unreadable, {bad[-1]} older", bad, {bad: older, other: good}, {A: 512, B: 512})
+    # a close that fails after a FULL read is not a short read: no recovery
+    dos = Dos({A: older, B: good})
+    dos.close_error_on = A
+    m = env.machine(dos)
+    c, a = m.load("h1.example")
+    check(c and m.state[1] == ts.R_IO, f"older slot, failed close after a full read: {m.state}")
+
+
 def case_stale_status_force(env):
     # uci_check_err arms a one-shot "keep the next status line whatever it
     # says"; a rejected push has an empty status queue, which leaves it
@@ -1066,7 +1212,9 @@ CASES = [case_empty, case_default_path, case_missing_folder, case_save_roundtrip
          case_other_slot_open_failure_fails_closed, case_stage_and_failed_save,
          case_stale_read_back, case_junk_reply_on_open,
          case_silent_read_failure_never_rolls_back, case_close_and_reread_failures,
-         case_stale_status_force,
+         case_stale_status_force, case_older_unreadable_slot_recovers,
+         case_recovery_then_save_repairs, case_unreadable_slot_not_older_fails_closed,
+         case_generation_bytes_must_have_arrived, case_recovery_needs_a_valid_other_slot,
          case_torn_save, case_full_store_and_big_image, case_save_refusals,
          case_socket_guard, case_read_cap]
 
