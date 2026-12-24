@@ -576,6 +576,7 @@ quit_scrubbed:                  ; tools/test_quit_basic_exit.py stops here
 ; do_net_init - initialize network (menu-driven)
 ; =============================================================================
 do_net_init:
+        lsr net_initialized     ; 1 -> 0: a failed re-init must not leave it set
         lda #<init_msg
         ldy #>init_msg
         jsr print_string
