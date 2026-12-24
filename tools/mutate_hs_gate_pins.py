@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """mutate_hs_gate_pins.py - break each security gate that the batch-4a pins
-cover (audit 2026-12-22: X01-1, F04-1, T01-8, X01-3, X03-2) and prove the
+cover (audit 2026-12-22: X01-1, F04-1, T01-8, X01-3, X03-2, C01-1, C01-2,
+C01-5, X01-5) and prove the
 NEW check goes red.
 
 For every mutant the source edit must match exactly once, the image is
@@ -22,6 +23,7 @@ tree goes first, because a suite that is red unmodified kills everything.
 Builds in THIS checkout (overwrites build/): run it in a scratch worktree.
 """
 
+import hashlib
 import os
 import signal
 import subprocess
@@ -46,6 +48,10 @@ CURVE = ["tools/test_curve_refusal.py"]
 DEFRAME = ["tools/test_tls_deframe.py"]
 HANDSHAKE = ["tools/test_tls_handshake.py"]
 PQKEM = ["tools/test_pq_kem.py", "zero"]
+
+
+def prg_sha():
+    return hashlib.sha256((REPO / "build" / "c64-https.prg").read_bytes()).hexdigest()
 
 
 def nop(n):
@@ -116,6 +122,78 @@ MUTANTS = [
      "", IP65, PINS, "above the window"),
 ]
 
+HSK = "src/tls_handshake.s"
+
+
+def _sh(mid, what, old, new, marker, f=HSK):
+    return (mid, "audit C01-1/C01-2/X01-5: " + what, f, old, new, IP65, HANDSHAKE, marker)
+
+
+FAILB = "        bne sh_fail\n"
+MUTANTS += [
+    _sh("P01", "handshake type not checked",
+        "        cmp #TLS_HS_SERVER_HELLO\n" + FAILB,
+        "        cmp #TLS_HS_SERVER_HELLO\n" + nop(2), "[3r handshake type 1]"),
+    _sh("P02", "record length not checked",
+        "        eor #SH_CLASSIC_LEN\n", "        and #0\n",
+        "[3r record one byte longer"),
+    _sh("P03", "record length high byte not checked",
+        "        ora tls_rec_len+1\n", nop(3), "[3r record length high byte set]"),
+    _sh("P04", "handshake length bits 16-23 not checked",
+        "        ora tls_rec_buf+1\n", nop(3), "[3r handshake length bit 16]"),
+    _sh("P05", "handshake length bits 8-15 not checked",
+        "        ora tls_rec_buf+2\n", nop(3), "[3r handshake length bit 8]"),
+    _sh("P06", "handshake length low byte not checked",
+        "        cmp #SH_CLASSIC_LEN-4\n" + FAILB,
+        "        cmp #SH_CLASSIC_LEN-4\n" + nop(2), "[3r handshake length 85]"),
+    _sh("P07", "legacy_version high byte not checked",
+        "        lda tls_rec_buf+4\n        cmp #$03\n" + FAILB,
+        "        lda tls_rec_buf+4\n        cmp #$03\n        lda #$03\n",
+        "[3r legacy_version high]"),
+    _sh("P08", "legacy_version low byte not checked",
+        "        eor tls_rec_buf+5\n", "        lda #0\n        nop\n",
+        "[3r legacy_version low]"),
+    _sh("P09", "session id echo length not checked",
+        "        ora tls_rec_buf+38\n", nop(3), "[3r session id echo length 1"),
+    _sh("P10", "compression method not checked",
+        "        ora tls_rec_buf+41\n", nop(3), "[3r compression method 1]"),
+    _sh("P11", "cipher suite high byte not checked",
+        "        cmp #$13\n" + FAILB, "        cmp #$13\n" + nop(2),
+        "[3r cipher suite high byte]"),
+    _sh("P12", "cipher suite low byte not checked",
+        "        lda tls_rec_buf+40\n        cmp #$03\n" + FAILB,
+        "        lda tls_rec_buf+40\n        cmp #$03\n" + nop(2),
+        "[3r cipher suite low byte]"),
+    _sh("P13", "extensions_length high byte not checked",
+        "        lda tls_rec_buf+42\n" + FAILB,
+        "        lda tls_rec_buf+42\n" + nop(2), "[3r extensions_length high byte]"),
+    _sh("P14", "extensions_length low byte not checked",
+        "        cmp #SH_EXTS_LEN\n" + FAILB, "        cmp #SH_EXTS_LEN\n" + nop(2),
+        "[3r extensions_length one short]"),
+    _sh("P15", "extension bytes not compared",
+        "        bne @mismatch\n", nop(2), "[3r supported_versions 0x0303]"),
+    _sh("P16", "match stops before the key_exchange length",
+        ":       cpx #SH_SV_LEN+SH_KS_HDR\n", ":       cpx #SH_SV_LEN+SH_KS_HDR-2\n",
+        "[3r key_exchange length"),
+    _sh("P17", "extension order fixed to key_share first",
+        "        cmp #$33\n        bne @ordered\n", "        cmp #$33\n" + nop(2),
+        "[3r accept: supported_versions, key_share]"),
+    _sh("P18", "extension order fixed to supported_versions first",
+        "        bne @ordered\n", "        jmp @ordered\n",
+        "[3r accept: key_share, supported_versions]"),
+    _sh("P19", "HelloRetryRequest check ignored",
+        "        bcs sh_ret\n", nop(2), "[3r HelloRetryRequest"),
+    _sh("P20", "parser leaves an earlier tls_sh_err",
+        "        sta tls_sh_err                  ; no stale code from an earlier parse\n",
+        nop(3), "[3r accept: supported_versions, key_share]"),
+    _sh("P21", "C01-5: the ServerHello wait keeps an earlier attempt's code",
+        "        sta tls_sh_err          ; a timeout must not report an earlier code\n",
+        nop(3), "[3r timeout clears a stale tls_sh_err]", f=T13),
+    _sh("P22", "one refusal code wrong (EXTLEN reported as FIXED)",
+        "        ldx #SH_ERR_EXTLEN\n", "        ldx #SH_ERR_FIXED\n",
+        "[3r extensions_length one long]"),
+]
+
 
 FLAGS = {"--list", "--no-control"}
 
@@ -164,6 +242,7 @@ def main():
         return 2
     signal.signal(signal.SIGTERM, _term)
     results = []
+    baseline = {}       # build args -> unmutated PRG sha256
     try:
         if "--no-control" not in flags:
             seen = set()
@@ -176,6 +255,7 @@ def main():
                 if rc:
                     print(out[-2000:])
                     return 2
+                baseline[tuple(m[5])] = prg_sha()
                 crc, cout = run(m[6])
                 print(f"control {' '.join(m[5]) or 'ip65'} / {' '.join(m[6])}: rc={crc}", flush=True)
                 if crc:
@@ -195,7 +275,11 @@ def main():
                 if rc:
                     verdict = "BUILD-FAIL"
                     print(out[-600:])
+                elif prg_sha() == baseline.get(tuple(bargs)):
+                    verdict = "NOT-A-MUTANT (PRG sha256 equals the control's)"
                 else:
+                    print(f"{mid} PRG sha256 {prg_sha()[:16]} (control "
+                          f"{baseline.get(tuple(bargs), 'not built')[:16]})")
                     try:
                         rc, out = run(suite)
                     except subprocess.TimeoutExpired:
