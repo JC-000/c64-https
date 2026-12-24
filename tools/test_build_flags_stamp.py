@@ -1853,6 +1853,17 @@ def test_packaging_goals_refuse_a_target_string():
     assert not bad, "PACKAGING ACCEPTED A TARGET STRING:\n" + "\n".join(bad)
 
 
+def test_hand_set_makeoverrides_is_refused():
+    """The sub-make filter edits make's own list; anything else in that
+    variable cannot be filtered, so it is an error rather than a guess."""
+    _require_toolchain()
+    with Farm() as farm:
+        proc = farm.make("MAKEOVERRIDES=HTTPS_PATH=/a", dry_run=True,
+                         check=False)
+    assert proc.returncode != 0 and "*** MAKEOVERRIDES " in proc.stdout, (
+        proc.stdout)
+
+
 def test_target_string_failed_mv_fails_the_build():
     """The last step of the generator, moving the new include into place."""
     _require_toolchain()
