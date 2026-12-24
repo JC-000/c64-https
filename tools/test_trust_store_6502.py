@@ -149,6 +149,8 @@ class Dos:
         self.extra_bytes = 0                # misbehave: send more than asked
         self.open_error = {}                # path -> status text for a READ open
         self.stale_next_read_of = None      # path: serve its pre-write content
+        self.info_error = None              # status text for FILE_INFO
+        self.before_status = None           # hook(op): just before the drain
         self.junk_on_open = 0               # misbehave: data bytes on OPEN
         self.prev = {}                      # path -> content before its last W|CA
         # observations
@@ -163,6 +165,8 @@ class Dos:
         if len(c) < 2 or c[0] != UCI_TARGET_DOS:
             return b"", b"21,UNKNOWN COMMAND", False
         op = c[1]
+        if self.before_status:
+            self.before_status(op)
         if op == 0x02:                                  # OPEN_FILE
             mode, name = c[2], c[3:].split(b"\x00")[0].decode("latin1")
             self.log.append(("open", (name, mode)))
@@ -196,6 +200,17 @@ class Dos:
             if path.rsplit("/", 1)[0] not in self.dirs:
                 return b"", b"PATH DOESN'T EXIST", False
             self.dirs.add(path)
+        elif op == 0x07:                                # FILE_INFO
+            # dos.cc: fstat of the open file's path; the reply is size (4,
+            # LE), date, time, ext[3], attrib, then the leaf name
+            self.log.append(("info", self.handle[0] if self.handle else None))
+            if self.handle is None:
+                return b"", b"85,NO FILE OPEN", False
+            if self.info_error:
+                return b"", self.info_error.encode(), False
+            size = len(self.files.get(self.handle[0], b""))
+            leaf = self.handle[0].rsplit("/", 1)[1].encode()
+            resp = struct.pack("<IHH", size, 0, 0) + b"   \x20" + leaf
         elif op == 0x03:                                # CLOSE_FILE
             self.log.append(("close", self.handle[0] if self.handle else None))
             if self.handle is None:
@@ -656,6 +671,8 @@ def case_fail_closed(env):
         ("tie 0x8000", {A: st(0, "a.example"), B: st(0x8000, "b.example")}, ts.R_TIE),
         ("zero-length", {A: b""}, ts.R_FORMAT),
         ("oversize", {A: ts.encode(1, [rec(f"h{i}") for i in range(32)]) + bytes(40)},
+         ts.R_IO),
+        ("one byte over", {A: ts.encode(1, [rec(f"h{i}") for i in range(32)]) + bytes(1)},
          ts.R_FORMAT),
     ]
     for name, files, reason in cases:
@@ -685,7 +702,7 @@ def case_fail_closed(env):
     dos.read_error_on = (A, 5)                           # stale OK, short read
     m = env.machine(dos)
     c, a = m.load("a.example")
-    check(c and m.state[1] == ts.R_FORMAT and m.state[4][0] == ts.R_FORMAT,
+    check(c and m.state[1] == ts.R_IO and m.state[4][0] == ts.R_IO,
           f"short read with a stale OK: {m.state}")
     check(dos.handle is None, "short read left the file open")
 
@@ -724,6 +741,70 @@ def case_other_slot_open_failure_fails_closed(env):
     for code, text in ((ts.R_DOS, "DISK ERROR"),):
         sel = ts.select(older, code)
         check(sel.state == ts.ST_FAIL and sel.reason == code, "mirror: valid + DOS")
+
+
+def case_silent_read_failure_never_rolls_back(env):
+    # A failed READ_DATA assigns no status line, so it arrives as a short
+    # read with a stale "00,OK" -- the same bytes a torn file gives. Only
+    # the on-disk size (FILE_INFO) tells them apart. The slot that fails may
+    # be the NEWER one: it must be IO (fail closed), never a torn slot.
+    older, newer = st(5, "old.example"), st(6, "old.example", "new.example")
+    for bad, files in ((B, {A: older, B: newer}), (A, {A: newer, B: older})):
+        for got in (0, 5, 16, len(newer) - 1):
+            what = f"silent read failure of newer {bad[-1]} after {got} B"
+            dos = Dos(files)
+            dos.read_error_on = (bad, got)
+            m = env.machine(dos)
+            c, a = m.load("new.example")
+            check(c and a == ts.ST_FAIL and m.state[1] == ts.R_IO
+                  and m.state[4][bad == B] == ts.R_IO, f"{what}: {m.state}")
+            check(m.lookup() is None, f"{what}: lookup after FAIL")
+            check(dos.handle is None, f"{what}: handle left open")
+            m.stage(rec("new.example", SPKI_2).pack())
+            check(m.save() and not dos.write_sizes and dos.files == files,
+                  f"{what}: the store was written")
+    # the older slot failing the same way is fail-closed too (IO on either slot)
+    dos = Dos({A: older, B: newer})
+    dos.read_error_on = (A, 5)
+    m = env.machine(dos)
+    c, a = m.load("new.example")
+    check(c and m.state[1] == ts.R_IO, f"silent read failure of the older slot: {m.state}")
+    # at the save's re-scan: the load was good, the newer slot then fails
+    dos = Dos({A: older, B: newer})
+    m = env.machine(dos)
+    m.load("new.example")
+    m.stage(rec("new.example", SPKI_2).pack())
+    dos.read_error_on = (B, 5)
+    check(m.save() and m.state[1] == ts.R_CHANGED, f"failed read at the re-scan: {m.state}")
+    check(not dos.write_sizes and dos.files[B] == newer,
+          "a save overwrote the slot it could not read")
+    # no size, no verdict
+    dos = Dos({A: older, B: newer})
+    dos.info_error = "82,FILE NOT FOUND"
+    m = env.machine(dos)
+    c, a = m.load("new.example")
+    check(c and m.state[1] == ts.R_IO and m.state[4] == (ts.R_IO, ts.R_IO),
+          f"FILE_INFO failure: {m.state}")
+    check(dos.handle is None, "FILE_INFO failure left the file open")
+
+
+def case_stale_status_force(env):
+    # uci_check_err arms a one-shot "keep the next status line whatever it
+    # says"; a rejected push has an empty status queue, which leaves it
+    # armed. The next DOS command must not inherit it: its "00,OK" would be
+    # captured and read as a failure. Armed here between the command's push
+    # and its status drain, at each command of a load in turn.
+    for op, what in ((0x02, "OPEN"), (0x07, "FILE_INFO"), (0x04, "READ")):
+        dos = Dos({A: st(1, "a.example")})
+        m = env.machine(dos)
+
+        def arm(got, op=op, m=m, dos=dos):
+            if got == op:
+                m.mem.ram[env.labels["uci_status_force"]] = 0xFF
+                dos.before_status = None
+        dos.before_status = arm
+        c, a = m.load("a.example")
+        check(not c and a == ts.ST_VALID, f"status force left over at {what}: {m.state}")
 
 
 def case_stage_and_failed_save(env):
@@ -942,6 +1023,7 @@ CASES = [case_empty, case_default_path, case_missing_folder, case_save_roundtrip
          case_newer_and_wrap, case_fail_closed, case_torn_slot_falls_back,
          case_other_slot_open_failure_fails_closed, case_stage_and_failed_save,
          case_stale_read_back, case_junk_reply_on_open,
+         case_silent_read_failure_never_rolls_back, case_stale_status_force,
          case_torn_save, case_full_store_and_big_image, case_save_refusals,
          case_socket_guard, case_read_cap]
 
