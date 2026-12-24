@@ -64,6 +64,7 @@ SUITE_ORDER = (
     "aead_fail_closed",
     "tls_connected_latch",
     "server_closed_msg",
+    "resp_display",
     "drbg_isolation",
     "curve_refusal",
     "hs_gate_pins",
@@ -266,6 +267,13 @@ def run_test_suite(name, transport, labels, seed):
             # Backend-agnostic; stubs are restored.
             from test_server_closed_msg import run_tests as srv_closed_run
             passed, failed = srv_closed_run(transport, labels)
+
+        elif name == "resp_display":
+            # The menu shows only this fetch's body; a failed re-init clears
+            # net_initialized; a TRUST_STORE redial starts a new attempt.
+            # Backend-agnostic; stubs are restored.
+            from test_resp_display import run_tests as resp_display_run
+            passed, failed = resp_display_run(transport, labels)
 
         elif name == "drbg_isolation":
             # The DRBG's K is drbg_k, not hmac_key: the key schedule must not
