@@ -199,6 +199,14 @@ HTTPS_SNI ?=
 # (the $(shell) line would lose it); make itself drops the leading blanks of a
 # command-line assignment before anything here can see them.
 unexport HTTPS_HOST HTTPS_PATH HTTPS_SNI
+# make's option letters, from $(MFLAGS): see the #174 comment further down.
+MAKE_OPT_LETTERS := $(patsubst -%,%,$(filter-out --% -C% -E% -f% -I% -j% -l% -o% -O% -W%,$(MFLAGS)))
+# Under -e (environment overrides) the sub-make filter below has no effect on
+# 3.81 and the value would be run there, so the combination is refused, on
+# every make, before anything expands it.
+ifneq ($(findstring e,$(MAKE_OPT_LETTERS)),)
+$(foreach v,HTTPS_HOST HTTPS_PATH HTTPS_SNI,$(if $(filter command environment,$(firstword $(origin $(v)))),$(error $(v) is set and make is running with -e (environment overrides): -e cannot be combined with a target string)))
+endif
 define HTTPS_NL
 
 
@@ -856,7 +864,7 @@ FLAGS_STAMP := build/flags.stamp
 # below gates on MAKE_DRY_RUN and nothing else.
 $(foreach v,MFLAGS MAKEFLAGS,$(if $(filter command override,$(firstword $(origin $(v)))),\
     $(error $(v) is assigned by hand ($(origin $(v))). The #174 dry-run guard cannot see options passed that way; pass them as options)))
-MAKE_OPT_LETTERS := $(patsubst -%,%,$(filter-out --% -C% -E% -f% -I% -j% -l% -o% -O% -W%,$(MFLAGS)))
+# MAKE_OPT_LETTERS is set near the top (the -e refusal needs it first).
 MAKE_DRY_RUN := $(strip \
     $(findstring n,$(MAKE_OPT_LETTERS)) \
     $(findstring q,$(MAKE_OPT_LETTERS)) \

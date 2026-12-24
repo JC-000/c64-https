@@ -109,8 +109,9 @@ adds `-D HTTPS_SNI_OVERRIDE=1`), so the override's presence is stamped even
 though the name in it is not.
 The three strings are taken as bytes (`$(value)`, no `$$` escaping) and embedded exactly or refused by
 name: `HTTPS_PATH` printable ASCII, `HTTPS_HOST`/`HTTPS_SNI` `[A-Za-z0-9._-]` (make drops the leading
-blanks of a command-line value; 4.x also leading newline/CR/VT/FF). They never reach a sub-make, and the
-`package*` goals refuse them.
+blanks of a command-line value; 4.x also leading newline/CR/VT/FF, and in any OTHER command-line variable
+4.x lets CR/VT/FF split or drop at sub-makes). They never reach a sub-make; `-e` with one of them set and
+the `package*` goals refuse them.
 
 Still true, and still how you prove a build: `.o` hashes are never evidence
 — ca65 stamps build time into every object; ld65 does not propagate it, so
