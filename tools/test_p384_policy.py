@@ -106,6 +106,7 @@ class PRig(D.Rig):
                            ("dos_read", "s_read"), ("dos_write", "s_write"), ("dos_gettime", "s_time")):
             a = lab[mine]
             self.wr(self.L(real), bytes([0x4C, a & 255, a >> 8]))
+        self.wr(self.L("dos_info"), [0x18, 0x60])     # CLC:RTS, see policystub.s @opened
         # GETIN: the REAL KERNAL keyboard buffer first ($E5B4 on NDX $C6, keys at $0277..), then the
         # script: ldx idx / cpx count / bcs over / inx / stx idx / lda keys-1,x / rts;
         # over: lda #1 / sta overrun / lda #'N' / rts. Once the script is spent a question is still asked,
