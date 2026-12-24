@@ -744,6 +744,9 @@ do_https_get:
 .endif
 .ifdef TRUST_STORE
 https_redial:                   ; trust_post's one-fetch UNPINNED retry
+        lda #0                  ; a new attempt: DNS or TCP may fail before
+        sta tls_reached_connected ;  tls_connect / http_recv_body reset
+        jsr http_resp_init      ;  these
 .ifdef P384_CHAIN
         lda #BK_NONE            ; this dial has shown no response yet
         sta p384_body_kind
