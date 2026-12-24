@@ -192,6 +192,18 @@ MUTANTS += [
     _sh("P22", "one refusal code wrong (EXTLEN reported as FIXED)",
         "        ldx #SH_ERR_EXTLEN\n", "        ldx #SH_ERR_FIXED\n",
         "[3r extensions_length one long]"),
+    _sh("P23", "supported_versions length high byte not compared",
+        "        bne @mismatch\n",
+        "        beq @p23\n        cpx #2\n        bne @mismatch\n@p23:\n",
+        "[3r supported_versions length high byte]"),
+    _sh("P24", "key_share length high byte not compared",
+        "        bne @mismatch\n",
+        "        beq @p24\n        cpx #SH_SV_LEN+2\n        bne @mismatch\n@p24:\n",
+        "[3r key_share length high byte]"),
+    _sh("P25", "record content type not checked before the parser",
+        "        cmp #TLS_CT_HANDSHAKE\n        bne @sh_error\n        lda #$03\n",
+        "        cmp #TLS_CT_HANDSHAKE\n" + nop(2) + "        lda #$03\n",
+        "[3r ServerHello in a type-23 record]", f=T13),
 ]
 
 

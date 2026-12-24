@@ -824,7 +824,7 @@ def _sh_crafted_loop(random):
 
 
 def sh_refusal_vectors(rnd, pub):
-    """(name, record bytes, expected C, expected tls_sh_err or None)."""
+    """(name, record bytes, expected C, expected tls_sh_err)."""
     sv = _sh_ext(0x2B, b"\x03\x04")
     ks = _sh_ext(0x33, b"\x00\x1d\x00\x20" + pub)
     hrr = hashlib.sha256(b"HelloRetryRequest").digest()
@@ -882,6 +882,8 @@ def sh_refusal_vectors(rnd, pub):
         ("key_share type high byte", poke(50, 0x12), 1, EXT),
         ("supported_versions twice", m(sv + sv + ks[6:]), 1, EXT),
         ("key_share declared length", poke(53, 0x23), 1, KSLEN),
+        ("supported_versions length high byte", poke(46, 1), 1, EXTLEN),
+        ("key_share length high byte", poke(52, 1), 1, KSLEN),
         ("key_share group 0x0017", m(sv + ks_(group=b"\x00\x17")), 1, GROUP),
         ("key_share group high byte", m(sv + ks_(group=b"\x01\x1d")), 1, GROUP),
         ("key_exchange length 31", m(sv + ks_(klen=b"\x00\x1f")), 1, KSLEN),
@@ -897,7 +899,8 @@ def test_server_hello_refusals(transport, labels, rng):
     required = ["tls_parse_server_hello", "tls_rec_buf", "tls_rec_len",
                 "tls_server_random", "tls_server_pubkey", "tls_sh_err",
                 "tls_recv_server_hello", "tls_record_recv_and_decrypt",
-                "net_poll"]
+                "net_poll", "tls_rec_type", "tls_recv_progress",
+                "tls_ecdh_compute_shared"]
     if not check_labels(labels, required):
         return 0, 0
     parse_sh = labels["tls_parse_server_hello"]
@@ -951,6 +954,37 @@ def test_server_hello_refusals(transport, labels, rng):
     except Exception as e:
         failed += 1
         print(f"       FAIL: [3r {name}] {e}")
+    finally:
+        for a, b in saved.items():
+            write_bytes(transport, a, b)
+
+    # Only a handshake record reaches the parser. The same valid ServerHello
+    # is handed to tls_recv_server_hello typed 22 (control) and typed 23.
+    good = sh_refusal_vectors(rnd, pub)[0][1]
+    patches = {labels["net_poll"]: b"\x60",
+               labels["tls_record_recv_and_decrypt"]: b"\x18\x60",
+               labels["tls_ecdh_compute_shared"]: b"\x18\x60"}
+    saved = {a: read_bytes(transport, a, len(b)) for a, b in patches.items()}
+    try:
+        for a, b in patches.items():
+            write_bytes(transport, a, b)
+        for name, rtype, want in (("ServerHello in a type-22 record", 22, (0, 5)),
+                                  ("ServerHello in a type-23 record", 23, (1, 2))):
+            write_bytes(transport, buf, good)
+            write_bytes(transport, labels["tls_rec_len"], [len(good), 0])
+            write_bytes(transport, labels["tls_rec_type"], [rtype])
+            try:
+                c = jsr_check_carry(transport, labels["tls_recv_server_hello"],
+                                    timeout=120.0)
+                got = (c, read_bytes(transport, labels["tls_recv_progress"], 1)[0])
+            except Exception as e:
+                got = str(e)
+            if got == want:
+                passed += 1
+                print(f"       PASS: [3r {name}]")
+            else:
+                failed += 1
+                print(f"       FAIL: [3r {name}] (C,progress)={got}, want {want}")
     finally:
         for a, b in saved.items():
             write_bytes(transport, a, b)

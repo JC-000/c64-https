@@ -269,9 +269,10 @@ ch_put_pub:
 ; Clobbers: A, X, Y, zp_tmp1
 ;
 ; NO EXTENSION WALK, on purpose. We send an empty session id, one suite and
-; one x25519 share, so a conformant ServerHello (RFC 8446 4.1.3, 4.2) has one
-; shape: SH_CLASSIC_LEN bytes, filling the record, holding exactly
-; supported_versions and key_share in either order. Everything is compared at
+; one x25519 share, so a conformant ServerHello message (RFC 8446 4.1.3, 4.2)
+; has one shape: SH_CLASSIC_LEN bytes holding exactly supported_versions and
+; key_share in either order. We also require it to fill ONE record; RFC 8446
+; 5.1 allows a split, which is refused (SH_ERR_HDR). Everything is compared at
 ; a fixed offset, so no peer-supplied length steers the cursor and there is no
 ; loop it can prolong (the walk this replaced could be made to spin forever).
 ; =============================================================================
