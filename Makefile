@@ -401,7 +401,7 @@ endif
 # guarded trampoline. Comb only, which already needs an REU. Default ON;
 # COLD_BANK=0 links that code resident again, byte-identical to the image
 # before the bank existed (it keeps the comb cfg above).
-COLD_HASH :=
+override COLD_HASH :=
 ifneq ($(filter-out 0 1,$(COLD_BANK)),)
 $(error COLD_BANK must be 1 (default on comb: cold code in the REU) or 0 (resident))
 endif
@@ -417,7 +417,7 @@ endif
 CA65FLAGS += -D COLD_BANK=1
 CFG := cfg/c64-https-$(BACKEND)-onchip-cold.cfg
 UCI_SRCS += src/net/uci/cold_bank.s
-COLD_HASH := tools/cold_image_hash.py
+override COLD_HASH := tools/cold_image_hash.py
 else ifeq ($(TRUST_STORE),1)
 $(error COLD_BANK=0 cannot hold TRUST_STORE=1 on comb: the trust policy (#155 phase 2, L3) needs ~2 KB that only the cold bank has. Drop COLD_BANK=0)
 endif

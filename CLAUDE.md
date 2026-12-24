@@ -16,7 +16,8 @@ how it was learned belongs in the notes.
 ## Build
 
 Dependencies: `ca65`/`ld65` (cc65), GNU make, VICE `x64sc` only for
-`make run` / tests. The `c64-test-harness` Python package is a separate
+`make run` / tests; comb builds (and the two-pass verifier link) also need
+`python3` to link. The `c64-test-harness` Python package is a separate
 repo, not vendored. No Python is pinned. On the maintainer's Mac use the
 shared C64 venv first, `~/.local/share/c64-harness/venv/bin/python`
 (harness master + cryptography + pytest on Homebrew's python3; owned by
