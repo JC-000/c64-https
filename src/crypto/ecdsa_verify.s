@@ -168,8 +168,9 @@ ec_scalar_mul:
 ; (a leading 00 only before a byte >= $80, and then required) and fits 32
 ; bytes without it. Range (1 <= r,s < n) is the verifier's check.
 ; No length byte steers a copy beyond 32 bytes, and no read goes past
-; offset 71 of the signature. A long-form length byte ($80..$FF) never
-; satisfies the SEQUENCE equality or the INTEGER bound, since Y <= 72.
+; offset 71 of the signature. A long-form length byte ($80..$FF) is refused:
+; on an INTEGER by the 32-byte bound; on the SEQUENCE by its equality or,
+; where that can pass (e.g. $80 with length $82), by the final cpy (Y <= 72).
 ; =============================================================================
 ecdsa_parse_der_sig:
         ldx #63                 ; r and s are adjacent (.assert below)

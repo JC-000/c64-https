@@ -12,12 +12,15 @@ strict DER (X.690) by tls_handle_cert_verify / ecdsa_parse_der_sig.
   [D] every encoding that is not DER, or whose lengths disagree: C=1 at the
       parse (progress $23) or at the message-length check ($22); the public
       key behind the signature buffers is untouched.
+  [E] UCI only: through tls_deframe_pump, the message behind another one in
+      the record and split across two records (accepted), and a lenient
+      encoding at an offset (refused).
 
     python3 tools/test_certverify_der.py          # everything (~10 verifies)
-    python3 tools/test_certverify_der.py parse    # [C] and [D] only
+    python3 tools/test_certverify_der.py parse    # [C], [D] and [E] only
 
 Both backends: BACKEND=uci python3 tools/test_certverify_der.py. The runner
-dispatches [C], [D] and two of the real signatures.
+dispatches [C], [D], [E] and two of the real signatures.
 """
 
 import hashlib
@@ -36,6 +39,7 @@ from c64_test_harness import (  # noqa: E402
 from _vice_helpers import default_vice_config, menu_wait  # noqa: E402
 from _skip_policy import cannot_run, verdict  # noqa: E402
 import test_aead_fail_closed as A  # noqa: E402
+import test_tls_deframe as D  # noqa: E402
 
 PRG_PATH = os.path.join(PROJECT_ROOT, "build", "c64-https.prg")
 LABELS_PATH = os.path.join(PROJECT_ROOT, "build", "labels.txt")
@@ -284,6 +288,58 @@ def refusals(rig, ip65):
     ref("one byte 30", cv_msg(b"\x30"))
 
 
+def through_the_deframer(rig):
+    """[E] The route a UCI handshake takes: tls_hs_ptr is wherever the
+    deframer left it, not tls_rec_buf (verify stubbed)."""
+    print("\n  [E] CertificateVerify through tls_deframe_pump, not at tls_rec_buf")
+    t, lb = rig.t, rig.labels
+    d = D.Rig(t, lb)
+    D.install_stub(t, lb["tls_deframe_pump"])
+    r, s = decode(bytes.fromhex(REAL[1][1]))
+    good = seq(integer(r) + integer(s))
+    want = r.to_bytes(32, "big") + s.to_bytes(32, "big")
+    ee = D.hs_msg(D.HS_EE, b"\0\0")
+    m = cv_msg(good)
+    state = bytes(read_bytes(t, lb["tls_state"], 1))
+
+    def drive(records, states):
+        d.reset()
+        write_bytes(t, lb["ecdsa_pubkey_x"], rig.q[:32])
+        write_bytes(t, lb["ecdsa_pubkey_y"], rig.q[32:])
+        write_bytes(t, lb["ecdsa_sig_r"], b"\x5a" * 64)
+        write_bytes(t, lb["tls_recv_sub_progress"], b"\0")
+        ev = d.drive(records, states)
+        prog = read_bytes(t, lb["tls_recv_sub_progress"], 1)[0]
+        rs = bytes(read_bytes(t, lb["ecdsa_sig_r"], 64))
+        return ev, prog, rs, d.hs_ptr()
+
+    try:
+        behind = [D.TLS_STATE_ENCRYPTED_EXT, D.TLS_STATE_CERT_VERIFY]
+        for name, records, states, at in (
+                ("accept behind EncryptedExtensions in one record",
+                 [ee + m], behind, lb["tls_rec_buf"] + len(ee)),
+                ("accept split across two records",
+                 [m[:20], m[20:]], [D.TLS_STATE_CERT_VERIFY],
+                 lb["df_carry_buf"])):
+            ev, prog, rs, ptr = drive(records, states)
+            rig.check(name, ev == ["msg"] * len(states) and prog == 0x27
+                      and rs == want and ptr == at,
+                      f"events={ev}, progress ${prog:02X} (want $27), r|s "
+                      f"{'right-aligned' if rs == want else 'WRONG'}, "
+                      f"message at ${ptr:04X} (want ${at:04X})")
+        lenient = cv_msg(seq(integer(r) + integer(s) + b"\0"))
+        ev, prog, _, ptr = drive([ee + lenient], behind)
+        at = lb["tls_rec_buf"] + len(ee)
+        rig.check("refuse a trailing byte inside the SEQUENCE, behind "
+                  "EncryptedExtensions",
+                  ev == ["msg", ("err", D.ERR_DISPATCH)] and prog == 0x23
+                  and ptr == at,
+                  f"events={ev}, progress ${prog:02X} (want $23), "
+                  f"message at ${ptr:04X} (want ${at:04X})")
+    finally:
+        write_bytes(t, lb["tls_state"], state)
+
+
 def run_tests(transport, labels, real=RUNNER_REAL) -> tuple[int, int]:
     print("\n  CertificateVerify: strict DER")
     need = ["tls_handle_cert_verify", "tls_hs_ptr_reset", "tls_rec_buf",
@@ -306,6 +362,8 @@ def run_tests(transport, labels, real=RUNNER_REAL) -> tuple[int, int]:
             p.patch(labels["ecdsa_verify"], b"\x18\x60", "ecdsa_verify CLC/RTS")
             every_length(rig)
             refusals(rig, labels.address("tls_deframe_pump") is None)
+            if labels.address("tls_deframe_pump") is not None:
+                through_the_deframer(rig)
         finally:
             p.restore()
     finally:
