@@ -74,10 +74,10 @@
 
 ; --- ClientHello / ServerHello builders & parsers (tls_handshake) ---
 .import tls_build_client_hello
+.import tls_sh_err
 .ifndef PQ_HYBRID
 .import tls_parse_server_hello
 .else
-.import tls_sh_err
 .import pq_connect_prep, pq_sh_init, pq_sh_feed, pq_sh_decaps, pq_seed_zero
 .endif
 .ifdef CH_SECTIONED
@@ -623,6 +623,9 @@ tls_recv_server_hello:
         sta sh_timeout+1
         sta tls_recv_poll_count
         sta tls_recv_poll_count+1
+.ifndef PQ_HYBRID
+        sta tls_sh_err          ; a timeout must not report an earlier code
+.endif
 @sh_wait:
         inc tls_recv_poll_count
         bne :+

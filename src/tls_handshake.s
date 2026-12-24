@@ -261,234 +261,143 @@ ch_put_pub:
 ; =============================================================================
 ; tls_parse_server_hello - parse ServerHello message
 ;
-; Input:  tls_rec_buf contains raw ServerHello (including handshake header)
-;         tls_rec_len = length
-; Output: C=0 success, C=1 parse error or unsupported
+; Input:  tls_rec_buf = the whole plaintext handshake record
+;         tls_rec_len = its length
+; Output: C=0 success, C=1 refused, tls_sh_err = SH_ERR_*
 ;         tls_server_random (32 bytes) filled
-;         tls_server_pubkey (32 bytes) filled from key_share extension
-; Clobbers: A, X, Y, zp_ptr, zp_tmp1, zp_tmp2, zp_temp, zp_count
+;         tls_server_pubkey (32 bytes) filled from key_share
+; Clobbers: A, X, Y, zp_tmp1
+;
+; NO EXTENSION WALK, on purpose. We send an empty session id, one suite and
+; one x25519 share, so a conformant ServerHello (RFC 8446 4.1.3, 4.2) has one
+; shape: SH_CLASSIC_LEN bytes, filling the record, holding exactly
+; supported_versions and key_share in either order. Everything is compared at
+; a fixed offset, so no peer-supplied length steers the cursor and there is no
+; loop it can prolong (the walk this replaced could be made to spin forever).
 ; =============================================================================
+SH_EXTS         = 44                    ; record offset of the extensions
+SH_SV_LEN       = 6                     ; supported_versions, whole
+SH_KS_HDR       = 8                     ; key_share up to the public key
+SH_EXTS_LEN     = SH_SV_LEN + SH_KS_HDR + 32
+SH_CLASSIC_LEN  = SH_EXTS + SH_EXTS_LEN ; 90: header + body
+
+sh_fail:                                ; X = SH_ERR_*
+        stx tls_sh_err
+sh_ret:                                 ; entered with C=1
+        sec
+        rts
+
 tls_parse_server_hello:
         lda #0
         sta tls_sh_err                  ; no stale code from an earlier parse
-        ldy #0
 
-        ; --- [0] Verify handshake type = 0x02 ---
+        ldx #SH_ERR_HDR
         lda tls_rec_buf
         cmp #TLS_HS_SERVER_HELLO
-        beq @sh_type_ok
-        jmp @sh_error
-@sh_type_ok:
-        iny                             ; Y=1
+        bne sh_fail
 
-        ; --- [1-3] Length (24-bit) — skip past ---
-        iny                             ; Y=2
-        iny                             ; Y=3
-        iny                             ; Y=4
-
-        ; --- [4-5] legacy_version — skip (should be 0x0303) ---
-        iny                             ; Y=5
-        iny                             ; Y=6
-
-        ; --- [6-37] server_random — copy 32 bytes ---
-        ldx #0
+        ; server_random [6-37]. Before the length check: a HelloRetryRequest
+        ; has its own length and must be reported as one. A short record
+        ; only copies stale buffer bytes here.
+        ldy #31
 @copy_server_random:
-        lda tls_rec_buf,y
-        sta tls_server_random,x
-        iny
-        inx
-        cpx #32
-        bne @copy_server_random
-        ; Y=38
+        lda tls_rec_buf+6,y
+        sta tls_server_random,y
+        dey
+        bpl @copy_server_random
 
         ; HelloRetryRequest is a ServerHello whose random is a fixed magic
         ; (RFC 8446 4.1.3). We never send a second ClientHello, so it is a
         ; clean refusal (tls_sh_err = SH_ERR_HRR), not a misparse.
-        jsr tls_sh_chk_hrr
-        bcs @sh_error_jmp
+        jsr tls_sh_chk_hrr              ; clobbers A, X
+        bcs sh_ret
 
-        ; --- [38] session_id_echo_length — skip that many bytes ---
-        lda tls_rec_buf,y
-        iny                             ; past length byte
-        tax
-        beq @sh_no_session_id
-@sh_skip_session_id:
-        iny
-        dex
-        bne @sh_skip_session_id
-@sh_no_session_id:
+        ; record length, and the handshake length that fills it
+        ldx #SH_ERR_HDR
+        lda tls_rec_len
+        eor #SH_CLASSIC_LEN
+        ora tls_rec_len+1
+        ora tls_rec_buf+1
+        ora tls_rec_buf+2
+        bne sh_fail
+        lda tls_rec_buf+3
+        cmp #SH_CLASSIC_LEN-4
+        bne sh_fail
 
-        ; --- cipher_suite (2 bytes) — verify = 0x1303 ---
-        lda tls_rec_buf,y
+        ; legacy_version 0303, empty session id echo, suite 1303, no compression
+        ldx #SH_ERR_FIXED
+        lda tls_rec_buf+4
+        cmp #$03
+        bne sh_fail
+        eor tls_rec_buf+5
+        ora tls_rec_buf+38
+        ora tls_rec_buf+41
+        bne sh_fail
+        lda tls_rec_buf+39
         cmp #$13
-        bne @sh_error_jmp
-        iny
-        lda tls_rec_buf,y
+        bne sh_fail
+        lda tls_rec_buf+40
         cmp #$03
-        bne @sh_error_jmp
-        iny
+        bne sh_fail
 
-        ; --- compression_method (1 byte) — verify = 0x00 ---
-        lda tls_rec_buf,y
-        cmp #$00
-        bne @sh_error_jmp
-        iny
+        ldx #SH_ERR_EXTLEN
+        lda tls_rec_buf+42
+        bne sh_fail
+        lda tls_rec_buf+43
+        cmp #SH_EXTS_LEN
+        bne sh_fail
 
-        ; --- extensions_length (2 bytes, big-endian) ---
-        lda tls_rec_buf,y               ; high byte
-        sta zp_tmp2                     ; extensions remaining (high)
-        iny
-        lda tls_rec_buf,y               ; low byte
-        sta zp_tmp1                     ; extensions remaining (low)
-        iny
-
-        ; Reset flags for required extensions
-        lda #0
-        sta sh_found_ver        ; supported_versions found?
-        sta sh_found_ks         ; key_share found?
-        jmp @sh_ext_loop
-
-@sh_error_jmp:
-        jmp @sh_error
-
-        ; =================================================================
-        ; Extension parsing loop
-        ; zp_tmp1 = remaining extension bytes (low)
-        ; zp_tmp2 = remaining extension bytes (high)
-        ; =================================================================
-@sh_ext_loop:
-        ; Check if we've consumed all extension bytes
-        lda zp_tmp1
-        ora zp_tmp2
-        bne @sh_ext_continue
-        jmp @sh_done
-@sh_ext_continue:
-
-        ; Read extension type (2 bytes, big-endian)
-        lda tls_rec_buf,y               ; type high byte
-        sta zp_ptr                      ; save type_hi
-        iny
-        lda tls_rec_buf,y               ; type low byte
-        sta zp_ptr+1                    ; save type_lo
-        iny
-
-        ; Read extension data length (2 bytes, big-endian)
-        lda tls_rec_buf,y               ; ext_len high
-        sta zp_count                    ; save ext_len_hi
-        iny
-        lda tls_rec_buf,y               ; ext_len low
-        sta zp_temp                     ; save ext_len_lo
-        iny
-
-        ; Subtract 4 (type+length headers) from remaining
-        lda zp_tmp1
-        sec
-        sbc #4
-        sta zp_tmp1
-        bcs :+
-        dec zp_tmp2
-:
-        ; Subtract ext data length from remaining
-        lda zp_tmp1
-        sec
-        sbc zp_temp
-        sta zp_tmp1
-        bcs :+
-        dec zp_tmp2
-:
-        lda zp_tmp1
-        sec
-        sbc zp_count
-        sta zp_tmp1
-        bcs :+
-        dec zp_tmp2
-:
-
-        ; --- Check: supported_versions (type 0x002B)? ---
-        lda zp_ptr                      ; type_hi
-        bne @sh_not_sup_ver             ; high byte != 0
-        lda zp_ptr+1                    ; type_lo
-        cmp #$2b
-        bne @sh_not_sup_ver
-
-        ; supported_versions: expect 2 bytes = 03 04
-        lda tls_rec_buf,y
-        cmp #$03
-        bne @sh_error
-        iny
-        lda tls_rec_buf,y
-        cmp #$04
-        bne @sh_error
-        iny
-        inc sh_found_ver        ; mark supported_versions found
-        jmp @sh_ext_loop
-
-@sh_not_sup_ver:
-        ; --- Check: key_share (type 0x0033)? ---
-        lda zp_ptr                      ; type_hi
-        bne @sh_skip_ext                ; high byte != 0
-        lda zp_ptr+1                    ; type_lo
+        ; Order: Y = offset of supported_versions, zp_tmp1 = of key_share.
+        ldy #0
+        ldx #SH_SV_LEN
+        lda tls_rec_buf+SH_EXTS+1       ; first extension type, low byte
         cmp #$33
-        bne @sh_skip_ext
-
-        ; key_share: group(2) + key_len(2) + key_data
-        ; Verify group = 0x001D (x25519)
-        lda tls_rec_buf,y
-        bne @sh_error                   ; high byte must be 0
-        iny
-        lda tls_rec_buf,y
-        cmp #$1d
-        bne @sh_error
-        iny
-
-        ; Verify key_len = 0x0020
-        lda tls_rec_buf,y
-        bne @sh_error                   ; high byte must be 0
-        iny
-        lda tls_rec_buf,y
-        cmp #$20
-        bne @sh_error
-        iny
-
-        ; Copy 32 bytes to tls_server_pubkey
+        bne @ordered
+        ldy #SH_KS_HDR+32
         ldx #0
+@ordered:
+        stx zp_tmp1
+
+        ; match both extensions against sh_pat (X runs through it)
+        ldx #0
+@match:
+        lda tls_rec_buf+SH_EXTS,y
+        cmp sh_pat,x
+        bne @mismatch
+        iny
+        inx
+        cpx #SH_SV_LEN
+        bne :+
+        ldy zp_tmp1
+:       cpx #SH_SV_LEN+SH_KS_HDR
+        bne @match
+
+        ldx #0                          ; Y is at the public key
 @copy_server_key:
-        lda tls_rec_buf,y
+        lda tls_rec_buf+SH_EXTS,y
         sta tls_server_pubkey,x
         iny
         inx
         cpx #32
         bne @copy_server_key
-        inc sh_found_ks         ; mark key_share found
-        jmp @sh_ext_loop
-
-        ; --- Unknown extension: skip ext data ---
-@sh_skip_ext:
-        ; zp_count = ext_len_hi, zp_temp = ext_len_lo
-        ; For ServerHello extensions, length should be small (<256)
-        lda zp_count
-        bne @sh_error                   ; can't handle >255 byte ext here
-        ldx zp_temp
-        bne @sh_skip_bytes             ; has data to skip
-        jmp @sh_ext_loop               ; zero-length: nothing to skip
-@sh_skip_bytes:
-        iny
-        dex
-        bne @sh_skip_bytes
-        jmp @sh_ext_loop
-
-@sh_done:
-        ; Verify required extensions were found
-        lda sh_found_ver
-        beq @sh_error           ; supported_versions is mandatory
-        lda sh_found_ks
-        beq @sh_error           ; key_share is mandatory
         clc
         rts
 
-@sh_error:
+@mismatch:
+        txa                             ; one code per byte pair of sh_pat
+        lsr
+        tax
+        lda sh_pat_err,x
+        sta tls_sh_err
         sec
         rts
+
+sh_pat:
+        .byte $00,$2b, $00,$02, $03,$04                 ; supported_versions
+        .byte $00,$33, $00,$24, $00,$1d, $00,$20        ; key_share, x25519
+sh_pat_err:
+        .byte SH_ERR_EXT, SH_ERR_EXTLEN, SH_ERR_VERSION
+        .byte SH_ERR_EXT, SH_ERR_KSLEN, SH_ERR_GROUP, SH_ERR_KSLEN
 
 
 .endif ; !PQ_HYBRID
@@ -538,15 +447,9 @@ tls_parse_encrypted_extensions:
 
 
 ; =============================================================================
-; Extension tracking flags (module-local BSS; moved out of CODE so they don't
-; break relative-branch reachability, and so CODE stays pure instructions).
+; Module BSS.
 ; =============================================================================
 .segment "BSS"
-
-.ifndef PQ_HYBRID
-sh_found_ver:  .res 1
-sh_found_ks:   .res 1
-.endif
 
 ; Optional bulk key-share section for the ClientHello (see
 ; tls_build_client_hello). BSS is zeroed at boot, so the default is

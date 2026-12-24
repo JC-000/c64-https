@@ -266,8 +266,9 @@ MLKEM_HYB_SH_KEY        = 1120          ; 11EC ServerHello key_exchange: ct || x
 MLKEM_SEED_SIZE         = 64            ; d || z
 MLKEM_SS_SIZE           = 32
 
-; ServerHello refusal codes, tls_sh_err (0 = none). $01 predates the
-; streaming reader; $02-$0E are PQ_HYBRID's (src/crypto/pq_hybrid.s).
+; ServerHello refusal codes, tls_sh_err (0 = none). PQ_HYBRID's streaming
+; reader (src/crypto/pq_hybrid.s) uses $01-$0E; the classic parser
+; (src/tls_handshake.s) uses $01, $03-$08 and $0D.
 SH_ERR_HRR      = $01   ; HelloRetryRequest random
 SH_ERR_RECTYPE  = $02   ; non-handshake or empty record mid-message
 SH_ERR_HDR      = $03   ; not a ServerHello, or message length out of range
