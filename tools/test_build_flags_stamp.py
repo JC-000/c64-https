@@ -1681,6 +1681,15 @@ def test_target_string_is_never_evaluated():
         bad = _carried_failures(
             farm, "HTTPS_PATH", "/$(shell touch EVALUATED)", "cmdline")
         assert not farm.exists("EVALUATED"), "make ran the path as a command"
+        # Refused variables must not be evaluated on the way to the refusal,
+        # including by the uci-m3 knob check that runs first.
+        for backend in (UCI, ("BACKEND=uci-m3",)):
+            for var in ("HTTPS_HOST", "HTTPS_SNI"):
+                proc = farm.make(*backend, f"{var}=$(shell touch EVALUATED)",
+                                 check=False)
+                assert proc.returncode != 0, f"{backend} {var}: accepted"
+                assert not farm.exists("EVALUATED"), (
+                    f"make ran {var} as a command under {backend[0]}")
     assert not bad, "\n".join(bad)
 
 
