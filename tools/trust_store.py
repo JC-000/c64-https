@@ -231,6 +231,18 @@ def slot_result(slot) -> int:
 TOLERABLE = (SLOT_ABSENT, R_FORMAT, R_CHECKSUM)
 
 
+def provably_older(slot, valid_gen: int) -> bool:
+    """An unreadable slot may be passed over only if its header was read and its
+    generation is strictly older than the valid slot's (ts_tolerable). Of the
+    cases the mirror can express -- bytes, i.e. an over-long file -- the 6502
+    also allows a read that stopped short after 7 bytes."""
+    if not isinstance(slot, (bytes, bytearray)):
+        return False                # an open/read failure code: nothing read
+    if bytes(slot[:4]) != MAGIC or slot[4] != VERSION:
+        return False
+    return serial_newer(struct.unpack_from("<H", slot, 5)[0], valid_gen) is True
+
+
 def serial_newer(a: int, b: int):
     """True if b is newer than a, False if a is, None if neither (RFC 1982,
     16 bits: equal, or exactly 0x8000 apart)."""
@@ -267,7 +279,8 @@ def select(slot_a, slot_b, mkdir_ok=False) -> Selection:
     elif st[0] == SLOT_OK or st[1] == SLOT_OK:
         pick = 0 if st[0] == SLOT_OK else 1
         other = st[pick ^ 1]
-        if other not in TOLERABLE:
+        if other not in TOLERABLE and not (
+                other == R_IO and provably_older(slots[pick ^ 1], decode(slots[pick])[0])):
             return Selection(ST_FAIL, other, slot_st=st)
     elif st == (SLOT_ABSENT, SLOT_ABSENT) or (st == (R_NOPATH, R_NOPATH) and mkdir_ok):
         return Selection(ST_EMPTY, slot=1, gen=0, records=[], slot_st=st)

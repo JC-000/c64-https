@@ -231,7 +231,9 @@ otherwise, and nothing here said it before:
   and reads as an empty store. If the store cannot be read — no `/USB1`
   volume at all (check the Ultimate's file browser for the name your storage
   actually has), or a damaged or unreadable file — the image prints `TRUST FAIL nn` and
-  `CONTINUE UNPINNED? Y/N`. `Y` runs that one
+  `CONTINUE UNPINNED? Y/N`. A slot file that cannot be read in full is named first
+  (`TRUSTED-HOSTS.A UNREADABLE`): if the other slot is good and provably newer, the fetch goes on
+  with it, and the next save rewrites the named file. `Y` runs that one
   fetch with **no key check** and a `** UNPINNED: KEY NOT CHECKED **`
   banner, and records nothing; anything else prints `NOT DIALLED` and does
   not connect. A fetch that ends in `TRUST SAVE FAIL nn` (e.g. a read-only

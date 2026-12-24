@@ -40,6 +40,11 @@
 ; overwrites. Everything else is FAIL: no medium, a DOS or read error on
 ; either slot, an unknown version, a generation tie, two bad slots.
 ;
+; One exception: a slot that read SHORT of its size on disk (or is over-long)
+; is passed over, and the other, valid, slot loaded, when it is provably the
+; OLDER one (ts_tolerable). ts_slot_st keeps TS_R_IO for it, the policy names
+; it on screen, and the next save rewrites it like a torn slot.
+;
 ; TIMING, and the one thing the caller must get right: the file image is
 ; built in the TCP receive ring at $C000, which holds nothing while no
 ; socket is open. So call load BEFORE net_tcp_connect and save AFTER
@@ -442,32 +447,15 @@ ts_scan:
         clc
         rts
 
-; ts_tolerable — A = the result of the slot beside a valid one. C=0 if a
-; torn save (FORMAT, CHECKSUM: a partial file) or a first save (ABSENT)
-; explains it; C=1 otherwise, A kept as the reason. An open that fails
-; (NOPATH, DOS), a failed read (IO) or an unknown VERSION is not a torn
-; write, and that slot may be the NEWER one: using the other would roll
-; the store back (S3 §4.3: fail closed).
-ts_tolerable:
-        cmp #TS_SLOT_ABSENT
-        beq @ok
-        cmp #TS_R_FORMAT
-        beq @ok
-        cmp #TS_R_CHECKSUM
-        beq @ok
-        sec
-        rts
-@ok:    clc
-        rts
-
 ; ts_read_slot — X = slot. Reads the slot into TS_BUF and validates it.
 ; Out: A = TS_SLOT_OK / TS_SLOT_ABSENT / TS_R_* with Z set iff OK;
 ; ts_sgen[slot] = its generation when OK.
 ts_read_slot:
+        jsr ts_forget           ; what ts_peek reads must be THIS read's
         lda #<(TS_FILE_MAX + 1) ; one more than fits: a bigger file shows
         ldy #>(TS_FILE_MAX + 1)
         jsr ts_read_file
-        bne ts_rts              ; it did not open or did not read
+        bne ts_bad              ; it did not open or did not read
         ldx #3                  ; a file shorter than the header leaves
                                 ; stale bytes here: never OK (the size check
                                 ; below), but it can answer VERSION, not FORMAT
@@ -508,7 +496,8 @@ ts_read_slot:
         rts
 @checksum:
         lda #TS_R_CHECKSUM
-ts_rts: rts
+        rts
+ts_bad: jmp ts_peek
 
 ; ts_read_file — X = the file's letter - 'A' (a slot, or the trust
 ; bundle's TRUSTED-HOSTS.P), A/Y = the most bytes to read. Reads the file into
@@ -668,6 +657,103 @@ ts_name:
 ts_letter:
         .byte 'A', $00
 
+; Resident (LOADER), not in the TRUST group: the group has no room. These read
+; only resident state and the ring, and call nothing.
+.segment "TRUST_RECOVER_CODE"
+
+; ts_forget — before a slot is read: no bytes of an earlier read may pass for
+; this one's in ts_peek. X is kept.
+ts_forget:
+        lda #$00
+        sta TS_BUF              ; the magic's first byte
+        sta dos_cnt
+        sta dos_cnt+1
+        rts
+
+; ts_peek — a slot's read failed (A = the reason; ts_cur2 = 2 * slot). Sets
+; ts_older_ok, and ts_sgen for the slot, iff its generation can be read:
+;   * this read delivered at least the first 7 bytes (magic, version, and both
+;     generation bytes), and they are a C6TS version-1 header, and
+;   * it delivered fewer bytes than the file has on disk (FILE_INFO, which
+;     succeeded, or nothing was read). An over-long file qualifies: the read
+;     stops at TS_FILE_MAX + 1.
+; A close that failed after a full read is neither. Out: A kept, Z clear.
+ts_peek:
+        pha
+        ldy #$00
+        sty ts_older_ok
+        cmp #TS_R_IO
+        bne @out
+        ldx #TS_HDR_VER
+@hdr:   lda TS_BUF,x
+        cmp ts_ident,x
+        bne @out
+        dex
+        bpl @hdr
+        lda dos_cnt+1
+        bne @short
+        lda dos_cnt
+        cmp #TS_HDR_GEN+2
+        bcc @out
+@short: lda dos_cnt
+        cmp TS_INFO
+        lda dos_cnt+1
+        sbc TS_INFO+1
+        bcs @out                ; all of it arrived
+        ldx ts_cur2
+        lda TS_BUF+TS_HDR_GEN
+        sta ts_sgen,x
+        lda TS_BUF+TS_HDR_GEN+1
+        sta ts_sgen+1,x
+        inc ts_older_ok
+@out:   pla
+        rts
+
+; ts_tolerable — A = the result of the slot beside a valid one. C=0 if the
+; valid one may be used; C=1 otherwise, A kept as the reason.
+;   * ABSENT (a first save), FORMAT, CHECKSUM (a torn save: a partial file).
+;   * IO, only if ts_peek read that slot's generation and it is strictly older
+;     than the valid slot's in serial order: 1 <= valid - it <= $7FFF. Equal,
+;     newer, $8000 apart or unread: fail closed.
+; Anything else (NOPATH, DOS, an unknown VERSION) is not a torn write, and that
+; slot may be the NEWER one: using the other would roll the store back (S3
+; §4.3). The IO case trusts the generation bytes of a read that failed later.
+ts_tolerable:
+        cmp #TS_SLOT_ABSENT
+        beq @ok
+        cmp #TS_R_FORMAT
+        beq @ok
+        cmp #TS_R_CHECKSUM
+        beq @ok
+        cmp #TS_R_IO
+        bne @no
+        ldy ts_older_ok
+        beq @no
+        ldx #2                  ; X = 2 * the unreadable slot, Y = the valid one
+        ldy #0
+        lda ts_slot_st
+        beq :+
+        ldx #0
+        ldy #2
+:       sec
+        lda ts_sgen,y
+        sbc ts_sgen,x
+        sta ts_tmp
+        lda ts_sgen+1,y
+        sbc ts_sgen+1,x
+        bmi @newer
+        ora ts_tmp
+        beq @newer              ; equal
+@ok:    clc
+        rts
+@newer: lda #TS_R_IO
+@no:    sec
+        rts
+
+ts_ident:
+        .byte TS_MAGIC_0, TS_MAGIC_1, TS_MAGIC_2, TS_MAGIC_3, TS_VERSION
+.assert TS_HDR_VER = 4 && TS_HDR_GEN = 5, error, "ts_peek: header layout"
+
 .segment "TRUST_STORE_BSS"
 ts_state:   .res 1              ; TS_ST_*          } contiguous, in this
 ts_slot:    .res 1              ; the loaded slot  } order: save
@@ -681,5 +767,6 @@ ts_cur2:    .res 1
 ts_target:  .res 1
 ts_found:   .res 1              ; 1: ts_rec is the loaded host's record
 ts_staged:  .res 1              ; the load's ts_state when ts_rec was staged
+ts_older_ok: .res 1             ; 1: the unreadable slot's generation was read
 ts_key:     .res TS_KEY_SIZE
 ts_rec:     .res TS_REC_SIZE
