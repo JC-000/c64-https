@@ -334,6 +334,8 @@ def test_inplace_empty_cert_list(transport, labels) -> tuple[int, int]:
          cert(b"", list_len=0xFFFF), e1, None, 1, False),
         ("message holds only the entry header, list_len honest-looking, cert past the end",
          cert(e1[:3], list_len=len(e1), msg_len=4 + 3), e1[3:], None, 1, False),
+        ("msg_len 0, list_len $FFFC (list_len + 4 carries to 0), entry after",
+         cert(b"", list_len=0xFFFC, msg_len=0), e1, None, 1, False),
         ("msg_len = list_len + 3", cert(e1, msg_len=len(e1) + 3), b"", None, 1, False),
         ("msg_len = list_len + 5", cert(e1, msg_len=len(e1) + 5), b"", None, 1, False),
         ("msg_len high byte non-zero (bytes 2-3 consistent)",

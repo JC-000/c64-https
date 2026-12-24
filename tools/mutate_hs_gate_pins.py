@@ -126,6 +126,8 @@ MUTANTS = [
      CERT, '        ldy #3\n        clc\n        lda cert_list_len_lo\n        adc #4\n        tax                         ; X = low of list_len + 4\n        lda cert_list_len_hi\n        adc #0\n        bcs @cert_error             ; list_len + 4 > $FFFF\n        dey                         ; Y=2\n        cmp (tls_hs_ptr),y          ; msg_len high\n        bne @cert_error\n        iny                         ; Y=3\n        txa\n        cmp (tls_hs_ptr),y          ; msg_len low\n        bne @cert_error\n', '', IP65, PINS, 'empty message (len 4), list_len LIES'),
     ("B2", "D-1: the msg_len binding deleted, uci",
      CERT, '        ldy #3\n        clc\n        lda cert_list_len_lo\n        adc #4\n        tax                         ; X = low of list_len + 4\n        lda cert_list_len_hi\n        adc #0\n        bcs @cert_error             ; list_len + 4 > $FFFF\n        dey                         ; Y=2\n        cmp (tls_hs_ptr),y          ; msg_len high\n        bne @cert_error\n        iny                         ; Y=3\n        txa\n        cmp (tls_hs_ptr),y          ; msg_len low\n        bne @cert_error\n', '', UCI, PINS, 'empty message (len 4), list_len LIES'),
+    ("B7", "G-1: the list_len + 4 carry-out refusal deleted, uci (ip65: the record bound covers it)",
+     CERT, '        bcs @cert_error             ; list_len + 4 > $FFFF\n', '', UCI, PINS, 'list_len + 4 carries'),
     ("B3", "D-1: msg_len HIGH byte compare removed (low byte only)",
      CERT, '        dey                         ; Y=2\n        cmp (tls_hs_ptr),y          ; msg_len high\n        bne @cert_error\n        iny                         ; Y=3\n', '', IP65, PINS, 'msg_len off by $0100'),
     ("B4", "D-1: msg_len byte-1 (top) == 0 check removed",
