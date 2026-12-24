@@ -24,10 +24,13 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
 TEST = "tools/test_trust_policy_6502.py"
+STORE_TEST = "tools/test_trust_store_6502.py"  # run for scenario "store"
 IMAGE = os.environ.get("C64_MUT_IMAGE", "onchip-pinned")  # pin + bundle + store
 HOOK = "src/cert_pin.s"
 POLICY = "src/net/uci/trust_policy.s"
 BUNDLE = "src/net/uci/trust_bundle.s"
+STORE = "src/net/uci/trust_store.s"
+DOS = "src/net/uci/uci_dos.s"
 
 #: (what the weaker policy does, scenarios that must go red,
 #:  [(file, find, replace)][, image -- default IMAGE])
@@ -96,13 +99,27 @@ MUTANTS = [
      [(BUNDLE, "        bcc @bad_format         ; descending", "        bcc @next")]),
     ("a cached verdict is reused for a different file", "sc_bundle",
      [(BUNDLE, "        cmp tb_digest,x\n        bne @fresh", "        cmp tb_digest,x\n        nop\n        nop")]),
+    ("a store FAIL leaves the accept armed", "sc_store_fail_disarms",
+     [(POLICY, "        lda #0\n        sta tp_ovr_armed\n        lda #<tp_fail_msg",
+               "        lda #0\n        nop\n        nop\n        nop\n        lda #<tp_fail_msg")]),
+    ("a read short of the file's size is accepted", "store",
+     [(STORE, "        sbc dos_cnt+1\n@done:", "        sbc dos_cnt+1\n        clc\n@done:")]),
+    ("a failed size query is ignored", "store",
+     [(STORE, "        jsr dos_info\n        bcs @done", "        jsr dos_info\n        nop\n        nop")]),
+    ("a complete read is called short", "store",
+     [(STORE, "        sbc dos_cnt             ; read", "        sbc #$00                ; read")]),
+    ("the size compare ignores the count's high byte", "store",
+     [(STORE, "        sbc dos_cnt+1\n@done:", "        sbc #$00\n@done:")]),
+    ("a stale status force reaches the next DOS command", "store",
+     [(DOS, "        sta uci_status_force    ; a force", "        ; (dropped)             ; a force")]),
 ]
 
 
 def run_test(scenarios: str, image: str = IMAGE) -> int:
     env = dict(os.environ, C64_TP_IMAGES=image, C64_TP_SCENARIOS=scenarios,
                PYTHONDONTWRITEBYTECODE="1")
-    p = subprocess.run([sys.executable, TEST], cwd=REPO, env=env,
+    test = STORE_TEST if scenarios == "store" else TEST
+    p = subprocess.run([sys.executable, test], cwd=REPO, env=env,
                        capture_output=True, text=True)
     return p.returncode
 
@@ -111,8 +128,9 @@ def main(argv) -> int:
     picks = [int(a) for a in argv] or list(range(1, len(MUTANTS) + 1))
     files = {f for m in MUTANTS for f, _, _ in m[2]}
     original = {f: (REPO / f).read_text() for f in files}
-    every = ",".join(sorted({s for m in MUTANTS for s in m[1].split(",")}))
-    rc = max(run_test(every, im) for im in sorted({IMAGE} | {m[3] for m in MUTANTS if len(m) > 3}))
+    every = ",".join(sorted({s for m in MUTANTS for s in m[1].split(",")} - {"store"}))
+    rc = max([run_test(every, im) for im in sorted({IMAGE} | {m[3] for m in MUTANTS if len(m) > 3})]
+             + [run_test("store")])
     print(f"baseline (unmutated, {every}): exit {rc}")
     if rc != 0:
         print("baseline is not green: nothing below would mean anything")
