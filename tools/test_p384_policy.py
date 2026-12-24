@@ -41,6 +41,8 @@ scripted keys the policy consumed, and the latch.
 Usage:  python3 tools/test_p384_policy.py [--product onchip|comb|both] [--only F,M,C,A,D,R,E,W,X,O]
 Env:    C64_SKIP_BUILD=1 reuses build/ (one product); P384_TEST_BUILD_DIR points at
         another build dir (mutant runs, tools/mutate_p384_policy.py).
+        Builds with the driver suite's BUILD_DATE; a reused build with another ring build date
+        exits 2 (the dates are fixed: nothing here depends on the day of the run or on HEAD's).
 """
 import os
 import subprocess
@@ -790,6 +792,7 @@ def run(prod, T, only):
         check_anchor_order(T)
     if not os.environ.get("C64_SKIP_BUILD") and not os.environ.get("P384_TEST_BUILD_DIR"):
         D.build(prod)
+    D.check_build_date()
     have = set()
     for line in open(D.tm.LABELS_PATH):
         p = line.split()

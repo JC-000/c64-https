@@ -176,7 +176,7 @@ def build(root):
     if prg.exists():
         prg.unlink()
     env = dict(os.environ)
-    env.setdefault("P384_BUILD_DATE", "20260101")
+    env["P384_BUILD_DATE"] = "20260101"       # the suite accepts no other (D.BUILD_DATE)
     for k in ("BACKEND", "MAKEFLAGS", "MFLAGS", "MAKELEVEL"):
         env.pop(k, None)
     r = subprocess.run(["make"] + ARGS, cwd=root, env=env, capture_output=True, text=True)
@@ -215,7 +215,7 @@ def verdict(rc, fails, out):
 def suite(root, only, product="onchip"):
     env = suite_env(dict(os.environ), product)
     env["P384_TEST_BUILD_DIR"] = str(root / "build")
-    env.setdefault("P384_BUILD_DATE", "20260101")
+    env["P384_BUILD_DATE"] = "20260101"       # the suite accepts no other (D.BUILD_DATE)
     if "K" not in only and "F" not in only:   # [K]'s and [F]'s real verifies are skipped by NO_FULL
         env["P384_DRIVER_NO_FULL"] = "1"
     else:

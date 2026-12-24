@@ -50,6 +50,8 @@ Env:    C64_SKIP_BUILD=1 reuses build/ (one product); P384_TEST_BUILD_DIR points
         P384_DRIVER_F_ITERS=n (integer >= 1, default 4) runs only the first n [F] leaves;
         below 4 the run is PARTIAL (named in the output and in the final verdict, exit
         still 0 if nothing failed); 0, negative or non-numeric exits 2 before VICE starts.
+        The suite builds with P384_BUILD_DATE=BUILD_DATE (below); a reused build with another
+        ring build date exits 2.
 """
 import hashlib
 import json
@@ -63,7 +65,7 @@ import tempfile
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _pq_testlib as _pq  # noqa: E402
 from _pq_testlib import Session, Tally  # noqa: E402
-from _skip_policy import verdict, _print_block  # noqa: E402
+from _skip_policy import verdict, cannot_run, _print_block  # noqa: E402
 import test_p384_module as tm  # noqa: E402
 import test_ecdsa_kat_oracle as kat  # noqa: E402
 import p384_ring_model as M  # noqa: E402
@@ -91,6 +93,11 @@ STUB_ADDR = 0xAF4A
 STATE = 0x0340
 REUX = 0x03D0                   # the REU helper's code
 MARK = 0x03EE
+# The suites' two dates, fixed together so no verdict depends on the day of the run or on HEAD's date (the
+# ring's default build date). The ring reads a clock earlier than its build date as unset (CLOCK NOT SET), so
+# BUILD_DATE is at most CLOCK_OK, and the fixtures are judged against these two dates only, never the wall
+# clock. Re-captured fixtures must all be valid on CLOCK_OK.
+BUILD_DATE = "20260101"
 CLOCK_OK = b"2026/12/09 12:00:00"
 FILE_REU_BANK = 6
 SCRATCH = 0x4200                # cert_buf: dead while only the driver runs
@@ -1092,15 +1099,30 @@ def jiffies(s):
 def build(prod):
     args = PRODUCTS[prod] + ["TRUST_RELEASE=1"]
     subprocess.run(["make", "clean"], cwd=ROOT, capture_output=True)
-    r = subprocess.run(["make"] + args, cwd=ROOT, capture_output=True, text=True)
+    env = dict(os.environ, P384_BUILD_DATE=BUILD_DATE)      # overrides an exported one
+    r = subprocess.run(["make"] + args, cwd=ROOT, capture_output=True, text=True, env=env)
     if r.returncode != 0:
         print(r.stdout[-3000:], r.stderr[-3000:])
         sys.exit("build failed")
 
 
+def check_build_date():
+    """A reused build (C64_SKIP_BUILD, P384_TEST_BUILD_DIR) must carry BUILD_DATE: exit 2 if not."""
+    try:
+        with open(os.path.join(BUILD, "flags.stamp")) as fh:
+            found = re.search(r"P384_BUILD_DATE=(\w+)", fh.read())
+    except OSError:
+        found = None
+    found = found.group(1) if found else "unknown"
+    if found != BUILD_DATE:
+        sys.exit(cannot_run(f"{BUILD} has ring build date {found}; rebuild it with P384_BUILD_DATE={BUILD_DATE}",
+                            certifies="the P-384 chain check"))
+
+
 def run(prod, T, only):
     if not os.environ.get("C64_SKIP_BUILD") and not os.environ.get("P384_TEST_BUILD_DIR"):
         build(prod)
+    check_build_date()
     have = set()
     for line in open(tm.LABELS_PATH):
         p = line.split()
