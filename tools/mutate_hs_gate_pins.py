@@ -74,9 +74,9 @@ MUTANTS = [
     ("D1", "F04-1 (the one real auth bypass of D1-D5): a failed DER parse in tls_handle_cert_verify returns C=0 (jmp @cv_error -> clc/rts)",
      CERT, "        jmp @cv_error               ; DER parse failed\n",
      "        clc\n        rts\n        nop\n", IP65, CURVE, "FAIL SEQUENCE tag"),
-    ("D2", "X01-7 (PROGRESS-BYTE kill, not an auth bypass: the verifier still refuses): signature length > 255 no longer refused",
+    ("D2", "X01-7: signature length > 255 no longer refused (the DER parser sees the low byte only)",
      CERT, "        jmp @cv_error               ; signature > 255 bytes\n",
-     nop(3), IP65, CURVE, "FAIL signature length"),
+     nop(3), IP65, CERTDER, "signature length high byte 1"),
     ("D3", "X01-7: the SEQUENCE tag check of ecdsa_parse_der_sig removed",
      ECDSA, "        cmp #$30\n        bne @der_error\n",
      "        cmp #$30\n" + nop(2), IP65, CURVE, "FAIL SEQUENCE tag"),
@@ -193,6 +193,12 @@ MUTANTS = [
      CERT, "        adc #7                      ; a wrap here: the DER parser refuses\n",
      "        adc #8                      ; a wrap here: the DER parser refuses\n",
      IP65, CERTDER, "values, encoded"),
+    ("Q17", "DER: r and s not zero-filled before a short value is written",
+     ECDSA, "@clr:   sta ecdsa_sig_r,x\n", "@clr:   nop\n        nop\n        nop\n",
+     IP65, CERTDER, "values, encoded"),
+    ("Q18", "FALSE REJECT: ip65 record bound ignores rec_len's high byte",
+     CERT, "        lda tls_rec_len+1\n        bne @cv_length_ok\n", "",
+     IP65, CERTDER, "record longer than the message"),
 ]
 
 

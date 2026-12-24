@@ -250,6 +250,9 @@ def refusals(rig, ip65):
         m = cv_msg(good)
         ref("record one byte short of the message (ip65)", m, 0x22, rec_len=len(m) - 1)
         ref("record of 4 bytes (ip65)", m, 0x22, rec_len=4)
+        c, prog, _, _ = rig.run(m, rec_len=0x100)
+        rig.check("accept a record longer than the message, rec_len $0100 (ip65)",
+                  c == 0 and prog == 0x27, f"C={c} (want 0), progress ${prog:02X}")
     # INTEGERs: both positions
     for f, a, b, A33 in (("r", ri, si, Ri), ("s", si, ri, Si)):
         def put(x, other=b, f=f):
