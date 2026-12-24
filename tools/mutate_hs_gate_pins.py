@@ -199,6 +199,10 @@ MUTANTS = [
     ("Q18", "FALSE REJECT: ip65 record bound ignores rec_len's high byte",
      CERT, "        lda tls_rec_len+1\n        bne @cv_length_ok\n", "",
      IP65, CERTDER, "record longer than the message"),
+    ("R7", "review G1: handshake length read from tls_rec_buf, not through tls_hs_ptr (uci: message at an offset or carried)",
+     CERT, "        cmp (tls_hs_ptr),y\n        bne @cv_bad_length\n        dey                         ; Y=2\n",
+     "        cmp tls_rec_buf+3\n        bne @cv_bad_length\n        dey                         ; Y=2\n",
+     UCI, CERTDER, "behind EncryptedExtensions"),
 ]
 
 
