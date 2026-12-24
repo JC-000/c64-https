@@ -1591,6 +1591,150 @@ def test_stale_link_order_is_rebuilt_to_the_clean_hash():
             f"{farm.sha()} != clean build {oracle}")
 
 
+# Audit B01-1 / F01-1: the target strings pass through make, sh and ca65.
+# Every byte of one must land in the PRG as typed, or the build must fail and
+# name the variable. Never exit 0 with the previous target or an altered one.
+TARGET_LABELS = {"HTTPS_HOST": "http_host_target",
+                 "HTTPS_PATH": "https_path_target",
+                 "HTTPS_SNI": "https_sni_override"}
+
+# HTTPS_PATH values that must be embedded byte for byte (all printable ASCII).
+PATHS_CARRIED = (
+    "/it's", "/Rock'n'roll", "/'", "/a''b", "/a$xb", "/a$$b", "/a$", "/a$(b",
+    "/a${b", "/$(HTTPS_PATH)", 'a"b', '"', '/q"x"', "/a b ", "/a&b;c|d<e>f",
+    "/w/index.php?title=Commodore_64&action=raw", "/100%25%s%", "/a#b", "/a\\#b",
+    "/a\\nb\\", "/`id`", "/*?[x]~!^{}()=,+:@", "-n", '/\'"$x\\',
+    "".join(chr(c) for c in range(0x21, 0x7f)),
+    '"' * 100,
+)
+
+# (variable, value) that must be refused by name.
+TARGETS_REFUSED = (
+    ("HTTPS_PATH", "/a\nb"), ("HTTPS_PATH", "/a\rb"), ("HTTPS_PATH", "/a\tb"),
+    ("HTTPS_PATH", "/a\x7fb"), ("HTTPS_PATH", "/caf\u00e9"),
+) + tuple(
+    (var, value)
+    for var in ("HTTPS_HOST", "HTTPS_SNI")
+    for value in ("a'b.invalid", "a''b.invalid", "a$xb.invalid", 'a"b.invalid',
+                  "a b.invalid", "a.invalid:443", "a.invalid/x",
+                  "a\\b.invalid", "a\nb.invalid", "caf\u00e9.invalid")
+)
+
+
+def _embedded(farm, label):
+    """The NUL-terminated bytes the PRG holds at `label`."""
+    addr = None
+    for line in farm.path("build/labels.txt").read_text().splitlines():
+        parts = line.split()
+        if len(parts) == 3 and parts[2] == "." + label:
+            addr = int(parts[1].split(":")[-1], 16)
+    assert addr is not None, f"{label} not in build/labels.txt"
+    prg = farm.path(PRG).read_bytes()
+    start = addr - int.from_bytes(prg[:2], "little") + 2
+    return prg[start:prg.index(0, start)]
+
+
+def _carried_failures(farm, var, value, how):
+    """Retarget from a known-good A to `value`; return what went wrong."""
+    base = {"HTTPS_HOST": "aaaa.invalid", "HTTPS_PATH": "/aaaa",
+            "HTTPS_SNI": "ssss.invalid"}
+    farm.make(*UCI, *(f"{k}={v}" for k, v in base.items()))
+    flags = [f"{k}={v}" for k, v in base.items() if k != var]
+    env = None
+    if how == "env":
+        env = {var: value}
+    else:
+        flags.append(f"{var}={value}")
+    proc = farm.make(*UCI, *flags, env=env, check=False)
+    if proc.returncode != 0:
+        return [f"{how} {var}={value!r}: build failed:\n{proc.stdout[-600:]}"]
+    got = _embedded(farm, TARGET_LABELS[var])
+    if got != value.encode():
+        return [f"{how} {var}={value!r}: exit 0 but the PRG holds {got!r}"]
+    return []
+
+
+def test_target_string_path_bytes_are_embedded_exactly():
+    _require_toolchain()
+    bad = []
+    with Farm() as farm:
+        for value in PATHS_CARRIED:
+            bad += _carried_failures(farm, "HTTPS_PATH", value, "cmdline")
+    assert not bad, "TARGET STRING NOT CARRIED:\n" + "\n".join(bad)
+
+
+def test_target_string_from_the_environment_is_embedded_exactly():
+    _require_toolchain()
+    bad = []
+    with Farm() as farm:
+        for value in ("/it's", "/a$xb", "/a$$b", 'a"b', "/a$(b", " /lead"):
+            bad += _carried_failures(farm, "HTTPS_PATH", value, "env")
+        for var in ("HTTPS_HOST", "HTTPS_SNI"):
+            bad += _carried_failures(farm, var, "A-1_b.example.invalid.", "env")
+    assert not bad, "TARGET STRING NOT CARRIED:\n" + "\n".join(bad)
+
+
+def test_target_string_is_never_evaluated():
+    """A `$(shell ...)` typed into a target string is text, not a command."""
+    _require_toolchain()
+    with Farm() as farm:
+        bad = _carried_failures(
+            farm, "HTTPS_PATH", "/$(shell touch EVALUATED)", "cmdline")
+        assert not farm.exists("EVALUATED"), "make ran the path as a command"
+    assert not bad, "\n".join(bad)
+
+
+def test_target_string_refused_bytes_fail_by_name():
+    _require_toolchain()
+    bad = []
+    with Farm() as farm:
+        farm.make(*UCI)
+        before = (farm.sha(), farm.path("build/https_host.inc").read_bytes())
+        for var, value in TARGETS_REFUSED:
+            for dry in (False, True):
+                proc = farm.make(*UCI, f"{var}={value}", dry_run=dry,
+                                 check=False)
+                if proc.returncode == 0:
+                    bad.append(f"{var}={value!r} dry={dry}: accepted (exit 0)")
+                elif f"*** {var} " not in proc.stdout:
+                    bad.append(f"{var}={value!r} dry={dry}: failed without "
+                               f"naming {var}:\n{proc.stdout[-300:]}")
+            after = (farm.sha() if farm.exists(PRG) else None,
+                     farm.path("build/https_host.inc").read_bytes())
+            if after != before:
+                bad.append(f"{var}={value!r}: a refused build changed the tree")
+                farm.make(*UCI)
+    assert not bad, "TARGET STRING NOT REFUSED:\n" + "\n".join(bad)
+
+
+def test_target_string_generator_failure_fails_the_build():
+    """If build/https_host.inc cannot be generated, the old target must not
+    be built. A directory in the temp file's place makes the write fail."""
+    _require_toolchain()
+    with Farm() as farm:
+        farm.make(*UCI, "HTTPS_PATH=/aaaa")
+        farm.path("build/https_host.inc.tmp").mkdir()
+        proc = farm.make(*UCI, "HTTPS_PATH=/bbbb", check=False)
+        assert proc.returncode != 0, (
+            "GENERATOR FAILURE IGNORED: exit 0 with the PRG still holding "
+            f"{_embedded(farm, 'https_path_target')!r}")
+        assert "HTTPS_PATH" in proc.stdout, proc.stdout
+
+
+def test_target_string_dry_run_writes_nothing():
+    _require_toolchain()
+    with Farm() as farm:
+        farm.make(*UCI, "HTTPS_PATH=/aaaa")
+        before = (farm.sha(), farm.path("build/https_host.inc").read_bytes(),
+                  farm.mtimes())
+        for opt in ("-n", "-q"):
+            proc = farm.make(*UCI, "HTTPS_PATH=/it's$x\"", opts=(opt,),
+                             check=False)
+            assert "target strings differ" in proc.stdout, proc.stdout
+            assert (farm.sha(), farm.path("build/https_host.inc").read_bytes(),
+                    farm.mtimes()) == before, f"{opt} changed the tree"
+
+
 def _ip65_build_snapshot():
     d = REPO / "ip65-build"
     return {p.name: hashlib.sha256(p.read_bytes()).hexdigest()
