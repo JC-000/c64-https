@@ -7,7 +7,9 @@ src/net/uci/cold_bank.s as linked into a uci-comb TRUST_STORE=1 PRG, on the
 repo's 6502 interpreter with a modelled REU (tools/_reu_model.py) and the
 trust store's DOS model (tools/test_trust_store_6502.py):
 
-  * boot: cold_bank_init stashes exactly the PRG's two groups (UI, TRUST)
+  * boot: cold_bank_init stashes only an image whose SHA-256 is the one the
+    build wrote into LOADER (audit C11-2: a LOAD cut short at $C000 leaves a
+    server-written TCP ring there, markers and all). It stashes exactly the PRG's two groups (UI, TRUST)
     back to back at COLD_REU and keeps each one's XOR, once per LOAD: a
     re-run over a TCP ring whose bytes a server chose (a perfect marker
     included) does NOT re-stash, and a PRG whose image is missing stashes
@@ -500,7 +502,82 @@ def case_truncated_group_is_not_stashed(env):
     check(c, "a call ran after an incomplete stash")
 
 
-CASES = [case_no_stash_refuses, case_truncated_group_is_not_stashed,
+PAYLOAD = bytes([0xA9, 0x42, 0x8D, 0x34, 0x03, 0x18, 0x60])   # sta $0334
+
+
+def stale_ring(env, seed_image=None):
+    """$C000-$CFFF as a server can leave it: its own code at both tenants'
+    entries, the marker at both tail positions, anything elsewhere."""
+    L = env.labels
+    lo = L["__COLD_IMAGE_START__"]
+    ring = bytearray([0xEA]) * 0x1000
+    for load, run, entry in (
+            ("__TARGET_PROMPT_CODE_LOAD__", "__COLD_RUN_UI_START__", "cold_target_prompt"),
+            ("__TRUST_STORE_CODE_LOAD__", "__COLD_RUN_TRUST_START__", "cold_ts_load")):
+        at = L[load] - lo + L[entry] - L[run]
+        ring[at:at + len(PAYLOAD)] = PAYLOAD
+    for tail in ("__COLD_TAIL_UI_LOAD__", "__COLD_TAIL_TRUST_LOAD__"):
+        ring[L[tail] - lo] = COLD_MARK
+    return bytes(ring)
+
+
+def case_stale_ring_is_not_stashed(env):
+    """Audit C11-2: a LOAD cut short at $C000 leaves the last session's TCP
+    ring there -- server bytes, markers included. None of it may run."""
+    lo = env.labels["__COLD_IMAGE_START__"]
+    r = Rig(env, init=False)
+    r.ram[lo:lo + 0x1000] = stale_ring(env)
+    r.ram[0x0334] = 0
+    r.m.cpu.call(env.labels["cold_bank_init"], budget=40_000_000)
+    check(not r.reu.log and r.r8("cold_stashed") == 0,
+          f"stale ring with forged markers was stashed: {r.reu.log}")
+    c, a, _ = r.load()
+    check(c and not r.entered and r.ram[0x0334] != 0x42,
+          f"stale ring ran as cold code: C={c} entered={r.entered} "
+          f"$0334=${r.ram[0x0334]:02X}")
+
+
+def case_any_changed_image_byte_is_not_stashed(env):
+    """The boot check covers every byte that is stashed, not the markers."""
+    ui, trust = image_bytes(env, "ui"), image_bytes(env, "trust")
+    lo = env.labels["__COLD_IMAGE_START__"]
+    span = len(ui) + len(trust)
+    for off in (0, len(ui) // 2, len(ui), span // 2, span - 2, span - 1):
+        r = Rig(env, init=False)
+        r.ram[lo + off] ^= 0x01
+        r.m.cpu.call(env.labels["cold_bank_init"], budget=40_000_000)
+        check(not r.reu.log and r.r8("cold_stashed") == 0,
+              f"image with byte {off} of {span} changed was stashed")
+
+
+def case_digest_is_the_images_and_loads_first(env):
+    """The build wrote SHA-256(image) where a LOAD puts it before $C000."""
+    L = env.labels
+    at, end = L["cold_image_sha"], L["cold_image_end"]
+    lo = L["__COLD_IMAGE_START__"]
+    img = env.image[lo - env.load_addr:end - env.load_addr]
+    have = bytes(env.image[at - env.load_addr:at - env.load_addr + 32])
+    check(end - lo == len(image_bytes(env, "ui")) + len(image_bytes(env, "trust")),
+          "cold_image_end is not the end of the last group")
+    check(have == hashlib.sha256(img).digest(),
+          "cold_image_sha is not the SHA-256 of the PRG's cold image")
+    check(at + 32 <= 0x2000, f"cold_image_sha ${at:04X} is not in LOADER")
+
+
+def case_whole_digest_is_compared(env):
+    for i in range(32):
+        r = Rig(env, init=False)
+        r.ram[env.labels["cold_image_sha"] + i] ^= 0x80
+        r.m.cpu.call(env.labels["cold_bank_init"], budget=40_000_000)
+        check(not r.reu.log and r.r8("cold_stashed") == 0,
+              f"stashed with digest byte {i} wrong")
+
+
+CASES = [case_stale_ring_is_not_stashed,
+         case_any_changed_image_byte_is_not_stashed,
+         case_digest_is_the_images_and_loads_first,
+         case_whole_digest_is_compared,
+         case_no_stash_refuses, case_truncated_group_is_not_stashed,
          case_boot_stash, case_call_runs_the_fetched_copy,
          case_prompt_runs_from_its_own_group, case_guard, case_corrupt_image,
          case_groups_are_checked_apart, case_no_reu,
@@ -535,7 +612,7 @@ def main() -> int:
         before = len(FAILED)
         try:
             case(env)
-        except (t6.CPUError, t6.Reset) as e:
+        except (t6.CPUError, t6.Reset, KeyError) as e:
             FAILED.append(f"{case.__name__}: {e}")
         print(f"{'PASS' if len(FAILED) == before else 'FAIL'} {case.__name__}")
     for f in FAILED:
