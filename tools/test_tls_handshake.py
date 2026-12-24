@@ -794,6 +794,171 @@ def test_server_hello_parse(transport, labels, rng):
 
 
 # ---------------------------------------------------------------------------
+# Test group 3r: ServerHello refusals (audit C01-1, C01-2, C01-5, X01-5)
+# ---------------------------------------------------------------------------
+SH_RET_TIMEOUT = 20.0    # warp; the parser returns in well under 1 s
+
+
+def _sh_ext(t, d):
+    return struct.pack(">HH", t, len(d)) + d
+
+
+def _sh_msg(exts, random, sid=b"", suite=b"\x13\x03", comp=b"\x00",
+            version=b"\x03\x03", extlen=None, htype=2, hlen=None):
+    body = (version + random + bytes([len(sid)]) + sid + suite + comp
+            + struct.pack(">H", len(exts) if extlen is None else extlen) + exts)
+    n = len(body) if hlen is None else hlen
+    return bytes([htype]) + n.to_bytes(3, "big") + body
+
+
+def _sh_crafted_loop(random):
+    """The audit's C01-1 record: odd extensions_length, 4-byte extensions up
+    to offset 252, then a 44-byte one that wraps the 8-bit cursor."""
+    m = bytearray(_sh_msg(b"", random, extlen=1))
+    while len(m) < 252:
+        m += b"\x00\x01\x00\x00"
+    m += b"\x00\x01\x00\x2c"
+    m += bytes(300 - len(m))
+    m[1:4] = (len(m) - 4).to_bytes(3, "big")
+    return bytes(m)
+
+
+def sh_refusal_vectors(rnd, pub):
+    """(name, record bytes, expected C, expected tls_sh_err or None)."""
+    sv = _sh_ext(0x2B, b"\x03\x04")
+    ks = _sh_ext(0x33, b"\x00\x1d\x00\x20" + pub)
+    hrr = hashlib.sha256(b"HelloRetryRequest").digest()
+    good = _sh_msg(sv + ks, rnd)
+
+    def m(exts=sv + ks, **kw):
+        return _sh_msg(exts, rnd, **kw)
+
+    def poke(off, val, msg=good):
+        b = bytearray(msg)
+        b[off] = val
+        return bytes(b)
+
+    def ks_(group=b"\x00\x1d", klen=b"\x00\x20"):
+        return _sh_ext(0x33, group + klen + pub)
+
+    HDR, FIXED, EXTLEN, VER, GROUP, KSLEN, EXT = 3, 4, 5, 6, 7, 8, 13
+    return [
+        ("accept: supported_versions, key_share", good, 0, 0),
+        ("accept: key_share, supported_versions", m(ks + sv), 0, 0),
+        ("C01-1 wrapping cursor, 300 B", _sh_crafted_loop(rnd), 1, HDR),
+        ("C01-1 odd extensions_length", m(extlen=1), 1, EXTLEN),
+        ("extensions_length one short", m(extlen=45), 1, EXTLEN),
+        ("extensions_length one long", m(extlen=47), 1, EXTLEN),
+        ("extensions_length high byte", m(extlen=0x012E), 1, EXTLEN),
+        ("handshake type 1", m(htype=1), 1, HDR),
+        ("record one byte longer than the message", good + b"\x00", 1, HDR),
+        ("record one byte shorter than the message", good[:-1], 1, HDR),
+        ("record length high byte set", good + bytes(256), 1, HDR),
+        ("handshake length 85", m(hlen=85), 1, HDR),
+        ("handshake length 87", m(hlen=87), 1, HDR),
+        ("handshake length bit 8", poke(2, 1), 1, HDR),
+        ("handshake length bit 16", poke(1, 1), 1, HDR),
+        ("no extensions block (TLS 1.2 shape)", m(b""), 1, HDR),
+        ("supported_versions only", m(sv), 1, HDR),
+        ("key_share only", m(ks), 1, HDR),
+        ("third extension", m(sv + ks + _sh_ext(0x10, b"")), 1, HDR),
+        ("legacy_version high", m(version=b"\x02\x03"), 1, FIXED),
+        ("legacy_version low", m(version=b"\x03\x02"), 1, FIXED),
+        ("session id echo length 1, same record length", poke(38, 1), 1, FIXED),
+        ("session id echo 32 bytes", m(sid=bytes(32)), 1, HDR),
+        ("cipher suite high byte", m(suite=b"\x12\x03"), 1, FIXED),
+        ("cipher suite low byte", m(suite=b"\x13\x01"), 1, FIXED),
+        ("compression method 1", m(comp=b"\x01"), 1, FIXED),
+        ("supported_versions 0x0203", m(_sh_ext(0x2B, b"\x02\x04") + ks), 1, VER),
+        ("supported_versions 0x0303", m(_sh_ext(0x2B, b"\x03\x03") + ks), 1, VER),
+        ("supported_versions 0x0303, second slot",
+         m(ks + _sh_ext(0x2B, b"\x03\x03")), 1, VER),
+        ("supported_versions declared length 0", poke(47, 0), 1, EXTLEN),
+        ("unrequested extension in place of supported_versions",
+         m(_sh_ext(0x2A, b"\x03\x04") + ks), 1, EXT),
+        ("unrequested extension after key_share",
+         m(ks + _sh_ext(0x2A, b"\x03\x04")), 1, EXT),
+        ("first extension type high byte", poke(44, 0x12), 1, EXT),
+        ("key_share type high byte", poke(50, 0x12), 1, EXT),
+        ("supported_versions twice", m(sv + sv + ks[6:]), 1, EXT),
+        ("key_share declared length", poke(53, 0x23), 1, KSLEN),
+        ("key_share group 0x0017", m(sv + ks_(group=b"\x00\x17")), 1, GROUP),
+        ("key_share group high byte", m(sv + ks_(group=b"\x01\x1d")), 1, GROUP),
+        ("key_exchange length 31", m(sv + ks_(klen=b"\x00\x1f")), 1, KSLEN),
+        ("key_exchange length high byte", m(sv + ks_(klen=b"\x01\x20")), 1, KSLEN),
+        ("HelloRetryRequest, real shape",
+         _sh_msg(sv + _sh_ext(0x33, b"\x00\x1d"), hrr), 1, 1),
+    ]
+
+
+def test_server_hello_refusals(transport, labels, rng):
+    passed = 0
+    failed = 0
+    required = ["tls_parse_server_hello", "tls_rec_buf", "tls_rec_len",
+                "tls_server_random", "tls_server_pubkey", "tls_sh_err",
+                "tls_recv_server_hello", "tls_record_recv_and_decrypt",
+                "net_poll"]
+    if not check_labels(labels, required):
+        return 0, 0
+    parse_sh = labels["tls_parse_server_hello"]
+    buf = labels["tls_rec_buf"]
+    sh_err = labels["tls_sh_err"]
+    rnd = bytes(rng.getrandbits(8) for _ in range(32))
+    pub = bytes(rng.getrandbits(8) for _ in range(32))
+
+    for name, msg, want_c, want_err in sh_refusal_vectors(rnd, pub):
+        write_bytes(transport, buf, msg.ljust(320, b"\x00")[:max(320, len(msg))])
+        write_bytes(transport, labels["tls_rec_len"],
+                    [len(msg) & 0xFF, len(msg) >> 8])
+        write_bytes(transport, sh_err, [0xEE])
+        write_bytes(transport, labels["tls_server_pubkey"], bytes(32))
+        try:
+            c = jsr_check_carry(transport, parse_sh, timeout=SH_RET_TIMEOUT)
+        except Exception as e:
+            failed += 1
+            print(f"       FAIL: [3r {name}] parser did not return: {e}")
+            continue
+        err = read_bytes(transport, sh_err, 1)[0]
+        ok = (c, err) == (want_c, want_err)
+        if ok and want_c == 0:
+            ok = (read_bytes(transport, labels["tls_server_pubkey"], 32) == pub
+                  and read_bytes(transport, labels["tls_server_random"], 32) == rnd)
+        if ok:
+            passed += 1
+            print(f"       PASS: [3r {name}]")
+        else:
+            failed += 1
+            print(f"       FAIL: [3r {name}] (C,err)={c, err}, "
+                  f"want {want_c, want_err} (accept also checks key and random)")
+
+    # C01-5: a ServerHello wait that times out must not report the code of an
+    # earlier attempt.
+    name = "timeout clears a stale tls_sh_err"
+    saved = {a: read_bytes(transport, a, n) for a, n in
+             ((labels["net_poll"], 1), (labels["tls_record_recv_and_decrypt"], 2))}
+    try:
+        write_bytes(transport, labels["net_poll"], [0x60])
+        write_bytes(transport, labels["tls_record_recv_and_decrypt"], [0x38, 0x60])
+        write_bytes(transport, sh_err, [0x01])
+        c = jsr_check_carry(transport, labels["tls_recv_server_hello"], timeout=120.0)
+        err = read_bytes(transport, sh_err, 1)[0]
+        if (c, err) == (1, 0):
+            passed += 1
+            print(f"       PASS: [3r {name}]")
+        else:
+            failed += 1
+            print(f"       FAIL: [3r {name}] (C,err)={c, err}, want (1, 0)")
+    except Exception as e:
+        failed += 1
+        print(f"       FAIL: [3r {name}] {e}")
+    finally:
+        for a, b in saved.items():
+            write_bytes(transport, a, b)
+
+    return passed, failed
+
+
+# ---------------------------------------------------------------------------
 # Test group 3b: ClientHello sections / 16-bit lengths
 # ---------------------------------------------------------------------------
 CH_STUB = 0x0350         # net_tcp_send capture stub (page 3, clear of $0334)
@@ -1530,6 +1695,8 @@ def run_tests(transport, labels, seed):
          lambda: test_client_hello_sections(transport, labels, rng)),
         ("ServerHello parse (4 tests)",
          lambda: test_server_hello_parse(transport, labels, rng)),
+        ("ServerHello refusals",
+         lambda: test_server_hello_refusals(transport, labels, rng)),
         ("Key schedule step-by-step (9 tests)",
          lambda: test_key_schedule_steps(transport, labels)),
         ("Finished MAC (2 tests)",
