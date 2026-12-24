@@ -205,8 +205,7 @@ def test_cert_verify_scheme_gate(transport, labels):
                            # these (0x0401 = rsa_pkcs1_sha256)
                            (0x0401, False), (0x0402, False), (0x04FF, False),
                            (0x0403, True)):
-        msg = (bytes([0x0F]) + b"\x00\x00\x00" + struct.pack(">H", scheme)
-               + struct.pack(">H", len(sig)) + sig)
+        msg = _cv_msg(sig, scheme=scheme)
         write_bytes(transport, labels["tls_rec_buf"], msg)
         write_bytes(transport, labels["ecdsa_curve_id"], bytes([0xFF]))
         write_bytes(transport, prog, bytes([0x00]))
@@ -242,8 +241,9 @@ def test_cert_verify_scheme_gate(transport, labels):
 # ---------------------------------------------------------------------------
 
 def _cv_msg(sig, sig_len=None, scheme=0x0403):
-    return (bytes([0x0F]) + b"\x00\x00\x00" + struct.pack(">H", scheme)
+    body = (struct.pack(">H", scheme)
             + struct.pack(">H", len(sig) if sig_len is None else sig_len) + sig)
+    return bytes([0x0F]) + len(body).to_bytes(3, "big") + body
 
 
 def test_cert_verify_der_refusal(transport, labels):
