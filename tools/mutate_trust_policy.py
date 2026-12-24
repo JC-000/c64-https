@@ -112,6 +112,11 @@ MUTANTS = [
      [(STORE, "        sbc dos_cnt+1\n@done:", "        sbc #$00\n@done:")]),
     ("a stale status force reaches the next DOS command", "store",
      [(DOS, "        sta uci_status_force    ; a force", "        ; (dropped)             ; a force")]),
+    ("a failed close after a read is ignored", "store",
+     [(STORE, "        jsr dos_close\n        bcs @io\n        bit ts_tmp", "        jsr dos_close\n        bit ts_tmp")]),
+    ("a failed re-read of slot A is ignored", "store",
+     [(STORE, "        beq :+\n        lda #TS_R_CHANGED       ; valid",
+               "        jmp :+\n        lda #TS_R_CHANGED       ; valid")]),
 ]
 
 

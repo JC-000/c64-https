@@ -150,6 +150,9 @@ class Dos:
         self.open_error = {}                # path -> status text for a READ open
         self.stale_next_read_of = None      # path: serve its pre-write content
         self.info_error = None              # status text for FILE_INFO
+        self.close_error_on = None          # path: its next close reports a failure
+        self.corrupt_read_open = None       # (path, n): the nth read open reads back bad
+        self.read_opens = {}
         self.after_ack = None               # hook(op): a command just ended
         self.last_op = None
         self.junk_on_open = 0               # misbehave: data bytes on OPEN
@@ -186,6 +189,9 @@ class Dos:
                 self.handle = [name, mode, bytearray(), 0]
             elif name in self.files:
                 data = self.files[name]
+                self.read_opens[name] = self.read_opens.get(name, 0) + 1
+                if self.corrupt_read_open == (name, self.read_opens[name]):
+                    self.corrupt_next_read_of = name
                 if self.stale_next_read_of == name and self.prev.get(name):
                     data = self.prev[name]              # a stale cache hit
                     self.stale_next_read_of = None
@@ -215,6 +221,10 @@ class Dos:
             self.log.append(("close", self.handle[0] if self.handle else None))
             if self.handle is None:
                 return b"", b"84,NO FILE TO CLOSE", False
+            if self.close_error_on == self.handle[0]:
+                self.close_error_on = None
+                self.handle = None
+                return b"", b"DISK ERROR", False
             if self.handle[1] & 0x02:
                 self.files[self.handle[0]] = bytes(self.handle[2])
             self.handle = None
@@ -790,6 +800,36 @@ def case_silent_read_failure_never_rolls_back(env):
     check(dos.handle is None, "FILE_INFO failure left the file open")
 
 
+def case_close_and_reread_failures(env):
+    older, newer = st(5, "old.example"), st(6, "old.example", "new.example")
+    # a close that fails after a good read: the slot is IO, not used
+    for bad, files in ((B, {A: older, B: newer}), (A, {A: newer, B: older})):
+        dos = Dos(files)
+        dos.close_error_on = bad
+        m = env.machine(dos)
+        c, a = m.load("new.example")
+        check(c and m.state[1] == ts.R_IO and m.state[4][bad == B] == ts.R_IO,
+              f"failed close of {bad[-1]}: {m.state}")
+    # A wins and is read a second time (TS_BUF holds B): that read is checked
+    dos = Dos({A: newer, B: older})
+    dos.corrupt_read_open = (A, 2)
+    m = env.machine(dos)
+    c, a = m.load("new.example")
+    check(dos.read_opens.get(A) == 2, f"slot A not read twice: {dos.read_opens}")
+    check(c and a == ts.ST_FAIL and m.state[1] == ts.R_CHANGED,
+          f"failed re-read of slot A: {m.state}")
+    check(m.lookup() is None, "failed re-read of slot A: lookup answered")
+    # a multi-part file failing at and around the 512 B part boundaries
+    big = ts.encode(6, [rec(f"h{i}.example") for i in range(32)])
+    old = st(5, "h0.example")
+    for got in (512, 513, 1024, 1536, len(big) - 1):
+        dos = Dos({A: old, B: big})
+        dos.read_error_on = (B, got)
+        m = env.machine(dos)
+        c, a = m.load("h0.example")
+        check(c and m.state[1] == ts.R_IO, f"silent read failure after {got} B: {m.state}")
+
+
 def case_stale_status_force(env):
     # uci_check_err arms a one-shot "keep the next status line whatever it
     # says"; a rejected push has an empty status queue, which leaves it
@@ -1025,7 +1065,8 @@ CASES = [case_empty, case_default_path, case_missing_folder, case_save_roundtrip
          case_newer_and_wrap, case_fail_closed, case_torn_slot_falls_back,
          case_other_slot_open_failure_fails_closed, case_stage_and_failed_save,
          case_stale_read_back, case_junk_reply_on_open,
-         case_silent_read_failure_never_rolls_back, case_stale_status_force,
+         case_silent_read_failure_never_rolls_back, case_close_and_reread_failures,
+         case_stale_status_force,
          case_torn_save, case_full_store_and_big_image, case_save_refusals,
          case_socket_guard, case_read_cap]
 
