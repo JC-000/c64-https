@@ -235,8 +235,8 @@ def refusals(rig, ip65):
     ref("a third INTEGER inside the SEQUENCE", cv_msg(seq(ri + si + integer(1))))
     ref("trailing byte beyond the signature length", cv_msg(good, extra=b"\0"), 0x22)
     # signature length field / handshake length
-    ref("signature length one more than the SEQUENCE",
-        cv_msg(good, sig_len=len(good) + 1, msg_len=len(good) + 5))
+    m = cv_msg(good, sig_len=len(good) + 1, msg_len=len(good) + 5)
+    ref("signature length one more than the SEQUENCE", m, rec_len=len(m) + 1)
     ref("signature length one less than the SEQUENCE",
         cv_msg(good, sig_len=len(good) - 1, msg_len=len(good) + 3))
     ref("signature length +1, message length honest",

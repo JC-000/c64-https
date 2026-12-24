@@ -446,6 +446,4 @@ ecdsa_pubkey_y: .res 32         ; public key Q.y          (BE, struct +128)
 
 ; --- DER parsing temporaries ---
 .export ev_der_int_len
-.export ev_der_copy_cnt
 ev_der_int_len: .res 1          ; current INTEGER length
-ev_der_copy_cnt: .res 1         ; copy counter
