@@ -1811,16 +1811,24 @@ def test_other_command_line_variables_still_reach_a_submake():
             "origins = dict(a.split('=', 1) for a in sys.argv[1:])\n"
             "print(json.dumps([origins, {k: os.environ.get(k) for k in origins},"
             " os.environ.get('MAKEFLAGS', '')]))\n")
+        farm.path("ref.mk").write_text("probe_top:\n\t@$(MAKE) -f sub.mk\n")
         flags = [f"{k}={v}" for k, v in PROPAGATED.items()]
         flags += ["X_SIMPLE:=s t", "HTTPS_HOST=h.invalid",
                   "HTTPS_PATH:=/p q\\ r", "HTTPS_SNI=s.invalid"]
         proc = farm.make("probe_top", *flags, opts=("-f", "probe.mk", "-s",
                          "--no-print-directory"))
+        ref = farm.make("probe_top", *flags, opts=("-f", "ref.mk", "-s",
+                        "--no-print-directory"))
+    reference = json.loads(
+        [ln for ln in ref.stdout.splitlines() if ln.strip()][-2])[1]
+    assert "$" in reference["X_DOLLAR"], "vacuous: no $ left to compare"
     lines = [ln for ln in proc.stdout.splitlines() if ln.strip()]
     origins, env, makeflags = json.loads(lines[-2])
     for name, value in PROPAGATED.items():
         assert origins[name] == "command line", (
             f"{name} no longer reaches a sub-make: origin {origins[name]!r}")
+        assert env[name] == reference[name], (
+            f"{name}: {env[name]!r} != {reference[name]!r} without the filter")
         if "$" not in value:
             assert env[name] == value, f"{name}: {env[name]!r} != {value!r}"
     assert origins["X_SIMPLE"] == "command line" and env["X_SIMPLE"] == "s t"
@@ -1851,6 +1859,59 @@ def test_packaging_goals_refuse_a_target_string():
             proc = farm.make(goal, dry_run=True, check=False)
             assert proc.returncode == 0, f"{goal} with nothing set:\n{proc.stdout}"
     assert not bad, "PACKAGING ACCEPTED A TARGET STRING:\n" + "\n".join(bad)
+
+
+def test_env_override_mode_refuses_a_target_string():
+    """Under -e the sub-make filter has no effect on 3.81, so a `$(shell ...)`
+    in a target string ran in the sibling builds. -e plus a target string is
+    refused by name on every route, before anything is run or built."""
+    _require_toolchain()
+    bad = []
+    hostile = "/$(shell touch PWN)"
+    makeflags = {"MAKEFLAGS": "e -- {}=/$$(shell\\ touch\\ PWN)"}
+    with PrivateLibsFarm() as farm:
+        for var in ("HTTPS_HOST", "HTTPS_PATH", "HTTPS_SNI"):
+            routes = (
+                ("-e, command line", ("-e",), [f"{var}={hostile}"], None),
+                ("-e, environment", ("-e",), [], {var: hostile}),
+                ("MAKEFLAGS=e in environment", (), [],
+                 {k: v.format(var) for k, v in makeflags.items()}),
+                ("-e, plain value", ("-e",), [f"{var}=x"], None),
+            )
+            for name, opts, flags, env in routes:
+                shutil.rmtree(farm.path("build"), ignore_errors=True)
+                proc = farm.make(*UCI, *flags, opts=opts, env=env, check=False)
+                what = f"{var} via {name}"
+                if proc.returncode == 0:
+                    bad.append(f"{what}: accepted (exit 0)")
+                elif not (f"*** {var} " in proc.stdout
+                          and "-e cannot be combined" in proc.stdout):
+                    bad.append(f"{what}: failed, but not by this refusal:\n"
+                               f"{proc.stdout[-300:]}")
+                for marker in farm.dir.rglob("PWN"):
+                    bad.append(f"{what}: make RAN the value, in "
+                               f"{marker.parent.relative_to(farm.dir)}")
+                    marker.unlink()
+                if farm.exists(PRG):
+                    bad.append(f"{what}: left a PRG")
+        # A hand-set MFLAGS hides -e from the guard; the #174 refusal of that
+        # assignment must still stop the build before the value is used.
+        shutil.rmtree(farm.path("build"), ignore_errors=True)
+        proc = farm.make(*UCI, "MFLAGS=", f"HTTPS_PATH={hostile}",
+                         opts=("-e",), check=False)
+        assert proc.returncode != 0 and not farm.exists(PRG), proc.stdout
+        assert not list(farm.dir.rglob("PWN")), "make ran the value"
+    assert not bad, "-e WITH A TARGET STRING:\n" + "\n".join(bad)
+
+
+def test_env_override_mode_without_a_target_string_is_unchanged():
+    _require_toolchain()
+    oracle = _clean_build_sha(*UCI)
+    with Farm() as farm:
+        farm.make(*UCI, opts=("-e",))
+        assert farm.sha() == oracle
+        # an option argument containing an `e` is not -e
+        farm.make(*UCI, "HTTPS_PATH=/x", opts=("-I", "include"))
 
 
 def test_hand_set_makeoverrides_is_refused():
