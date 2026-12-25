@@ -166,7 +166,7 @@ MUTANTS = {
 def suite(root, only, product):
     env = MD.suite_env(dict(os.environ), product)
     env["P384_TEST_BUILD_DIR"] = str(root / "build")
-    env.setdefault("P384_BUILD_DATE", "20260101")
+    env["P384_BUILD_DATE"] = "20260101"       # the suite accepts no other (D.BUILD_DATE)
     env.setdefault("P384_FAST_TIMEOUT", "300")
     try:
         r = subprocess.run([sys.executable, str(REPO / "tools/test_p384_policy.py"), "--product", product,
