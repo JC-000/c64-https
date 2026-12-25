@@ -50,10 +50,6 @@ HANDSHAKE = ["tools/test_tls_handshake.py"]
 PQKEM = ["tools/test_pq_kem.py", "zero"]
 
 
-def prg_sha():
-    return hashlib.sha256((REPO / "build" / "c64-https.prg").read_bytes()).hexdigest()
-
-
 def nop(n):
     return "        nop\n" * n
 
@@ -223,6 +219,10 @@ def build(args):
     return r.returncode, r.stdout + r.stderr
 
 
+def prg_sha():
+    return hashlib.sha256((REPO / "build" / "c64-https.prg").read_bytes()).hexdigest()
+
+
 def _term(signum, frame):
     # SIGTERM must unwind through the finally blocks that restore the source
     raise SystemExit(128 + signum)
@@ -254,8 +254,15 @@ def main():
         return 2
     signal.signal(signal.SIGTERM, _term)
     results = []
-    baseline = {}       # build args -> unmutated PRG sha256
+    base = {}
     try:
+        for bargs in sorted({tuple(m[5]) for m in want}):
+            rc, out = build(list(bargs))
+            if rc:
+                print(out[-2000:])
+                return 2
+            base[bargs] = prg_sha()
+            print(f"baseline {' '.join(bargs) or 'ip65'}: PRG sha256 {base[bargs]}", flush=True)
         if "--no-control" not in flags:
             seen = set()
             for m in want:
@@ -267,7 +274,6 @@ def main():
                 if rc:
                     print(out[-2000:])
                     return 2
-                baseline[tuple(m[5])] = prg_sha()
                 crc, cout = run(m[6])
                 print(f"control {' '.join(m[5]) or 'ip65'} / {' '.join(m[6])}: rc={crc}", flush=True)
                 if crc:
@@ -287,18 +293,18 @@ def main():
                 if rc:
                     verdict = "BUILD-FAIL"
                     print(out[-600:])
-                elif prg_sha() == baseline.get(tuple(bargs)):
-                    verdict = "NOT-A-MUTANT (PRG sha256 equals the control's)"
                 else:
-                    print(f"{mid} PRG sha256 {prg_sha()[:16]} (control "
-                          f"{baseline.get(tuple(bargs), 'not built')[:16]})")
+                    sha = prg_sha()
+                    print(f"{mid} PRG sha256 {sha}", flush=True)
                     try:
                         rc, out = run(suite)
                     except subprocess.TimeoutExpired:
                         rc, out = None, ""
                     fails = [ln.strip() for ln in out.splitlines() if "FAIL" in ln]
                     hit = [ln for ln in fails if marker in ln]
-                    if rc is None:
+                    if sha == base[tuple(bargs)]:
+                        verdict = "NO-OP (PRG equals the baseline; NOT a kill)"
+                    elif rc is None:
                         verdict = "HUNG (suite bound exceeded; NOT a kill)"
                     elif rc == 0:
                         verdict = "SURVIVED"
@@ -313,7 +319,13 @@ def main():
             results.append((mid, what, verdict))
     finally:
         # never leave build/ holding a mutant PRG (interrupt, hang, SIGTERM)
-        build(want[-1][5])
+        for bargs, sha in base.items():
+            rc, _ = build(list(bargs))
+            same = not rc and prg_sha() == sha
+            print(f"restored {' '.join(bargs) or 'ip65'}: PRG "
+                  f"{'== baseline' if same else 'DIFFERS FROM BASELINE'}", flush=True)
+            if not same:
+                results.append(("RESTORE", " ".join(bargs), "restored PRG differs"))
     bad = [r for r in results if not r[2].startswith("KILLED")]
     print(f"\n{len(results) - len(bad)}/{len(results)} mutants killed")
     for r in bad:
