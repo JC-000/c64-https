@@ -96,7 +96,7 @@ from test_uci_timeout_recovery import (                   # noqa: E402
 
 OPT_OUT_ENV = "C64_UCI_TESTS_OPTIONAL"
 from _skip_policy import require, verdict  # noqa: E402
-CERTIFIES = "#230(a) / #221 / #243 / net_poll EOF"
+CERTIFIES = "#230(a) / #221 / #243 / net_poll EOF / net error paths"
 
 UCI_STAT_ABORT_PENDING = 0x04
 
@@ -127,6 +127,7 @@ ABORT_LATENCY = 4
 
 LABELS_NEEDED = ("net_init", "net_tcp_connect", "net_tcp_close", "net_poll",
                  "net_tcp_send", "net_send_len", "net_recv_byte",
+                 "net_dhcp_acquire",
                  "tcp_recv_buf", "uci_status_buf",
                  "tcp_recv_head", "tcp_recv_tail",
                  "uci_host_buf", "uci_socket_id", "net_last_error",
@@ -863,6 +864,302 @@ def test_send_error_is_not_a_length():
         % (carry, _err(mem, labels), len(writes))))
 
 
+# ---------------------------------------------------------------------------
+# (c) audit batch 6: net error paths
+# ---------------------------------------------------------------------------
+
+UCI_ERR_CONNECT_FAIL = 0x84
+UCI_ERR_SEND_FAIL = 0x85
+UCI_ERR_BAD_READ_HDR = 0x8B
+CMD_SOCKET_READ = 0x10
+CMD_GET_IPADDR = 0x05
+SEND_AT = 0x0400
+LATE = (b"\x00\x00", OK)        # an earlier command's reply, landing late
+
+
+def _connected(replies, **kw):
+    """A machine with socket 1 open and nothing in the interface."""
+    uci = AbortModel(replies, **kw)
+    cpu, mem, labels = _require(uci)
+    mem.write(labels["uci_socket_id"], 1)
+    mem.write(labels["net_tcp_state"], NET_TCP_CONNECTED)
+    return uci, cpu, mem, labels
+
+
+def _set_word(mem, addr, value):
+    mem.write(addr, value & 0xFF)
+    mem.write(addr + 1, value >> 8)
+
+
+def _word(mem, addr):
+    return mem.read(addr) | mem.read(addr + 1) << 8
+
+
+def _send_bytes(cpu, mem, labels, length):
+    for i in range(length):
+        mem.write(SEND_AT + i, i & 0xFF)
+    _set_word(mem, labels["net_send_len"], length)
+    cpu.a, cpu.x = SEND_AT & 0xFF, SEND_AT >> 8
+    return cpu.call(labels["net_tcp_send"], budget=20_000_000)
+
+
+def _writes(uci):
+    return [b for b, _ in uci.parsed
+            if b[1:2] == bytes([CMD_SOCKET_WRITE])]
+
+
+def test_poll_waits_out_a_pending_abort():
+    """C09-6: an ABORT still pending at net_poll entry. CMD_BUSY is clear,
+    so the old entry wait passed and the command was rewound under the
+    reset. The entry wait must include ABORT_PENDING."""
+    uci, cpu, mem, labels = _connected([(b"\x03\x00abc", OK)])
+    uci.abort_pending = True
+    uci._enqueue("abort", 6)
+    cpu.call(labels["net_poll"], budget=8_000_000)
+    want = [bytes([TARGET_NETWORK, CMD_SOCKET_READ, 1, 0x00, 0x02])]
+    base._check([b for b, _ in uci.parsed] == want, (
+        "C09-6: net_poll with an abort pending: the firmware parsed %r, "
+        "expected the whole SOCKET_READ %r" % (uci.parsed, want)))
+    base._check(_err(mem, labels) == 0
+                and _state(mem, labels) == NET_TCP_CONNECTED, (
+        "C09-6: net_last_error=$%02X net_tcp_state=$%02X"
+        % (_err(mem, labels), _state(mem, labels))))
+
+
+def test_rejected_connect_does_not_prefix_the_next_command():
+    """F03-1 / C09-9: a rejected PUSH leaves the command's bytes in the
+    FPGA buffer; only the reset rewinds it. The exit must abort, and must
+    store CONNECT_FAIL."""
+    uci = AbortModel([CONNECT_OK])
+    uci.late_reply = LATE
+    cpu, mem, labels = _require(uci)
+    mem.write(labels["net_tcp_state"], NET_TCP_CLOSED)
+    carry = _connect(cpu, labels)
+    base._check(uci.pushes_rejected == 1 and not uci.parsed,
+                "premise: the TCP_CONNECT push was not rejected")
+    base._check(carry is True and _err(mem, labels) == UCI_ERR_CONNECT_FAIL, (
+        "rejected connect: C=%d, net_last_error=$%02X, expected C=1 $84"
+        % (carry, _err(mem, labels))))
+    base._check(_state(mem, labels) == NET_TCP_CONNECT_FAIL, (
+        "C09-9: rejected connect left net_tcp_state=$%02X, expected $03"
+        % _state(mem, labels)))
+    _assert_connected(cpu, mem, uci, labels,
+                      "F03-1: connect after a rejected connect push")
+
+
+def _assert_close_is_whole(cpu, uci, labels, what):
+    before = len(uci.parsed)
+    _close(cpu, labels)
+    seen = uci.parsed[before:]
+    base._check(seen == [(CLOSE_BYTES, "ok")], (
+        "F03-1: close after %s: the firmware parsed %r, expected [%r]"
+        % (what, seen, CLOSE_BYTES)))
+
+
+def test_rejected_send_does_not_prefix_the_close():
+    uci, cpu, mem, labels = _connected([(b"", OK)])
+    uci.late_reply = LATE
+    carry = _send_bytes(cpu, mem, labels, 4)
+    base._check(uci.pushes_rejected == 1,
+                "premise: the SOCKET_WRITE push was not rejected")
+    base._check(carry is True and _err(mem, labels) == UCI_ERR_SEND_FAIL, (
+        "rejected send: C=%d, net_last_error=$%02X, expected C=1 $85"
+        % (carry, _err(mem, labels))))
+    _assert_close_is_whole(cpu, uci, labels, "a rejected send")
+
+
+def test_rejected_poll_does_not_prefix_the_close():
+    uci, cpu, mem, labels = _connected([(b"", OK)])
+    uci.late_reply = LATE
+    cpu.call(labels["net_poll"], budget=8_000_000)
+    base._check(uci.pushes_rejected == 1,
+                "premise: the SOCKET_READ push was not rejected")
+    base._check(_err(mem, labels) == UCI_ERR_READ_FAIL
+                and _state(mem, labels) == NET_TCP_ERROR, (
+        "rejected poll: net_last_error=$%02X net_tcp_state=$%02X, expected "
+        "$86 ERROR" % (_err(mem, labels), _state(mem, labels))))
+    _assert_close_is_whole(cpu, uci, labels, "a rejected poll")
+
+
+def test_rejected_close_is_reported_and_leaves_no_bytes():
+    """F03-1, fourth site: a rejected SOCKET_CLOSE did not close anything."""
+    uci, cpu, mem, labels = _connected([CONNECT_OK])
+    uci.late_reply = LATE
+    carry = _close(cpu, labels)
+    base._check(uci.pushes_rejected == 1 and not uci.parsed,
+                "premise: the SOCKET_CLOSE push was not rejected")
+    base._check(carry is True, "F03-1: a rejected SOCKET_CLOSE returned C=0")
+    base._check(_state(mem, labels) == NET_TCP_CLOSED,
+                "net_tcp_state=$%02X after the close" % _state(mem, labels))
+    _assert_connected(cpu, mem, uci, labels,
+                      "F03-1: connect after a rejected close push")
+
+
+def test_rejected_dhcp_probe_does_not_prefix_the_next_probe():
+    lease = bytes([10, 0, 0, 9]) + bytes(8)
+    uci = AbortModel([(lease, OK)])
+    uci.late_reply = LATE
+    cpu, mem, labels = _require(uci)
+    carry = cpu.call(labels["net_dhcp_acquire"], budget=20_000_000)
+    base._check(uci.pushes_rejected == 1,
+                "premise: the first GET_IPADDR push was not rejected")
+    want = [bytes([TARGET_NETWORK, CMD_GET_IPADDR, 1])]
+    base._check([b for b, _ in uci.parsed] == want, (
+        "F03-1: after a rejected probe the firmware parsed %r, expected %r"
+        % (uci.parsed, want)))
+    base._check(carry is False, "the lease on interface 1 was not acquired")
+
+
+def test_connect_drain_timeout_closes_the_socket():
+    """C09-3: the socket id was read, then the data phase never ended. The
+    firmware holds an open socket that no caller will close."""
+    uci = AbortModel([(ENDLESS, OK), (b"", OK), CONNECT_OK])
+    cpu, mem, labels = _require(uci)
+    carry = _connect(cpu, labels)
+    closes = [b for b, _ in uci.parsed if b[1] == CMD_SOCKET_CLOSE]
+    base._check(closes == [bytes([TARGET_NETWORK, CMD_SOCKET_CLOSE, 0x5A])], (
+        "C09-3: connect drain timeout: SOCKET_CLOSE commands %r, expected "
+        "one for socket $5A" % closes))
+    _after_bail(cpu, mem, uci, labels, carry,
+                "C09-3: connect drain timeout with a socket id",
+                NET_TCP_CONNECT_FAIL)
+
+
+def test_connect_drain_timeout_without_an_id_closes_nothing():
+    """Control: no socket id was read, so there is nothing to close (and
+    id 0 must never be closed)."""
+    uci = AbortModel([(b"", _Endless()), CONNECT_OK])
+    cpu, mem, labels = _require(uci)
+    carry = _connect(cpu, labels)
+    closes = [b for b, _ in uci.parsed if b[1] == CMD_SOCKET_CLOSE]
+    base._check(closes == [], "connect without an id sent %r" % closes)
+    _after_bail(cpu, mem, uci, labels, carry,
+                "connect drain timeout without a socket id",
+                NET_TCP_CONNECT_FAIL)
+
+
+class _Endless(bytes):
+    """A status queue that never runs dry (the model's len() test)."""
+    def __len__(self):
+        return 1 << 30
+
+    def __getitem__(self, index):
+        return 0x30
+
+    def __bytes__(self):
+        return self
+
+
+def test_send_zero_written_is_a_failed_send():
+    """C09-4: nothing was sent, so C=0 is a false success."""
+    uci, cpu, mem, labels = _connected([(b"\x00\x00", OK)] * 3)
+    carry = _send_bytes(cpu, mem, labels, 4)
+    base._check(carry is True and _err(mem, labels) == UCI_ERR_SHORT_WRITE
+                and len(_writes(uci)) == 1, (
+        "C09-4: zero written: C=%d, net_last_error=$%02X after %d write(s); "
+        "expected C=1 $87 after one"
+        % (carry, _err(mem, labels), len(_writes(uci)))))
+
+
+def _count(n):
+    return (bytes([n & 0xFF, n >> 8]), OK)
+
+
+def test_send_count_above_the_chunk_is_a_failed_send():
+    """C09-5: a count above the chunk underflows the remaining count and
+    the loop sends RAM past the buffer. Both bytes of the chunk matter."""
+    for length, counts in ((4, [5]), (4, [0x20]), (300, [301]),
+                           (300, [556]), (1000, [801]), (1000, [1000]),
+                           (1000, [800, 201]), (800, [801])):
+        uci, cpu, mem, labels = _connected([_count(n) for n in counts])
+        carry = _send_bytes(cpu, mem, labels, length)
+        base._check(carry is True and _err(mem, labels) == UCI_ERR_SHORT_WRITE
+                    and len(_writes(uci)) == len(counts), (
+            "C09-5: %d bytes, written %r: C=%d, net_last_error=$%02X after "
+            "%d write(s); expected C=1 $87 after %d"
+            % (length, counts, carry, _err(mem, labels), len(_writes(uci)),
+               len(counts))))
+
+
+def test_send_counts_up_to_the_chunk_are_accepted():
+    """Control for the bound: exact and partial counts still send it all."""
+    for length, counts in ((4, [4]), (4, [1, 3]), (256, [256]),
+                           (300, [300]), (300, [255, 45]), (800, [800]),
+                           (1000, [800, 200]), (1000, [300, 700]),
+                           (1700, [800, 800, 100])):
+        uci, cpu, mem, labels = _connected([_count(n) for n in counts])
+        carry = _send_bytes(cpu, mem, labels, length)
+        sent = b""
+        for buf, n in zip(_writes(uci), counts):
+            sent += buf[3:3 + n]
+        base._check(carry is False and _err(mem, labels) == 0
+                    and len(_writes(uci)) == len(counts)
+                    and sent == bytes(i & 0xFF for i in range(length)), (
+            "%d bytes, written %r: C=%d, net_last_error=$%02X, %d write(s), "
+            "%d bytes accepted" % (length, counts, carry, _err(mem, labels),
+                                   len(_writes(uci)), len(sent))))
+
+
+def test_send_long_write_reply_is_a_failed_send():
+    """F03-2: a reply longer than the 2-byte count is not a count."""
+    uci, cpu, mem, labels = _connected([(b"\x04\x00\x99", OK)])
+    carry = _send_bytes(cpu, mem, labels, 4)
+    base._check(carry is True and _err(mem, labels) == UCI_ERR_SHORT_WRITE, (
+        "F03-2: a 3-byte reply: C=%d, net_last_error=$%02X, expected C=1 $87"
+        % (carry, _err(mem, labels))))
+
+
+def test_poll_request_is_clamped_to_ring_free_space():
+    """T06-1: maxlen = min((head - tail - 1) & $0FFF, 512), and no command
+    at all when nothing fits. A larger request makes the copy drop bytes
+    the firmware counts as delivered (the wikipedia stall)."""
+    for head, tail, want in (
+            (0, 0, 512), (0x0800, 0x0800, 512), (0x0123, 0x0123, 512),
+            (0x0201, 0x0000, 512), (0x0202, 0x0000, 512),
+            (0x0200, 0x0000, 511), (0x0100, 0x0F00, 511),
+            (0x0000, 0x0F00, 255), (0x0000, 0x0E00, 511),
+            (0x0000, 0x0DFF, 512), (0x0005, 0x0003, 1),
+            (0x0000, 0x0FFE, 1),
+            (0x0000, 0x0FFF, None), (0x0400, 0x03FF, None)):
+        uci, cpu, mem, labels = _connected([(b"\xff\xff", b"02,NO DATA: 11")])
+        _set_word(mem, labels["tcp_recv_head"], head)
+        _set_word(mem, labels["tcp_recv_tail"], tail)
+        cpu.call(labels["net_poll"], budget=8_000_000)
+        got = [b for b, _ in uci.parsed]
+        expect = [] if want is None else [bytes(
+            [TARGET_NETWORK, CMD_SOCKET_READ, 1, want & 0xFF, want >> 8])]
+        base._check(got == expect, (
+            "T06-1: head=$%04X tail=$%04X: the firmware parsed %r, expected "
+            "%r" % (head, tail, got, expect)))
+
+
+def test_poll_header_above_the_request():
+    """T06-2: a header above the request copies only the request and leaves
+    $8B; $FFFF is the idle sentinel and leaves nothing."""
+    for header, err in ((513, UCI_ERR_BAD_READ_HDR),
+                        (600, UCI_ERR_BAD_READ_HDR),
+                        (0x8000, UCI_ERR_BAD_READ_HDR),
+                        (0xFFFE, UCI_ERR_BAD_READ_HDR),
+                        (0xFEFF, UCI_ERR_BAD_READ_HDR),
+                        (0x00FF + 0x0200, UCI_ERR_BAD_READ_HDR),
+                        (0xFF00, UCI_ERR_BAD_READ_HDR),
+                        (0xFFFF, 0)):
+        data = b"" if header == 0xFFFF else bytes(520)
+        status = b"02,NO DATA: 11" if header == 0xFFFF else OK
+        uci, cpu, mem, labels = _connected(
+            [(bytes([header & 0xFF, header >> 8]) + data, status)])
+        cpu.call(labels["net_poll"], budget=8_000_000)
+        tail = _word(mem, labels["tcp_recv_tail"])
+        want_tail = 0 if header == 0xFFFF else 512
+        base._check(_err(mem, labels) == err, (
+            "T06-2: header $%04X on a 512-byte request: net_last_error=$%02X,"
+            " expected $%02X" % (header, _err(mem, labels), err)))
+        base._check(tail == want_tail
+                    and _state(mem, labels) == NET_TCP_CONNECTED, (
+            "header $%04X: ring tail=%d state=$%02X, expected %d CONNECTED"
+            % (header, tail, _state(mem, labels), want_tail)))
+
+
 TESTS = (
     test_prompt_abort_control,
     test_connect_after_a_delayed_abort,
@@ -889,6 +1186,20 @@ TESTS = (
     test_poll_data_keeps_the_socket,
     test_eof_keeps_the_bytes_already_in_the_ring,
     test_send_error_is_not_a_length,
+    test_poll_waits_out_a_pending_abort,
+    test_rejected_connect_does_not_prefix_the_next_command,
+    test_rejected_send_does_not_prefix_the_close,
+    test_rejected_poll_does_not_prefix_the_close,
+    test_rejected_close_is_reported_and_leaves_no_bytes,
+    test_rejected_dhcp_probe_does_not_prefix_the_next_probe,
+    test_connect_drain_timeout_closes_the_socket,
+    test_connect_drain_timeout_without_an_id_closes_nothing,
+    test_send_zero_written_is_a_failed_send,
+    test_send_count_above_the_chunk_is_a_failed_send,
+    test_send_counts_up_to_the_chunk_are_accepted,
+    test_send_long_write_reply_is_a_failed_send,
+    test_poll_request_is_clamped_to_ring_free_space,
+    test_poll_header_above_the_request,
 )
 
 

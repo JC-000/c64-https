@@ -257,13 +257,11 @@ net_poll:
         sta net_last_error
         lda #NET_TCP_ERROR
         sta net_tcp_state
-        jsr uci_drain_resp
-        bcs @pe_drain_to            ; drain wedged — tcp_state already ERROR
+        ; The rejected command's bytes are still in the FPGA's buffer and
+        ; only the reset rewinds it: DATA_ACC here would leave them in front
+        ; of the next command. Keep the status line, then abort.
         jsr uci_drain_status
-        bcs @pe_drain_to
-        jsr uci_ack
-@pe_drain_to:
-        rts
+        jmp uci_txn_bail
 
 @no_err:
         ; First two bytes are actual_len (LE).  Read them into scratch.
@@ -568,11 +566,9 @@ net_dhcp_acquire:
         ; header.
         lda #UCI_ERR_CMD_FAILED
         sta net_last_error
-        jsr uci_drain_resp
-        bcs @dhcp_wait_to
         jsr uci_drain_status
+        jsr uci_abort               ; not DATA_ACC: rewind the command buffer
         bcs @dhcp_wait_to
-        jsr uci_ack
         jmp @advance
 
 @dhcp_wait_to:
@@ -720,13 +716,8 @@ net_tcp_connect:
 
         lda #UCI_ERR_CONNECT_FAIL
         sta net_last_error
-        jsr uci_drain_resp
-        bcs @tc_bail                ; drain wedged — abort, C=1 (#221)
-        jsr uci_drain_status
-        bcs @tc_bail
-        jsr uci_ack
-        sec
-        rts
+        jsr uci_drain_status        ; keep the line; the abort rewinds the
+        jmp @tc_fail_bail           ; command buffer, which DATA_ACC does not
 
 ; Timeout exits (#221). Each is a bounded wait that expired mid-transaction
 ; with net_last_error = $89 already set; uci_txn_bail aborts the transaction
@@ -734,7 +725,6 @@ net_tcp_connect:
 @tc_fail_bail:
         lda #NET_TCP_CONNECT_FAIL
         sta net_tcp_state
-@tc_bail:
         jmp uci_txn_bail
 
 @tc_no_err:
@@ -899,13 +889,7 @@ net_tcp_send:
 
         lda #UCI_ERR_SEND_FAIL
         sta net_last_error
-        jsr uci_drain_resp
-        bcs @sb_bail            ; drain wedged — preserve the C=1 exit
-        jsr uci_drain_status
-        bcs @sb_bail
-        jsr uci_ack
-        sec
-        rts
+        jsr uci_drain_status    ; keep the line, then abort: see net_poll
 
 @sb_bail:
         jmp uci_txn_bail            ; abort the transaction, C=1 (#194)
@@ -1078,7 +1062,8 @@ uci_txn_bail:
 ; net_tcp_close — CMD_SOCKET_CLOSE on the open socket. Best-effort; the
 ; UCI error bit is drained but not surfaced, and net_tcp_state is always
 ; forced back to NET_TCP_CLOSED. C=0 closed; C=1 a bounded wait expired
-; (net_last_error = $89) and the firmware socket may still be live.
+; (net_last_error = $89) or the CLOSE push was rejected, and the firmware
+; socket may still be live.
 ;
 ; The entry wait retries once (#243). Not idle within 5 s is typically a
 ; net_poll bail that left a reply open; returning there, as #221 did, left
@@ -1115,7 +1100,8 @@ net_tcp_close:
         jsr uci_push_wait
         ; FPGA wedged on close — skip the drains and abort (#221).
         bcs @cl_bail
-        jsr uci_check_err       ; clear latched error if any
+        jsr uci_check_err
+        bcs @cl_bail                ; rejected: not closed; rewind the buffer
         jsr uci_drain_resp
         bcs @cl_bail                ; drain wedged — abort (#221)
         jsr uci_drain_status
