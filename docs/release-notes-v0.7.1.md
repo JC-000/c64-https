@@ -145,7 +145,11 @@ a hardware result for the v0.7.1 images.
 Run on this release's sources; `run_all_tests.py` builds each backend with bare
 `make` (the REU profile), not with the shipped products' arguments.
 
-@@SUITES@@
+| suite | result |
+|---|---|
+| bare `pytest` | 594 passed |
+| `run_all_tests.py`, `BACKEND=uci` | 800/800; `net` and `ip65_exports` skipped |
+| `run_all_tests.py`, ip65 | 812/812; `hs_sequence` skipped |
 
 ### Hardware and emulator runs made while the changes were reviewed
 
