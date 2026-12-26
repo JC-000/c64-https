@@ -502,24 +502,31 @@ def test_connect_push_wait_bail():
 
 
 def test_connect_error_path_drain_bail():
-    """@tc_err: the push is rejected (ERROR), then the drain of the late
-    reply that caused it never finishes."""
+    """The push is rejected (ERROR) and the late reply that caused it never
+    ends. The exit aborts without reading that reply (F03-1), so it reports
+    $84, not a drain's $89, and the interface is clean at once."""
     uci = AbortModel([CONNECT_OK])
     uci.late_reply = (ENDLESS, b"")
     cpu, mem, labels = _require(uci)
     carry = _connect(cpu, labels)
     base._check(uci.pushes_rejected == 1 and not uci.parsed, (
         "the TCP_CONNECT push was not rejected (%d rejections, parsed %r): "
-        "this test no longer reaches @tc_err" % (uci.pushes_rejected,
+        "this test no longer reaches the rejected exit" % (uci.pushes_rejected,
                                                  uci.parsed)))
-    _after_bail(cpu, mem, uci, labels, carry,
-                "net_tcp_connect's error-path drain bail (@tc_err)", None)
+    base._check(carry is True and _err(mem, labels) == UCI_ERR_CONNECT_FAIL
+                and _state(mem, labels) == NET_TCP_CONNECT_FAIL, (
+        "rejected connect over an endless reply: C=%d, net_last_error=$%02X, "
+        "net_tcp_state=$%02X; expected C=1 $84 CONNECT_FAIL"
+        % (carry, _err(mem, labels), _state(mem, labels))))
+    base._check(uci.abort_writes == 1, "expected one ABORT")
+    _assert_connected(cpu, mem, uci, labels,
+                      "connect after the rejected connect")
 
 
 def test_connect_ok_path_drain_bail():
     """@tc_ok: a good reply whose data never ends."""
-    uci = AbortModel([(ENDLESS, OK), CONNECT_OK])
-    cpu, mem, labels = _require(uci)
+    uci = AbortModel([(ENDLESS, OK), (b"", OK), CONNECT_OK])
+    cpu, mem, labels = _require(uci)         # (b"", OK): the C09-3 close
     carry = _connect(cpu, labels)
     _after_bail(cpu, mem, uci, labels, carry,
                 "net_tcp_connect's success-path drain bail (@tc_ok)",
