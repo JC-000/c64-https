@@ -1,6 +1,7 @@
 ; tools/p384_driver_test/policystub.s -- TEST ONLY: the policy suite's stand-in for
 ; uci_dos.s (dos_open / dos_close / dos_seek / dos_read / dos_write /
-; dos_gettime). Smaller than dosstub.s (no fault injection: the policy suite
+; dos_gettime; dos_info is a CLC:RTS, a store open having put the file's size
+; where the FILE_INFO reply would land, $C900 = TS_BUF + TS_INFO_OFF). Smaller than dosstub.s (no fault injection: the policy suite
 ; breaks the verifier file by serving different bytes) and it also serves the
 ; trust store: letter L of TRUSTED-HOSTS.L lives in REU bank 7 at $1000 *
 ; (L - 'A'), its length in st_slen[2 * (L - 'A')] (letters A and B only; 0 =
@@ -68,7 +69,9 @@ s_open:
         sec                     ; a store file: letter A or B
         sbc #'A'
         cmp #2
-        bcs @absent
+        bcc :+
+        jmp @absent
+:
         asl
         sta widx
         tax
@@ -94,8 +97,10 @@ s_open:
 @opened:
         lda st_slen,x
         sta flen
+        sta $C900               ; FILE_INFO's size, low two bytes
         lda st_slen+1,x
         sta flen+1
+        sta $C901
 @ok:    lda #1
         sta st_open
         lda #0

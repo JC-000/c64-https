@@ -149,6 +149,12 @@ class Dos:
         self.extra_bytes = 0                # misbehave: send more than asked
         self.open_error = {}                # path -> status text for a READ open
         self.stale_next_read_of = None      # path: serve its pre-write content
+        self.info_error = None              # status text for FILE_INFO
+        self.close_error_on = None          # path: its next close reports a failure
+        self.corrupt_read_open = None       # (path, n): the nth read open reads back bad
+        self.read_opens = {}
+        self.after_ack = None               # hook(op): a command just ended
+        self.last_op = None
         self.junk_on_open = 0               # misbehave: data bytes on OPEN
         self.prev = {}                      # path -> content before its last W|CA
         # observations
@@ -163,6 +169,7 @@ class Dos:
         if len(c) < 2 or c[0] != UCI_TARGET_DOS:
             return b"", b"21,UNKNOWN COMMAND", False
         op = c[1]
+        self.last_op = op
         if op == 0x02:                                  # OPEN_FILE
             mode, name = c[2], c[3:].split(b"\x00")[0].decode("latin1")
             self.log.append(("open", (name, mode)))
@@ -182,6 +189,9 @@ class Dos:
                 self.handle = [name, mode, bytearray(), 0]
             elif name in self.files:
                 data = self.files[name]
+                self.read_opens[name] = self.read_opens.get(name, 0) + 1
+                if self.corrupt_read_open == (name, self.read_opens[name]):
+                    self.corrupt_next_read_of = name
                 if self.stale_next_read_of == name and self.prev.get(name):
                     data = self.prev[name]              # a stale cache hit
                     self.stale_next_read_of = None
@@ -196,10 +206,25 @@ class Dos:
             if path.rsplit("/", 1)[0] not in self.dirs:
                 return b"", b"PATH DOESN'T EXIST", False
             self.dirs.add(path)
+        elif op == 0x07:                                # FILE_INFO
+            # dos.cc: fstat of the open file's path; the reply is size (4,
+            # LE), date, time, ext[3], attrib, then the leaf name
+            self.log.append(("info", self.handle[0] if self.handle else None))
+            if self.handle is None:
+                return b"", b"85,NO FILE OPEN", False
+            if self.info_error:
+                return b"", self.info_error.encode(), False
+            size = len(self.files.get(self.handle[0], b""))
+            leaf = self.handle[0].rsplit("/", 1)[1].encode()
+            resp = struct.pack("<IHH", size, 0, 0) + b"   \x20" + leaf
         elif op == 0x03:                                # CLOSE_FILE
             self.log.append(("close", self.handle[0] if self.handle else None))
             if self.handle is None:
                 return b"", b"84,NO FILE TO CLOSE", False
+            if self.close_error_on == self.handle[0]:
+                self.close_error_on = None
+                self.handle = None
+                return b"", b"DISK ERROR", False
             if self.handle[1] & 0x02:
                 self.files[self.handle[0]] = bytes(self.handle[2])
             self.handle = None
@@ -316,6 +341,8 @@ class Dos:
                 self.fw_wait = 2
             else:
                 self.state = ST_IDLE
+                if self.after_ack:
+                    self.after_ack(self.last_op)
             self.resp = self.stat = b""
             self.rp = self.sp = 0
         if value & ABORT:
@@ -595,7 +622,7 @@ def case_save_roundtrip(env):
     # the read-back: after the last write+close the file was opened again for read
     ops = [x[0] for x in dos.log]
     last_close = len(ops) - 1 - ops[::-1].index("close")
-    check(ops[last_close - 2:last_close + 1] == ["open", "read", "close"],
+    check(ops[last_close - 3:last_close + 1] == ["open", "info", "read", "close"],
           f"no read-back after the write: {ops[-8:]}")
     # a fresh machine loads what was written
     m2 = env.machine(dos)
@@ -656,6 +683,8 @@ def case_fail_closed(env):
         ("tie 0x8000", {A: st(0, "a.example"), B: st(0x8000, "b.example")}, ts.R_TIE),
         ("zero-length", {A: b""}, ts.R_FORMAT),
         ("oversize", {A: ts.encode(1, [rec(f"h{i}") for i in range(32)]) + bytes(40)},
+         ts.R_IO),
+        ("one byte over", {A: ts.encode(1, [rec(f"h{i}") for i in range(32)]) + bytes(1)},
          ts.R_FORMAT),
     ]
     for name, files, reason in cases:
@@ -685,7 +714,7 @@ def case_fail_closed(env):
     dos.read_error_on = (A, 5)                           # stale OK, short read
     m = env.machine(dos)
     c, a = m.load("a.example")
-    check(c and m.state[1] == ts.R_FORMAT and m.state[4][0] == ts.R_FORMAT,
+    check(c and m.state[1] == ts.R_IO and m.state[4][0] == ts.R_IO,
           f"short read with a stale OK: {m.state}")
     check(dos.handle is None, "short read left the file open")
 
@@ -724,6 +753,100 @@ def case_other_slot_open_failure_fails_closed(env):
     for code, text in ((ts.R_DOS, "DISK ERROR"),):
         sel = ts.select(older, code)
         check(sel.state == ts.ST_FAIL and sel.reason == code, "mirror: valid + DOS")
+
+
+def case_silent_read_failure_never_rolls_back(env):
+    # A failed READ_DATA assigns no status line, so it arrives as a short
+    # read with a stale "00,OK" -- the same bytes a torn file gives. Only
+    # the on-disk size (FILE_INFO) tells them apart. The slot that fails may
+    # be the NEWER one: it must be IO (fail closed), never a torn slot.
+    older, newer = st(5, "old.example"), st(6, "old.example", "new.example")
+    for bad, files in ((B, {A: older, B: newer}), (A, {A: newer, B: older})):
+        for got in (0, 5, 16, len(newer) - 1):
+            what = f"silent read failure of newer {bad[-1]} after {got} B"
+            dos = Dos(files)
+            dos.read_error_on = (bad, got)
+            m = env.machine(dos)
+            c, a = m.load("new.example")
+            check(c and a == ts.ST_FAIL and m.state[1] == ts.R_IO
+                  and m.state[4][bad == B] == ts.R_IO, f"{what}: {m.state}")
+            check(m.lookup() is None, f"{what}: lookup after FAIL")
+            check(dos.handle is None, f"{what}: handle left open")
+            m.stage(rec("new.example", SPKI_2).pack())
+            check(m.save() and not dos.write_sizes and dos.files == files,
+                  f"{what}: the store was written")
+    # the older slot failing the same way is fail-closed too (IO on either slot)
+    dos = Dos({A: older, B: newer})
+    dos.read_error_on = (A, 5)
+    m = env.machine(dos)
+    c, a = m.load("new.example")
+    check(c and m.state[1] == ts.R_IO, f"silent read failure of the older slot: {m.state}")
+    # at the save's re-scan: the load was good, the newer slot then fails
+    dos = Dos({A: older, B: newer})
+    m = env.machine(dos)
+    m.load("new.example")
+    m.stage(rec("new.example", SPKI_2).pack())
+    dos.read_error_on = (B, 5)
+    check(m.save() and m.state[1] == ts.R_CHANGED, f"failed read at the re-scan: {m.state}")
+    check(not dos.write_sizes and dos.files[B] == newer,
+          "a save overwrote the slot it could not read")
+    # no size, no verdict
+    dos = Dos({A: older, B: newer})
+    dos.info_error = "82,FILE NOT FOUND"
+    m = env.machine(dos)
+    c, a = m.load("new.example")
+    check(c and m.state[1] == ts.R_IO and m.state[4] == (ts.R_IO, ts.R_IO),
+          f"FILE_INFO failure: {m.state}")
+    check(dos.handle is None, "FILE_INFO failure left the file open")
+
+
+def case_close_and_reread_failures(env):
+    older, newer = st(5, "old.example"), st(6, "old.example", "new.example")
+    # a close that fails after a good read: the slot is IO, not used
+    for bad, files in ((B, {A: older, B: newer}), (A, {A: newer, B: older})):
+        dos = Dos(files)
+        dos.close_error_on = bad
+        m = env.machine(dos)
+        c, a = m.load("new.example")
+        check(c and m.state[1] == ts.R_IO and m.state[4][bad == B] == ts.R_IO,
+              f"failed close of {bad[-1]}: {m.state}")
+    # A wins and is read a second time (TS_BUF holds B): that read is checked
+    dos = Dos({A: newer, B: older})
+    dos.corrupt_read_open = (A, 2)
+    m = env.machine(dos)
+    c, a = m.load("new.example")
+    check(dos.read_opens.get(A) == 2, f"slot A not read twice: {dos.read_opens}")
+    check(c and a == ts.ST_FAIL and m.state[1] == ts.R_CHANGED,
+          f"failed re-read of slot A: {m.state}")
+    check(m.lookup() is None, "failed re-read of slot A: lookup answered")
+    # a multi-part file failing at and around the 512 B part boundaries
+    big = ts.encode(6, [rec(f"h{i}.example") for i in range(32)])
+    old = st(5, "h0.example")
+    for got in (512, 513, 1024, 1536, len(big) - 1):
+        dos = Dos({A: old, B: big})
+        dos.read_error_on = (B, got)
+        m = env.machine(dos)
+        c, a = m.load("h0.example")
+        check(c and m.state[1] == ts.R_IO, f"silent read failure after {got} B: {m.state}")
+
+
+def case_stale_status_force(env):
+    # uci_check_err arms a one-shot "keep the next status line whatever it
+    # says"; a rejected push has an empty status queue, which leaves it
+    # armed. The next DOS command must not inherit it: its "00,OK" would be
+    # captured and read as a failure. Armed here between two commands of a
+    # load: before the OPEN, the FILE_INFO and the READ in turn.
+    for prev, what in ((0x03, "OPEN"), (0x02, "FILE_INFO"), (0x07, "READ")):
+        dos = Dos({A: st(1, "a.example")})
+        m = env.machine(dos)
+
+        def arm(got, prev=prev, m=m, dos=dos):
+            if got == prev:
+                m.mem.ram[env.labels["uci_status_force"]] = 0xFF
+                dos.after_ack = None
+        dos.after_ack = arm
+        c, a = m.load("a.example")
+        check(not c and a == ts.ST_VALID, f"status force left over at {what}: {m.state}")
 
 
 def case_stage_and_failed_save(env):
@@ -942,6 +1065,8 @@ CASES = [case_empty, case_default_path, case_missing_folder, case_save_roundtrip
          case_newer_and_wrap, case_fail_closed, case_torn_slot_falls_back,
          case_other_slot_open_failure_fails_closed, case_stage_and_failed_save,
          case_stale_read_back, case_junk_reply_on_open,
+         case_silent_read_failure_never_rolls_back, case_close_and_reread_failures,
+         case_stale_status_force,
          case_torn_save, case_full_store_and_big_image, case_save_refusals,
          case_socket_guard, case_read_cap]
 

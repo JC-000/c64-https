@@ -120,10 +120,11 @@ def test_unknown_version_fails_closed_before_the_checksum():
     assert ts.slot_result(bytes(bad)) == ts.R_VERSION
 
 
-def test_oversize_file_is_format_as_on_the_c64():
+def test_oversize_file_fails_as_on_the_c64():
     data = ts.encode(1, [rec(f"h{i}.example") for i in range(32)])
     assert len(data) == ts.FILE_MAX and ts.slot_result(data) == ts.SLOT_OK
-    assert ts.slot_result(data + bytes(100)) == ts.R_FORMAT
+    assert ts.slot_result(data + bytes(1)) == ts.R_FORMAT
+    assert ts.slot_result(data + bytes(100)) == ts.R_IO
 
 
 # --- generation compare -----------------------------------------------------

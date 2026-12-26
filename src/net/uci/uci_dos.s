@@ -9,6 +9,8 @@
 ;   OPEN_FILE   $01 $02 mode name...   FA_READ=$01; FA_WRITE|FA_CREATE_ALWAYS
 ;                                       =$0A empties an existing file
 ;   CLOSE_FILE  $01 $03
+;   FILE_INFO   $01 $07         the open file; reply: size (4 B LE), date,
+;                                       time, ext, attrib, name
 ;   READ_DATA   $01 $04 len_lo len_hi  reply in 512 B parts; state "11" =
 ;                                       another part follows the accept
 ;   WRITE_DATA  $01 $05 x x data...
@@ -25,6 +27,9 @@
 ;   * A handle left open across a C64 reset stays open in the firmware.
 ;     Callers close on every path and close once before their first open.
 ;
+; Every entry that returns C=0 also returns A=0 (the empty status length):
+; trust_store.s leans on it to skip reloading a page-aligned pointer's low byte.
+;
 ; Every wait is a CIA1-TOD-bounded uci_cmd.s primitive (5 s, C=1 and
 ; net_last_error = $89 on expiry). No iteration-counted waits.
 ;
@@ -37,9 +42,9 @@
 .import uci_wait_idle, uci_begin_cmd, uci_put_byte, uci_push_wait
 .import uci_wait_reply, uci_check_err, uci_drain_resp, uci_drain_status
 .import uci_ack, uci_settle
-.import uci_status_len
+.import uci_status_len, uci_status_force
 
-.export dos_open, dos_close, dos_read, dos_write
+.export dos_open, dos_close, dos_read, dos_write, dos_info
 .export dos_len, dos_cnt
 .ifdef P384_CHAIN
 .export dos_seek, dos_gettime
@@ -50,6 +55,7 @@ DOS_CMD_OPEN    = $02
 DOS_CMD_CLOSE   = $03
 DOS_CMD_READ    = $04
 DOS_CMD_WRITE   = $05
+DOS_CMD_INFO    = $07
 DOS_CMD_MKDIR   = $16           ; CREATE_DIR: the last component only
 DOS_CMD_SEEK    = $06           ; FILE_SEEK: 4 B little-endian position
 DOS_CMD_TIME    = $26           ; GET_TIME: 19 B "YYYY/MM/DD HH:MM:SS"
@@ -107,10 +113,18 @@ dos_rts:
 ;      C=1: timeout, a failure line, or the firmware sent MORE than
 ;      dos_len (nothing past dos_len is stored). C=0 does NOT mean the
 ;      whole request arrived — compare dos_cnt (see the header).
+;
+; dos_info (same code) — A/X = destination of the open file's FILE_INFO reply,
+; whose first four bytes are its size on disk; at most dos_len bytes. C=1 and
+; dos_cnt as dos_read. FILE_INFO ignores the two length bytes sent after it.
+dos_info:
+        ldy #DOS_CMD_INFO
+        .byte $2C               ; bit abs: skips the ldy below
 dos_read:
+        ldy #DOS_CMD_READ
         sta dos_store+1
         stx dos_store+2
-        lda #DOS_CMD_READ
+        tya
         jsr dos_hdr
         bcs dos_rts
         lda dos_len
@@ -129,6 +143,7 @@ dos_read:
 dos_finish:
         lda #$00
         sta uci_status_len      ; capture THIS command's status line
+        sta uci_status_force    ; a force armed earlier is not this command's
         jsr uci_push_wait
         bcs dos_rts             ; 5 s timeout
         jsr uci_check_err
@@ -195,7 +210,7 @@ dos_write:
 @chunk:
         lda dos_len
         ora dos_len+1
-        beq @done
+        beq dos_ok              ; A = 0
         lda #DOS_CMD_WRITE
         jsr dos_hdr
         bcs @out
@@ -220,8 +235,23 @@ dos_write:
         jsr dos_finish
         bcc @chunk
 @out:   rts
-@done:  clc
-        rts
+
+; dos_hdr — wait idle, then send target + command A. C=1: timed out.
+dos_hdr:
+        pha
+        lda #$00
+        sta dos_cap
+        sta dos_cap+1
+        jsr uci_wait_idle
+        pla
+        bcs dos_x
+        pha
+        lda #DOS_TARGET
+        jsr uci_begin_cmd
+        pla
+        jsr uci_put_byte
+dos_ok: clc
+dos_x:  rts
 
 .ifdef P384_CHAIN
 ; dos_seek — A/X = new file position (16 bit; the position's upper two bytes
@@ -260,23 +290,6 @@ dos_gettime:
         jmp dos_finish
 @out:   rts
 .endif
-
-; dos_hdr — wait idle, then send target + command A. C=1: timed out.
-dos_hdr:
-        pha
-        lda #$00
-        sta dos_cap
-        sta dos_cap+1
-        jsr uci_wait_idle
-        pla
-        bcs @x
-        pha
-        lda #DOS_TARGET
-        jsr uci_begin_cmd
-        pla
-        jsr uci_put_byte
-        clc
-@x:     rts
 
 .segment "TRUST_STORE_BSS"
 dos_len:  .res 2

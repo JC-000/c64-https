@@ -657,6 +657,23 @@ def sc_store_fail(env):
     check("connect" not in r2.events, f"{env.name} unpinned: carried to the next GET")
 
 
+def sc_store_fail_disarms(env):
+    # A store FAIL drops an armed accept, so it cannot reach a later fetch.
+    dos = Dos({A_: store_with(HOST, K1)})
+    r = Rig(env, dos)
+    r.server_key = K2
+    r.get(HOST, keys=[KEY_A])                       # arm K2
+    check(r.r8("tp_ovr_armed"), f"{env.name} disarm: A did not arm")
+    dos.open_error[A_] = "DISK ERROR"
+    scr = r.get(HOST, keys=[KEY_N])
+    check("TRUST FAIL" in scr and "connect" not in r.events,
+          f"{env.name} disarm: no store FAIL:\n{scr} {r.events}")
+    check(r.r8("tp_ovr_armed") == 0, f"{env.name} disarm: the arm survived a store FAIL")
+    dos.open_error.clear()
+    r.get(HOST, keys=[0x0D, KEY_N])
+    check("finished" not in r.events, f"{env.name} disarm: the old accept still took K2")
+
+
 def sc_changed_unpinned(env):
     dos = Dos({A_: store_with(HOST, K1)})
     r = Rig(env, dos)
@@ -917,7 +934,7 @@ def main():
         _ALL_RIGS.clear()
         scenarios = [sc_first_use, sc_first_use_new_folder, sc_no_volume_changed_key, sc_match, sc_changed_refused, sc_accept_exact,
                      sc_accept_other_host, sc_near_collision, sc_type_ahead,
-                     sc_name_fail, sc_store_fail, sc_changed_unpinned,
+                     sc_name_fail, sc_store_fail, sc_store_fail_disarms, sc_changed_unpinned,
                      sc_no_trust_pre, sc_interlock, sc_bank_refuses_post,
                      sc_restart]
         if env.pinned:
