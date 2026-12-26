@@ -30,7 +30,7 @@ All end in `TLS HANDSHAKE FAILED`.
   not the one shape this ClientHello allows** (#344): 90 bytes, empty session
   id, `supported_versions` and an x25519 `key_share` in either order, alone in
   one record. A crafted ServerHello could previously hang the machine there. A
-  legal ServerHello split across records is refused too.
+  legal ServerHello split across records is refused, as before.
 - **A CertificateVerify signature that is not strict DER** (#351). No forgery
   was found behind the lenient parser; the change refuses what DER does not
   allow.
@@ -41,12 +41,14 @@ All end in `TLS HANDSHAKE FAILED`.
   short without an error used to be handled like an interrupted save, so the
   other, older slot could be loaded. The client now asks the file's size before
   reading. A slot that cannot be read in full, or is longer than any store file,
-  fails closed: `TRUST FAIL 04`, then `CONTINUE UNPINNED? Y/N`.
+  fails closed (`TRUST FAIL nn`, usually `04`, then `CONTINUE UNPINNED? Y/N`),
+  except in the one case below.
 - **The unreadable file is named** (#350): `TRUSTED-HOSTS.A UNREADABLE` (or
   `.B`).
 - **One case recovers by itself** (#350): the other slot is valid, and the named
   one read short of its size but still shows an older header. The fetch goes on
-  with the good slot and the next save rewrites the named file. Every other case
+  with the good slot and the next save rewrites the named file. That header
+  comes from an incomplete read that no checksum covers. Every other such case
   fails closed. On `/USB1` a disk read error essentially never reaches this,
   because the firmware marks the USB device failed; there it mostly means an
   over-long file.
@@ -97,7 +99,8 @@ All end in `TLS HANDSHAKE FAILED`.
 
 - **Replace the verifier file.** Copy `VERIFIERS-ONCHIP-0.7.1.BIN` (for
   `uci-onchip`) or `VERIFIERS-COMB-0.7.1.BIN` (for `uci-comb`) to
-  `/USB1/C64-HTTPS/`. The image opens that exact name.
+  `/USB1/C64-HTTPS/`. The image opens that exact name; without it a first use
+  prints `CA NOT VERIFIED 60` and asks `TRUST THIS KEY? Y/N`.
 - The trust store files stay where they are. Upgrading from v0.6.x still needs
   the move described in the v0.7.0 notes.
 
@@ -105,33 +108,53 @@ All end in `TLS HANDSHAKE FAILED`.
 
 ## Assets
 
-Filled in at release.
+The hashes of every asset are in the release's `SHA256SUMS`. They are not printed
+here: the two UCI images and their verifier files embed a build date taken from
+the tagged commit, so their bytes are fixed only by the tag.
 
-| image | for | PRG sha256 |
-|---|---|---|
-| `c64-https-ip65-onchip` | stock C64 + RR-Net, no REU, no turbo | filled in at release |
-| `c64-https-uci-onchip` | U64E / C64 Ultimate, turbo, no REU | filled in at release |
-| `c64-https-uci-comb` | U64E / C64 Ultimate, turbo + REU (fastest) | filled in at release |
-| `c64-https-uci-m3-demo` | U64E with the TLS-socket (ESP32) firmware | filled in at release |
-
-| file | sha256 |
+| image | for |
 |---|---|
-| the `.d64` disks | filled in at release |
-| `VERIFIERS-ONCHIP-0.7.1.BIN` | filled in at release |
-| `VERIFIERS-COMB-0.7.1.BIN` | filled in at release |
+| `c64-https-ip65-onchip` | stock C64 + RR-Net, no REU, no turbo |
+| `c64-https-uci-onchip` | U64E / C64 Ultimate, turbo, no REU |
+| `c64-https-uci-comb` | U64E / C64 Ultimate, turbo + REU (fastest) |
+| `c64-https-uci-m3-demo` | U64E with the TLS-socket (ESP32) firmware; unchanged from v0.6.1 |
+
+The two UCI images also need their verifier file, `VERIFIERS-ONCHIP-0.7.1.BIN`
+or `VERIFIERS-COMB-0.7.1.BIN`, attached beside them.
+
+### M3 demo
+
+The v0.6.1 M3 demo files are carried forward unchanged, as in v0.7.0. They were
+not rebuilt, so they do **not** contain the response display fix (#348): the M3
+client prints the body with the same routine as the native images, and at
+v0.6.1 it does not stop at the body's length. By reading, a short response after
+a longer one can show the end of the earlier one; this was not run.
 
 ---
 
 ## Validation
 
-### Release images
+This file is part of the tagged tree, and the tag commit's date is an input to
+the two UCI images and their verifier files, so no result that needs the release
+bytes can be written into it. The validation of the release images is recorded
+in the published release notes for v0.7.1 on GitHub. Nothing in this file claims
+a hardware result for the v0.7.1 images.
 
-Filled in at release.
+### Suites on the merged tree
 
-### Runs made while the changes were reviewed
+Run on this release's sources; `run_all_tests.py` builds each backend with bare
+`make` (the REU profile), not with the shipped products' arguments.
 
-These ran each PR's **own branch image**, not the release images, and not the
-merged tree. All on an Ultimate 64 Elite at 48 MHz unless stated.
+@@SUITES@@
+
+### Hardware and emulator runs made while the changes were reviewed
+
+These ran each PR's **own branch image**, not the release images and not the
+merged tree, on an Ultimate 64 Elite, at 48 MHz unless stated. UCI images were
+built with a test trust-store folder where the rig requires one. Firmware: the
+#347 and #350 runs were on a bench (development) build, 3.15a `b0aef6add`, core
+1.51; the #340 runs report 3.15a without naming the build; the #343, #345, #348
+and #351 runs did not record a version.
 
 | PR | what ran |
 |---|---|
@@ -139,11 +162,14 @@ merged tree. All on an Ultimate 64 Elite at 48 MHz unless stated.
 | #343 | both UCI products against real servers; the accept path of the in-place handler against a local listener; ip65 end to end in VICE. No new refusal was triggered on hardware |
 | #344 | ip65 end to end in VICE; no hardware |
 | #345 | comb against two real servers; the refusal of a cut-short load was tested in VICE only |
-| #347 | the trust store and trust policy rigs on both UCI products; a short read was not reproduced on the device |
-| #348 | boot, DHCP, plain HTTP and menu HTTPS runs; ip65 end to end in VICE. A failed re-init and the unpinned redial were not run on hardware |
+| #347 | the trust policy rig on both UCI products; the trust store rig on onchip and comb builds without `PQ_HYBRID`. A short read was not reproduced on the device |
+| #348 | boot, DHCP and plain HTTP (clock not recorded), menu HTTPS at 48 MHz; ip65 end to end in VICE. A failed re-init and the unpinned redial were not run on hardware |
 | #349 | no VICE or hardware run |
-| #350 | the trust store and trust policy rigs, and an over-long slot on both products; a short read was not reproduced |
-| #351 | 12 real handshakes, none refused; ip65 end to end in VICE |
+| #350 | the trust policy rig and an over-long slot on both UCI products; the trust store rig on onchip and comb builds without `PQ_HYBRID`. A short read was not reproduced |
+| #351 | 12 handshakes, 11 with public servers and 1 with a local listener, none refused; ip65 end to end in VICE |
+
+The trust policy rig's live mode has a new build line (it now needs
+`PQ_HYBRID=1`). That line was only link-tested and has never run on a device.
 
 ---
 
@@ -151,8 +177,14 @@ merged tree. All on an Ultimate 64 Elite at 48 MHz unless stated.
 
 - `HTTPS_BODY_TO_REU=1` with `TRUST_STORE=1 PQ_HYBRID=1` does not assemble (a
   branch range error in `src/boot.s`).
-- The trust store takes a `FILE DOESN'T EXIST` answer at open as a missing slot,
-  so a disk error reported that way is not seen as an error.
+- The trust store takes a `FILE DOESN'T EXIST` answer at open as a missing slot.
+  By reading the firmware source (not reproduced), a disk error during the
+  directory walk is answered that way; the older slot, or first use, can then
+  result.
+- A full-length read that returns wrong data can still bring back the older slot.
+- On the native images a body cut short still prints its partial bytes, with no
+  warning.
+- A hybrid ServerHello sent as one record cannot be read (unchanged from v0.7.0).
 - The certificate key extractor bounds only where a match starts: the BIT STRING
   length and the 64 key bytes are read without a check against the end of the
   certificate.

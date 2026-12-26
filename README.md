@@ -253,8 +253,9 @@ otherwise, and nothing here said it before:
   store), it names it (`TRUSTED-HOSTS.A UNREADABLE`, or `.B`). The fetch goes
   on with the other slot only if that one is good and the named one, itself
   read short of its size, still shows a header older than the good one's; the
-  next save then rewrites the named file. Otherwise the client fails closed:
-  `TRUST FAIL nn`, then the `CONTINUE UNPINNED? Y/N` question. On `/USB1` a disk read error essentially never gets
+  next save then rewrites the named file. That header comes from an incomplete
+  read and no checksum covers it, so the rule trusts it. Otherwise the client
+  fails closed: `TRUST FAIL nn`, then the `CONTINUE UNPINNED? Y/N` question. On `/USB1` a disk read error essentially never gets
   that far, because the firmware marks the USB device failed and the good slot
   cannot be read either (`TRUST FAIL 04` or `0B`); recovery there mostly means
   an over-long file. Elsewhere a read error recovers only for a slot over
@@ -559,7 +560,7 @@ tabulated here**, because it differs per profile and every hand-kept table
 drifted:
 
 ```
-python3 tools/measure_margins.py --build   # all five profiles + the wikipedia target
+python3 tools/measure_margins.py --build   # every profile it knows, wikipedia targets included
 python3 tools/measure_margins.py           # just the build in build/
 ```
 
@@ -593,7 +594,8 @@ TLS 1.3 records can be up to 16,384 bytes. The ClientHello negotiates
 - GNU Make
 - `python3` — to link a comb build (`USE_NISTCURVES_ONCHIP_COMB=1` without
   `COLD_BANK=0`; the link writes a SHA-256 into the PRG) and the two shipped
-  UCI products (`TRUST_STORE=1 PQ_HYBRID=1`), so `make package` needs it too
+  UCI products (`TRUST_STORE=1 PQ_HYBRID=1`), so `make package` needs it too;
+  also to link `TRUST_RELEASE=1 TRUST_BUNDLE=1`
 - VICE (`x64sc`) — only for `make run` and the test harness
 
 ```bash
@@ -765,8 +767,8 @@ v0.7.1 sources at the `libs/nistcurves` v0.17.0 pin, cc65 from Homebrew;
 | `c64-https-uci-onchip`  | 47,105 B | 3,539 |
 | `c64-https-uci-comb`    | 51,201 B | 3,791 |
 
-The unshipped default profiles land on the same two PRG sizes (47,105 B /
-51,201 B) with fewer labels, which is the point: **the PRG size is not a
+The unshipped default profiles (bare `make`, `make BACKEND=uci`) are 47,105 B
+too, whatever their label counts, which is the point: **the PRG size is not a
 code-size measurement and not a headroom gauge.** Much of each image is
 deliberate zero fill, because the ld65 configs mark the inter-region gaps
 `fill = yes` so the load addresses stay right. Two different builds sharing a
@@ -803,9 +805,12 @@ Progress:
 
 - **The REU viewer build does not assemble with the trust store and the hybrid
   together.** `HTTPS_BODY_TO_REU=1` with `TRUST_STORE=1 PQ_HYBRID=1` stops at a
-  branch range error in `src/boot.s`.
+  branch range error in `src/boot.s`. Without `TRUST_STORE`, comb with
+  `PQ_HYBRID=1` still does not link (`CRYPTO_HOT` overflows); onchip does.
 - **A disk error at OPEN can look like a missing slot file.** The trust store
-  takes a `FILE DOESN'T EXIST` answer as that: the slot counts as absent.
+  takes a `FILE DOESN'T EXIST` answer as that: the slot counts as absent, and the
+  older slot, or first use, can result. That a disk error is answered this way
+  comes from reading the firmware source; it was not reproduced.
 - **The key extractor bounds only where a match starts.** The BIT STRING
   length and the 64 public-key bytes are read without a check against the end of
   the certificate.

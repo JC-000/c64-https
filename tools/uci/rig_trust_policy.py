@@ -74,6 +74,7 @@ rig, which is what shows the check can go red.
 LIVE (RIG_MODE=live): one GET of the build-time host, first use, on comb
 with en.wikipedia.org built in. The REU viewer (HTTPS_BODY_TO_REU=1) is
 left out: it does not assemble together with PQ_HYBRID=1 and TRUST_STORE=1.
+The line below was only link-tested; it has not yet run on a device.
 
     make clean && make BACKEND=uci USE_NISTCURVES_ONCHIP_COMB=1 TRUST_STORE=1 \\
         PQ_HYBRID=1 TRUST_STORE_DIR=/USB1/c64https-test \\
@@ -583,8 +584,8 @@ def phase_live(run, ftp, host, fetch_in_flight_box):
     run.keys("\r\r")
     s = run.wait("TRUST: NEW HOST", 60)
     run.check(s is not None and "TRUST STORE EMPTY" in run.seen, "live: EMPTY + NEW HOST")
-    # the body goes into the REU; the policy decides (and may ask) first, and only
-    # then does the viewer open (show_body_gated); Q leaves it
+    # the policy decides (and may ask) before the body is shown (show_body_gated);
+    # on a viewer image the viewer then opens and Q leaves it
     end = time.monotonic() + FETCH_TIMEOUT
     answered = False
     while time.monotonic() < end and "KEY RECORDED" not in run.screen():

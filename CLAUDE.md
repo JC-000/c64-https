@@ -141,8 +141,8 @@ SHA-256s (`p384_vf_table`, `src/p384/verifiers.s`, in `TRUST_HOOK_CODE`, never i
 floats. Pass 1 uses a same-size placeholder under `build/p384/pass1/` (deleted on success; never the final PRG
 name); the final PRG is the only `build/c64-https.prg` and it is removed if any check fails. Writes
 `build/p384/VERIFIERS-<ONCHIP|COMB>-<VERIFIERS_VERSION>.BIN` = ring | anchor extent | P-256 pristine slot (onchip) | P-384 slot
-image (the PRG's `p384_vf_table` has four records: ring, P-256, P-384, extent); `make verifiers` re-checks it. `VERIFIERS_VERSION` (default 0.7.1, in the flags stamp) is the only version
-string in the tree. The ring's build date is `P384_BUILD_DATE=YYYYMMDD`, else HEAD's commit date (needs git; outside a checkout the build fails loudly and says to set it). The effective date rides `build/flags.stamp` on these two products only: a new date relinks without `make clean`.
+image (the PRG's `p384_vf_table` has four records: ring, P-256, P-384, extent); `make verifiers` re-checks it. `VERIFIERS_VERSION` (default 0.7.1, in the flags stamp) is the only build-side
+version string; bump it together with `VERSION`/`VER` in the P-384 driver and verifier suites. The ring's build date is `P384_BUILD_DATE=YYYYMMDD`, else HEAD's commit date (needs git; outside a checkout the build fails loudly and says to set it). The effective date rides `build/flags.stamp` on these two products only: a new date relinks without `make clean`.
 `p384_verifier_slot` (`src/p384_chain.s`, initialised data: a reloaded PRG is P256; boot and `Q` never reset it) is
 what the slot holds; anything but P256 makes `ecdsa_verify` return C=1 without entering the slot, `do_https_get`
 print `VERIFIER FILE NEEDED` and not dial, and comb's boot skip `ec_precompute_256`. `p384_slot_restore` makes one
@@ -770,8 +770,8 @@ already refused a step later, as `DF_ERR_TYPE = $04`). Test:
   - **Region margins are measured, never written down**:
     `python3 tools/measure_margins.py` reads free bytes per region off
     `build/c64-https.map` against the linked cfg's MEMORY block; `--build`
-    does all five profiles plus `rig_https_wiki.py`'s target on both ip65
-    profiles, each table stamped with its PRG sha256; it exits 1 on a failed
+    does every profile it knows (the `rig_https_wiki.py` target on both ip65
+    profiles included), each table stamped with its PRG sha256; it exits 1 on a failed
     link (ld65 still writes the map). Margins are per
     profile — never carry a figure from one to another.
   - 'Q' zeroes only the spans in `src/session_scrub.s`: a new secret buffer outside every span is silently left in RAM (add a SPAN).

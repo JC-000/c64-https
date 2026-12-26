@@ -4531,7 +4531,8 @@ late:
 
 ## The audit fix round and v0.7.1 preparation (2026-12-25)
 
-PRs #340-#351 merged after v0.7.0. #340, #343-#345 and #347-#351 change the product;
+PRs #340-#351 merged after v0.7.0. #340, #343-#345, #347, #348, #350 and #351
+change the product and #349 changes the build;
 most came out of a code and test audit. Each PR carries its own red/green and
 mutant evidence; this is the summary under the section names `CLAUDE.md` uses.
 
@@ -4603,7 +4604,8 @@ its `CRYPTO_OVERLAY` has 33 B. Re-measure rather than quote these.
 - `HTTPS_BODY_TO_REU=1` with `TRUST_STORE=1 PQ_HYBRID=1` does not assemble:
   `src/boot.s(1030): Error: Range error` (the `beq viewer_enter` in
   `show_body_gated`), on onchip and comb. The policy rig's live line therefore
-  no longer asks for the viewer.
+  no longer asks for the viewer. The new live line was only link-tested; it has
+  never run on a device.
 - `rig_trust_store.py` on a comb image enables the REU and does not restore the
   device's prior setting.
 - `rig_https_banner.py` and `rig_trust_store.py` do not record the device's
