@@ -214,7 +214,9 @@ net_poll:
         lda #>UCI_READ_CHUNK_MAX
         sta uci_req_len+1
 @len_clamped:
-        jsr uci_wait_not_busy
+        ; The full idle wait, as every other command entry: a command written
+        ; while an ABORT is still pending is rewound under it (#230).
+        jsr uci_wait_idle
         bcc :+
         ; FPGA wedged before we could push SOCKET_READ — net_last_error is
         ; already UCI_ERR_WAIT_TIMEOUT. Force tcp_state to ERROR so the
