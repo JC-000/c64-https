@@ -52,6 +52,9 @@ def test_every_documented_rig_build_links():
     pub._sync(root)
     env = {k: v for k, v in os.environ.items()
            if k not in ("BACKEND", "MAKEFLAGS", "MFLAGS", "MAKELEVEL")}
+    # The copy is no git checkout, so a PQ_HYBRID line has no commit date for
+    # the P-384 ring: give it one. The rigs' users build in a checkout.
+    env["P384_BUILD_DATE"] = "20260101"
     failed = []
     for rig, args in lines:
         subprocess.run(["make", "clean"], cwd=root, env=env, capture_output=True)

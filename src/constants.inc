@@ -100,10 +100,13 @@ ec_scalar_ptr   = $3b           ; 2 bytes ($3B-$3C) — scalar for point multipl
 ; tls_cert.s / tls_keyschedule.s read the message through this pointer
 ; instead of hardcoding tls_rec_buf, so the streaming deframer can
 ; dispatch a message at any offset (tls_rec_buf + N, or a carry buffer).
-; $3E-$3F is inside ZP_CRYPTO ($22-$3F) but past the ECDSA bignum claim
-; ($22-$3C) and nistcurves_zp_ptr2 ($3D); ECDSA never touches $3E-$3F,
-; so the pointer survives across ecdsa_verify inside
-; tls_handle_cert_verify.  Do NOT relocate to $36-$37: that pair looks
+; $3E-$3F is inside ZP_CRYPTO ($22-$3F) and past the ECDSA bignum claim
+; ($22-$3C), but it is NOT free of ECDSA: nistcurves_zp_ptr2 is a two-byte
+; pointer at $3D-$3E, and ecdsa_verify_256 stores its input pointer there, so
+; ecdsa_verify overwrites the low byte of tls_hs_ptr.  No stale read is
+; reachable today: tls_handle_cert_verify does not read the pointer after
+; the verify, and the next handler dispatch sets it again.  Code added after
+; a verify must not rely on it.  Do NOT relocate to $36-$37: that pair looks
 ; free but sits inside fe25519's declared $2C-$37 claim.
 tls_hs_ptr      = $3e           ; 2 bytes ($3E-$3F)
 

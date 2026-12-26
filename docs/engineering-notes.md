@@ -4528,3 +4528,91 @@ late:
     `PHASE_POLL=0.5`, on another device. Scaled to 64 MHz it is ~1.9 s if all
     of it were CPU work, but CFIN deltas carry an sd of 0.45-0.65 s here, so
     1.9 vs 1.6 is not resolved.
+
+## The audit fix round and v0.7.1 preparation (2026-12-25)
+
+PRs #340-#351 merged after v0.7.0. #340, #343-#345, #347, #348, #350 and #351
+change the product and #349 changes the build;
+most came out of a code and test audit. Each PR carries its own red/green and
+mutant evidence; this is the summary under the section names `CLAUDE.md` uses.
+
+### Build
+
+- The three target strings passed unescaped through make and `sh`: a `'` could
+  leave the previous target in the PRG at exit 0, `$` was expanded, and a
+  `$(shell ...)` in a value was executed, in the sibling sub-makes too (#349).
+  They are now read with `$(value)`, checked, unexported and filtered out of
+  `MAKEOVERRIDES`. `-e` defeats that filter on 3.81, so it is refused on every
+  make. That refusal was added after the second review round and has had no
+  independent review.
+- Comb's cold image is hashed after the link (`tools/cold_image_hash.py`). The
+  boot check it replaced read each group's marker byte, which a TCP ring left by
+  an earlier session can hold (#345). Cost of `cold_bank_init` as measured for
+  #345 in VICE: 12.8 s at 1 MHz on the shipped comb shape.
+
+### Networking and the trust store
+
+- The store took a short `READ_DATA` for a torn save, and so could load the
+  older slot. It now asks `FILE_INFO` first (#347).
+- That left an unreadable older slot failing every fetch without saying which
+  file; #350 names it and passes it over when its header proves it older. The
+  rule's trust assumption is written above `ts_tolerable` in
+  `src/net/uci/trust_store.s`.
+- #347 and #350 were tested against models and healthy volumes. A short read
+  was not reproduced on a device.
+
+### TLS handshake
+
+- In-place Certificate: every length is bound to what was received (#343).
+- Classic ServerHello: the extension walk, which a crafted message could make
+  spin, is gone; one 90-byte shape is compared at fixed offsets (#344).
+- CertificateVerify: strict DER (#351).
+
+### Zero page
+
+`ecdsa_verify_256` stores its input pointer to `nistcurves_zp_ptr2`, two bytes
+at `$3D-$3E`, so it overwrites the low byte of `tls_hs_ptr` at `$3E`. The
+comment in `src/constants.inc` and the table in `CLAUDE.md` said ECDSA never
+touched it. Measured in VICE on uci-onchip, uci REU, ip65-onchip and uci-comb
+builds without `TRUST_STORE` or `PQ_HYBRID`: `$3E` becomes the high byte of
+`ecdsa_sig_r`'s address, `$3F` is preserved. By reading, no stale value is used:
+`tls_handle_cert_verify` reads the pointer only before the verify, and each
+later dispatch sets it again. Nothing asserts it.
+
+### Problems that appeared only in the combination
+
+A trial merge of the branches found two:
+
+- **cfg segment order.** #350 placed `TRUST_NOTICE_CODE` and
+  `TRUST_RECOVER_CODE` differently in `cfg/c64-https-uci-onchip.cfg` and the
+  `-cold` cfg, and #345 had tightened `tools/test_cold_bank.py` to require the
+  cold cfg to equal the comb cfg plus a fixed list of edits. The link was fine;
+  the test was red only with both. Fixed by moving the lines. The test is in
+  neither pytest nor `run_all_tests.py`.
+- **A text conflict in `tools/mutate_hs_gate_pins.py`.** #344 and #351 had each
+  added a baseline-PRG-hash safeguard in the same lines. Fixed by making the two
+  texts identical.
+
+### Memory margins after the merge
+
+`tools/measure_margins.py --build` linked all 14 profiles. The tightest shipped
+figure is uci-comb (`TRUST_STORE=1 PQ_HYBRID=1`) `NET_CODE` with 22 B free;
+its `CRYPTO_OVERLAY` has 33 B. Re-measure rather than quote these.
+
+### Known issues, not fixed
+
+- `HTTPS_BODY_TO_REU=1` with `TRUST_STORE=1 PQ_HYBRID=1` does not assemble:
+  `src/boot.s(1030): Error: Range error` (the `beq viewer_enter` in
+  `show_body_gated`), on onchip and comb. The policy rig's live line therefore
+  no longer asks for the viewer. The new live line was only link-tested; it has
+  never run on a device.
+- `rig_trust_store.py` on a comb image enables the REU and does not restore the
+  device's prior setting.
+- `rig_https_banner.py` and `rig_trust_store.py` do not record the device's
+  firmware version.
+- The trust store maps a `FILE DOESN'T EXIST` answer at open to an absent slot.
+  By #347's reading of the firmware source, a disk error during the directory
+  walk is answered that way; not reproduced.
+- `x509_extract_pubkey` reads the BIT STRING length and the 64 key bytes without
+  a bound against the end of the certificate (noted in #343's review).
+- The `make -e` refusal (#349) has had no independent review.
