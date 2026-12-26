@@ -727,6 +727,17 @@ net_tcp_connect:
         sta net_tcp_state
         jmp uci_txn_bail
 
+; The reply was being drained, so the firmware may hold an open socket that
+; no caller closes. If its id was read, abort and close it. (A push-wait
+; timeout never read the id: nothing here can close that one.)
+@tc_drain_to:
+        jsr uci_abort
+        bcs @tc_fail_bail           ; stuck task: a close cannot run either
+        lda uci_socket_id
+        beq @tc_fail_bail
+        jsr net_tcp_close
+        jmp @tc_fail_bail
+
 @tc_no_err:
         ; Read 1-byte socket_id response.
         ; Pre-zero uci_socket_id so a short-read leaves a known sentinel
@@ -742,11 +753,11 @@ net_tcp_connect:
         jsr uci_read_resp_bytes
 
         jsr uci_drain_resp
-        bcs @tc_fail_bail           ; drain wedged — surface as CONNECT_FAIL
+        bcs @tc_drain_to            ; drain wedged — surface as CONNECT_FAIL
                                     ; (net_last_error already
                                     ;  UCI_ERR_WAIT_TIMEOUT from the drain)
         jsr uci_drain_status
-        bcs @tc_fail_bail
+        bcs @tc_drain_to
         jsr uci_ack
 
         ; Validate the response: firmware must have returned at least 1
