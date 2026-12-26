@@ -280,8 +280,9 @@ SQTAB_GUARD "COLD_RUN_TRUST",     __COLD_RUN_TRUST_START__,     __COLD_RUN_TRUST
 ;      mlkem_copied = 1; NMI/RESET/IRQ vectors in RAM point at an RTI.
 ;      Clobbers A, X, Y.
 ; Three cases, decided by the image's TAIL MARKER (LIB_MLKEM_MARK, the last
-; byte of the load image, like cold_bank_init's COLD_MARK: a LOAD cut short
-; before it never has it):
+; byte of the load image: a LOAD cut short before it did not write it, and
+; its load address is in the sqtab window, whose byte there after a boot is
+; not $5C; cold_bank_init hashes its image instead, as $C000 can hold a marker):
 ;   1. mlkem_copied already 1 (a SYS re-entry): nothing to do.
 ;   2. the marker is present at the load address: a fresh, complete LOAD:
 ;      copy, set the vectors, mlkem_copied = 1.

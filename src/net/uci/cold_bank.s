@@ -22,7 +22,7 @@
 ;
 ; Boot (cold_bank_init) stashes the PRG's COLD_IMAGE into the REU at
 ; COLD_REU in one DMA and keeps each group's XOR, once per LOAD and only if
-; every group's marker arrived; cold_call refuses until it has. A tenant's public name is
+; its SHA-256 is cold_image_sha; cold_call refuses until it has. A tenant's public name is
 ; a resident stub, `ldy #COLD_E_x / jmp cold_call`, so callers are
 ; unchanged. cold_call:
 ;   1. refuses unless no connection is open: net_tcp_state is CLOSED or
@@ -60,7 +60,9 @@
 .import __COLD_RUN_UI_START__, __TARGET_PROMPT_CODE_LOAD__, __COLD_TAIL_UI_LOAD__
 
 .export cold_call, cold_bank_init, cold_err, cold_g_sum, cold_stashed
-.export cold_marker_ui
+.export cold_marker_ui, cold_image_sha, cold_image_end
+.import sha256_init, sha256_update, sha256_final, sha256_digest
+.importzp sha2_src, sha2_len
 
 .ifdef TRUST_STORE
 .include "trust_store.inc"
@@ -90,7 +92,8 @@ REU_FETCH = $91                 ; execute, $FF00 trigger off, REU -> C64
 ; LEN bytes, its marker the last one. The PRG carries them back to back.
 COLD_RUN      = cert_buf
 LEN_UI        = cold_marker_ui + 1 - COLD_RUN
-COLD_IMAGE_LEN = COLD_LAST_TAIL + 1 - __COLD_IMAGE_START__
+cold_image_end = COLD_LAST_TAIL + 1
+COLD_IMAGE_LEN = cold_image_end - __COLD_IMAGE_START__
 
 .assert __COLD_RUN_UI_START__ = cert_buf, lderror, "cold bank: COLD_RUN_UI must sit on cert_buf"
 .assert __COLD_TAIL_UI_LOAD__ - __TARGET_PROMPT_CODE_LOAD__ = LEN_UI - 1, lderror, "cold bank: UI load/run layouts differ"
@@ -204,23 +207,33 @@ cold_call:
 ; each group's XOR. Once per LOAD: cold_stashed is PRG data, so only a
 ; fresh LOAD reads 0 here. A re-run without one (RUN after 'Q') skips it
 ; and keeps the first stash, because $C000 is the TCP ring and has held
-; server-chosen bytes since: stashing them would run them. Every group's
-; marker must be present at its load address, so a LOAD that stopped short
-; of the image stashes nothing, and cold_call then refuses every call.
+; server-chosen bytes since: stashing them would run them. For the same
+; reason a LOAD that stopped short of the image's end must not pass, and
+; a marker cannot tell: the old ring can hold it (audit C11-2). So the
+; image must hash to cold_image_sha, which tools/cold_image_hash.py writes
+; into the linked PRG, in LOADER, where a LOAD puts it long before $C000.
+; Otherwise nothing is stashed and cold_call refuses every call. Needs
+; BASIC out and the $A000-$BFFF zeroing done (sha256 state lives there).
 cold_bank_init:
         lda cold_stashed
         bne @out
-        ldx #COLD_GROUPS-1      ; every group's marker must have arrived:
-@arrived:                       ;  a LOAD cut short is not stashed whole
-        lda cold_g_tl_lo,x
-        sta @tail+1
-        lda cold_g_tl_hi,x
-        sta @tail+2
-@tail:  lda $FFFF
-        cmp #COLD_MARK
+        jsr sha256_init
+        lda #<__COLD_IMAGE_START__
+        sta sha2_src
+        lda #>__COLD_IMAGE_START__
+        sta sha2_src+1
+        lda #<COLD_IMAGE_LEN
+        sta sha2_len
+        lda #>COLD_IMAGE_LEN
+        sta sha2_len+1
+        jsr sha256_update
+        jsr sha256_final
+        ldx #31
+@cmp:   lda sha256_digest,x
+        cmp cold_image_sha,x
         bne @out
         dex
-        bpl @arrived
+        bpl @cmp
         inc cold_stashed
         lda #<COLD_IMAGE_LEN
         sta cold_dlen
@@ -361,16 +374,6 @@ cold_g_tail_hi:
 .ifdef TRUST_STORE
         .hibytes cold_marker_trust
 .endif
-cold_g_tl_lo:                   ; the PRG copy's marker, per group
-        .lobytes __COLD_TAIL_UI_LOAD__
-.ifdef TRUST_STORE
-        .lobytes __COLD_TAIL_TRUST_LOAD__
-.endif
-cold_g_tl_hi:
-        .hibytes __COLD_TAIL_UI_LOAD__
-.ifdef TRUST_STORE
-        .hibytes __COLD_TAIL_TRUST_LOAD__
-.endif
 cold_g_load_lo:
         .lobytes __TARGET_PROMPT_CODE_LOAD__
 .ifdef TRUST_STORE
@@ -385,6 +388,8 @@ cold_g_sum:     .res COLD_GROUPS, 0
 
 cold_err:   .byte 0             ; 0, or the last refusal's COLD_R_*
 cold_stashed: .byte 0           ; 1 once this LOAD's image is in the REU
+cold_image_sha: .res 32, 0      ; SHA-256 of the image (tools/cold_image_hash.py);
+                                ;  unpatched zeros refuse it
 cold_g:     .byte 0
 cold_dlen:  .word 0
 cold_dreu:  .word 0

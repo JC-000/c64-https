@@ -16,7 +16,8 @@ how it was learned belongs in the notes.
 ## Build
 
 Dependencies: `ca65`/`ld65` (cc65), GNU make, VICE `x64sc` only for
-`make run` / tests. The `c64-test-harness` Python package is a separate
+`make run` / tests; comb builds (and the two-pass verifier link) also need
+`python3` to link. The `c64-test-harness` Python package is a separate
 repo, not vendored. No Python is pinned. On the maintainer's Mac use the
 shared C64 venv first, `~/.local/share/c64-harness/venv/bin/python`
 (harness master + cryptography + pytest on Homebrew's python3; owned by
@@ -190,7 +191,9 @@ Variables:
     `src/net/uci/cold_bank.s`; `COLD_BANK=0` = `-onchip.cfg`, resident,
     and an `$(error)` with `TRUST_STORE=1`) —
     both exist for uci only, so there is no ip65 comb build. Confirm from
-    the `ld65 -C` line, not from the profile name.
+    the `ld65 -C` line, not from the profile name. The cold bank is stashed
+    only if it hashes to `cold_image_sha`, which `tools/cold_image_hash.py`
+    writes after the link (a bare `ld65` comb PRG refuses its cold bank).
   - `PQ_HYBRID=1` — links `libs/mlkem` (c64-mlkem v0.6.0, ABI 3) for the
     X25519MLKEM768 hybrid (`tls_connect` runs KeyGen and offers 11EC; an 11EC
     ServerHello is read and Decapsed and the handshake secret is extracted
