@@ -22,13 +22,14 @@ An HTTPS client for the Commodore 64 in 6502 assembly. Implements TLS 1.3 over T
 ## I just want to run it
 
 Grab a release — latest is
-[**v0.7.0**](https://github.com/JC-000/c64-https/releases/tag/v0.7.0).
+[**v0.7.1**](https://github.com/JC-000/c64-https/releases/tag/v0.7.1).
 It replaces every earlier release; see its release notes
-(`docs/release-notes-v0.7.0.md`) for what changed. Since v0.6.1 all three
-native images changed (the SHA-256 library swap, the trust-store folder, the
-`SERVER CLOSED CONNECTION` line), and the two UCI images gained the post-session
-certificate check (P-384 and P-256 anchors), which needs the `VERIFIERS-<ONCHIP|COMB>-0.7.0.BIN`
-file, new in this release and shipped beside the `.d64` files (see the verifier-file bullet under
+(`docs/release-notes-v0.7.1.md`) for what changed. It is mainly a hardening
+release: the client refuses more malformed server messages, the UCI trust store
+handles a slot it cannot read, and the build no longer runs anything written in
+a target string. All three native images changed since v0.7.0, and each UCI
+image needs its own verifier file, `VERIFIERS-<ONCHIP|COMB>-0.7.1.BIN`, shipped
+beside the `.d64` files (see the verifier-file bullet under
 ["What this client does NOT authenticate"](#what-this-client-does-not-authenticate)).
 Every build is prebuilt, as a `.prg` and as a bootable `.d64`.
 No assembler, no cc65, no Python packages, no build step. `MANIFEST.txt` in
@@ -51,7 +52,8 @@ outside `a-z 0-9 . -` in the host, an empty label, a path not starting with
 key. `ip65-onchip` has no prompt. The UCI images also keep a per-host key
 store on the Ultimate — see ["What this client does NOT
 authenticate"](#what-this-client-does-not-authenticate) for where. The
-packaging scripts never override the default, so an image carries whatever
+release images never override the default (`make package` refuses
+`HTTPS_HOST`, `HTTPS_PATH` and `HTTPS_SNI`), so an image carries whatever
 the Makefile default was when it was built —
 and **that default changed between v0.4.2 and v0.4.3**:
 
@@ -246,10 +248,13 @@ otherwise, and nothing here said it before:
   folder must already exist (the client creates only the last component), and
   the directory is an absolute path of `A-Za-z0-9_.-` components, at most 33
   characters.
-  When the store's load finds a slot file it cannot read in full, it names it
-  (`TRUSTED-HOSTS.A UNREADABLE`). If the other slot is good and the named one's
-  header is older, the fetch goes on with the good one and the next save
-  rewrites the named file. On `/USB1` a disk read error essentially never gets
+  When the store's load finds a slot file it cannot read in full (a read error,
+  a read shorter than the file's size on disk, or a file too long to be a
+  store), it names it (`TRUSTED-HOSTS.A UNREADABLE`, or `.B`). The fetch goes
+  on with the other slot only if that one is good and the named one, itself
+  read short of its size, still shows a header older than the good one's; the
+  next save then rewrites the named file. Otherwise the client fails closed:
+  `TRUST FAIL nn`, then the `CONTINUE UNPINNED? Y/N` question. On `/USB1` a disk read error essentially never gets
   that far, because the firmware marks the USB device failed and the good slot
   cannot be read either (`TRUST FAIL 04` or `0B`); recovery there mostly means
   an over-long file. Elsewhere a read error recovers only for a slot over
@@ -352,6 +357,22 @@ Certificate never reaches it and the SAN check described above never runs.
 v0.4.2 and earlier have that hole. See issue #152, the `TLS_HS_SEQ_CHECK` macro
 in `src/tls_hs_seq.inc`, and `tools/test_hs_sequence.py`.
 
+**Since v0.7.1 more malformed messages end the handshake** (`TLS HANDSHAKE
+FAILED`):
+
+- a Certificate handled in place (always on `ip65-onchip`; on the UCI images
+  when the whole message sits in one record) whose `certificate_list` is empty
+  or whose lengths do not agree with each other and with what was received.
+  Before this, an empty list followed by leftover bytes shaped like a
+  certificate was accepted;
+- on a build without `PQ_HYBRID=1` (`ip65-onchip`), any ServerHello other than
+  the single 90-byte shape a conforming server sends to this ClientHello: empty
+  session id, `supported_versions` and an x25519 `key_share` in either order,
+  alone in one record. A crafted ServerHello could previously hang that parser;
+  a legal ServerHello split across records is refused;
+- a CertificateVerify whose ECDSA signature is not strict DER with exact
+  lengths.
+
 **Name validation alone does not fix this.** Without a chain to a trust
 anchor, an attacker who can redirect your connection simply self-signs a
 certificate carrying the *correct* name and the check passes. What it buys is
@@ -407,7 +428,8 @@ $22-$2B   ECDSA bignum pointers (fp_src1..fp_loop)
 $1E-$2F   X25519 sibling field/ladder slots (time-shared with the above)
 $39-$3A   fp_mul_i/j
 $3B-$3C   ec_scalar_ptr
-$3D       nistcurves_zp_ptr2 (the sibling's ZP override slot)
+$3D-$3E   nistcurves_zp_ptr2 (the sibling's ZP override slot; $3E is also
+          tls_hs_ptr's low byte, which ecdsa_verify therefore overwrites)
 $40-$7F   fe_wide, the X25519 sibling's 64-byte product (ZP_WIDE)
 $FB-$FF   General pointers (save/restore around ip65 calls)
 ```
@@ -569,6 +591,9 @@ TLS 1.3 records can be up to 16,384 bytes. The ClientHello negotiates
 **Requirements:**
 - [cc65 toolchain](https://cc65.github.io/) — ca65 + ld65
 - GNU Make
+- `python3` — to link a comb build (`USE_NISTCURVES_ONCHIP_COMB=1` without
+  `COLD_BANK=0`; the link writes a SHA-256 into the PRG) and the two shipped
+  UCI products (`TRUST_STORE=1 PQ_HYBRID=1`), so `make package` needs it too
 - VICE (`x64sc`) — only for `make run` and the test harness
 
 ```bash
@@ -593,7 +618,7 @@ earlier one and then do not rebuild from the tag; see that release's notes):
 ```bash
 git clone --recursive https://github.com/JC-000/c64-https.git
 cd c64-https
-git checkout v0.7.0
+git checkout v0.7.1
 git submodule update --init --recursive
 make ip65-libs
 make package            # then: make package-verify
@@ -636,7 +661,7 @@ The knobs, all read straight from the Makefile:
 | `BACKEND=ip65\|uci` | selects `cfg/c64-https-$(BACKEND).cfg` and `src/net/$(BACKEND)/`. Default `ip65`. |
 | `USE_NISTCURVES_ONCHIP=1` | no-REU P-256 verify profile. Keeps the base cfg. |
 | `USE_NISTCURVES_ONCHIP_COMB=1` | implies onchip, adds the Lim-Lee comb + a boot precompute into REU bank 2. **Needs an REU.** Switches to `cfg/c64-https-$(BACKEND)-onchip-cold.cfg`: code that runs only with no connection open (the target prompt, the trust store) is kept in the REU and fetched into `cert_buf` per call. `COLD_BANK=0` keeps it resident and links `cfg/c64-https-$(BACKEND)-onchip.cfg`. |
-| `HTTPS_HOST=` / `HTTPS_PATH=` | the target baked into the image (the only one on ip65; the RETURN default of the UCI prompt). Hosts over 63 chars are a build error. |
+| `HTTPS_HOST=` / `HTTPS_PATH=` | the target baked into the image (the only one on ip65; the RETURN default of the UCI prompt). Hosts over 63 chars are a build error. What characters they may hold: below the table. |
 | `HTTPS_SNI=` | SNI override, when it must differ from `HTTPS_HOST` (e.g. dialling an IP). |
 | `HTTPS_PIN_SPKI_SHA256=` | pin the server's leaf key (SHA-256 of its SPKI; `tools/spki_pin.py <host>`). Aborts on any other key. Unset = no pin. |
 | `HTTPS_PIN_WARN=1` | with a pin: report a mismatch on screen and continue instead of aborting. |
@@ -645,7 +670,7 @@ The knobs, all read straight from the Makefile:
 | `TRUST_BUNDLE_KEY_INC=` | the `.inc` holding the bundle's public key and generation floor (`tools/trust_bundle.py inc`). Default: the repository's TEST-ONLY key, whose private half is committed. |
 | `TRUST_RELEASE=1` | marks a release build: with `TRUST_BUNDLE=1` it refuses the TEST-ONLY key (at parse time, at assembly and by scanning the linked PRG). Changes no byte otherwise. |
 | `P384_BUILD_DATE=YYYYMMDD` | the P-384 chain check's build date (`TRUST_STORE=1 PQ_HYBRID=1` products only). Default: HEAD's commit date, so a build outside a git checkout must set it (the build fails with that message otherwise). |
-| `VERIFIERS_VERSION=X.Y.Z` | the version in the verifier file's name, `VERIFIERS-<ONCHIP\|COMB>-X.Y.Z.BIN` (`TRUST_STORE=1 PQ_HYBRID=1` products only; default 0.7.0, rides the PRG, so a change relinks). `make package` does not use this default: it needs the value, or a `vX.Y.Z` tag at `HEAD`. |
+| `VERIFIERS_VERSION=X.Y.Z` | the version in the verifier file's name, `VERIFIERS-<ONCHIP\|COMB>-X.Y.Z.BIN` (`TRUST_STORE=1 PQ_HYBRID=1` products only; default 0.7.1, rides the PRG, so a change relinks). `make package` does not use this default: it needs the value, or a `vX.Y.Z` tag at `HEAD`. |
 | `HTTPS_BODY_TO_REU=1` | stream the response body into the REU instead of `http_resp_buf`. UCI only. |
 | `VIC_BLANK=0` | degrade `vic_blank`/`vic_unblank` to `RTS`. A/B measurement control. |
 | `CA65`, `LD65`, `VICE` | toolchain overrides. |
@@ -653,6 +678,18 @@ The knobs, all read straight from the Makefile:
 `ENABLE_P384_VERIFY`, `USE_OVERLAY_P384_EMBED`, `KEEP_CRYPTO_SWAP`,
 `EMBED_P256_OVERLAY` and `USE_OVERLAY_P256_EMBED` are retired: the Makefile
 refuses any value. See Known Issues.
+
+**The target strings are embedded byte for byte, or the build fails.**
+`HTTPS_HOST` and `HTTPS_SNI` take `A-Z a-z 0-9 . _ -` only: no port, path or
+space. `HTTPS_PATH` takes any printable ASCII, including quotes, `$`, `\` and
+space, exactly as typed. make does not expand them: `$(VAR)` in a value stays
+text and `$$` stays two characters. A space is embedded as is, which does not
+make a valid request line, so percent-encode it for a real server. make itself
+drops leading blanks from a command-line value. Two combinations are refused:
+
+- `make -e` (also `e` in `MAKEFLAGS`) with any of the three set;
+- `make package`, `package-verify` or `package-m3-demo` with any of the three
+  set, on the command line or in the environment. Unset them.
 
 **A flag change no longer needs `make clean` (#159).** make tracks source
 timestamps rather than the command line, so switching `BACKEND=` or a
@@ -717,15 +754,16 @@ it is supposed to detect.
 
 ## Project Status
 
-Current status of the three shipped products (re-measured at the
-`libs/nistcurves` v0.17.0 pin with cc65 from Homebrew; the PRGs are byte-identical to the v0.15.0 pin's; `make clean` before each, then `stat` the PRG and
+Current status of the three shipped products (measured 2026-12-25 on the
+v0.7.1 sources at the `libs/nistcurves` v0.17.0 pin, cc65 from Homebrew;
+`make clean` before each, then `stat` the PRG and
 `grep -c '^al ' build/labels.txt`):
 
 | product | PRG | labels |
 |---|---:|---:|
-| `c64-https-ip65-onchip` | 47,105 B | 2,430 |
-| `c64-https-uci-onchip`  | 47,105 B | 3,505 |
-| `c64-https-uci-comb`    | 51,201 B | 3,748 |
+| `c64-https-ip65-onchip` | 47,105 B | 2,294 |
+| `c64-https-uci-onchip`  | 47,105 B | 3,539 |
+| `c64-https-uci-comb`    | 51,201 B | 3,791 |
 
 The unshipped default profiles land on the same two PRG sizes (47,105 B /
 51,201 B) with fewer labels, which is the point: **the PRG size is not a
@@ -763,6 +801,14 @@ Progress:
 
 ### Known Issues
 
+- **The REU viewer build does not assemble with the trust store and the hybrid
+  together.** `HTTPS_BODY_TO_REU=1` with `TRUST_STORE=1 PQ_HYBRID=1` stops at a
+  branch range error in `src/boot.s`.
+- **A disk error at OPEN can look like a missing slot file.** The trust store
+  takes a `FILE DOESN'T EXIST` answer as that: the slot counts as absent.
+- **The key extractor bounds only where a match starts.** The BIT STRING
+  length and the 64 public-key bytes are read without a check against the end of
+  the certificate.
 - **The handshake is slow, and the ECDSA P-256 verify dominates it.** Every figure here is quoted from the measurement record in `CLAUDE.md`. Except where noted they were taken at the **`libs/nistcurves` v0.6.0 pin**, and the pin is now v0.17.0, so treat them as a baseline rather than as current. The one verify sweep re-measured since is comb, at the v0.11.2 pin: 46.986 / 24.440 / 16.402 s verify at 16 / 32 / 48 MHz (U64E, n=3, VIC blanking active). End-to-end handshake + GET against the local listener, U64E, master 2ceb5b1: **80.8 s** (REU profile, 48 MHz), **45.5 s** (onchip profile, 48 MHz), **1,157.7 s** (REU, stock 1 MHz). One point of that sweep has been carried forward: 48 MHz REU measures **82.1 s** at v0.9.1 and **82.4 s** at v0.10.1 (n=1 each, so the 0.4% step between them is noise; the 1.6% from v0.6.0 is the FIPS 186-5 public-key validation gate v0.7.0 added). No other point of that sweep has been re-measured. Newer handshake timings at the v0.15.0 pin (same PRG bytes as v0.17.0) exist for both UCI images: U64E at 48 MHz (`docs/release-notes-v0.6.0.md`) and C64 Ultimate at 64 MHz (end of `docs/engineering-notes.md`). They stop at client Finished, so they do not compare directly with the handshake + GET figures here. On the REU-less stock-C64 path (ip65 + onchip, no REU, honest 1 MHz in VICE) the whole run measured **2,159.7 s = 36.0 min**, of which the verify stretch alone was 1,416.7 s. That is fine for the local listener, which holds the connection open; it exceeds a typical 10-30 s real-world server handshake window.
 - **P-384 is retired from the handshake.** (The CA check above verifies a P-384 CA signature after the connection is closed; that is separate.) In the handshake the client verifies ECDSA P-256 only: the ClientHello offers `ecdsa_secp256r1_sha256` (0x0403) alone, and a P-384, RSA or Ed25519 certificate, or a 0x0503 CertificateVerify, is refused (`tools/test_curve_refusal.py`). One caveat, because the key extractor scans rather than parses: a leaf that also carries a P-256 public-key pattern later in its bytes has THAT key extracted, and CertificateVerify is checked against it.
 - **Real-server reach is UCI + turbo only, and has size limits.** The public-internet HTTPS above works on both UCI images (`uci-onchip` and `uci-comb`) at turbo, though lwn.net is on record for comb only; the stock-C64 ip65 path is far too slow for a real server's connection window (~36 min/handshake). Among real leaves, en.wikipedia.org's 1636 B leaf needs the 2048 B UCI `cert_buf` (fits); anything larger, or a server that ignores `max_fragment_length` and sends >548 B records (e.g. Cloudflare), is out of scope. Cloudflare additionally enforces a ~15 s connect-to-first-request deadline the C64 cannot meet and is deliberately unsupported.
@@ -816,6 +862,12 @@ sets the wall-clock floor for the whole run.
 | `reu_row_abi` | REU profile only |
 | `hs_sequence` | needs `BACKEND=uci` |
 
+Suites added after that snapshot are not in the table, among them
+`resp_display`, `curve_refusal`, `hs_gate_pins` and `certverify_der`;
+`SUITE_ORDER` is the list. The P-384 policy and driver suites
+(`tools/test_p384_policy.py`, `tools/test_p384_driver.py`, run directly) build
+with a fixed ring date, so their verdicts do not move with the commit date.
+
 ```bash
 tools/mkvenv.sh && . .venv-$(python3 -c 'import sys;print("%d.%d"%sys.version_info[:2])')/bin/activate
 
@@ -844,6 +896,8 @@ python3 tools/test_reu_row_abi.py       # reu_fetch_mul_row takes its row index 
 python3 tools/test_hs_sequence.py       # BACKEND=uci only — skipped by the runner on an ip65 build
 
 # Not dispatched by run_all_tests.py — run these directly
+python3 tools/test_cold_bank.py        # comb cold bank on a 6502 model; builds its own comb image
+python3 tools/test_cold_bank_vice.py   # the same bank under VICE, incl. a cut-short LOAD
 python3 tools/test_tls_deframer.py     # streaming deframer; needs BACKEND=uci and minted cert fixtures.
                                        # Deliberately undispatched: its run_tests() has a different
                                        # signature and returns a 4-tuple (UNDISPATCHED_SUITES says why).
@@ -899,24 +953,11 @@ that this is not a statement about the C64 suites or the rig scripts.
 `pytest tests/` and `pytest tools/uci/` both exit 5, "no tests ran", with
 an explanation naming the right README.
 
-**One of those modules is not build-independent, and this surprises people.**
-`tools/test_uci_data_acc.py` executes the shipped 6502 bytes out of
-`build/c64-https.prg`, so it needs a `BACKEND=uci` build sitting in `build/`.
-It is still pure-logic — no VICE, no hardware, well under a second — but it
-means a bare root `pytest` is **red by design on an ip65 or stale build**,
-because an involuntary skip is treated as a failure (#158, #165). Measured
-2026-09-05, same tree, same command, only the build differing:
-
-```
-BACKEND=uci build in build/    ->  55 passed
-default ip65 build in build/   ->  3 failed, 52 passed
-```
-
-If you are working the ip65 lane, say so explicitly rather than ignoring the
-red: `C64_UCI_TESTS_OPTIONAL=1 pytest` skips those three loudly (the skip
-message states that the exit 0 certifies nothing) and exits 0. Dropping the
-module from `testpaths` instead would trip
-`tools/test_pytest_boundary.py`.
+**Some of those modules execute shipped 6502 bytes of a `BACKEND=uci` build**
+(the `tools/test_uci_*.py` ones). `conftest.py` gives them a fresh private UCI
+build, whatever `build/` holds, so a bare `pytest` needs `git`, cc65 and make.
+If that build fails the run fails; `C64_UCI_TESTS_OPTIONAL=1` turns it into a
+loud skip.
 
 `testpaths` applies only when pytest is invoked from the rootdir, so from
 a subdirectory you get that subdirectory instead — from `tools/`, the same
