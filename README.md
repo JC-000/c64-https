@@ -252,10 +252,10 @@ otherwise, and nothing here said it before:
   a read shorter than the file's size on disk, or a file too long to be a
   store), it names it (`TRUSTED-HOSTS.A UNREADABLE`, or `.B`). The fetch goes
   on with the other slot only if that one is good and the named one, itself
-  read short of its size, still shows a header older than the good one's; the
-  next save then rewrites the named file. That header comes from an incomplete
-  read and no checksum covers it, so the rule trusts it. Otherwise the client
-  fails closed: `TRUST FAIL nn`, then the `CONTINUE UNPINNED? Y/N` question. On `/USB1` a disk read error essentially never gets
+  read short of its size, still shows a header older than the good one's (that
+  header is not checksum-verified, because the read was incomplete); the next
+  save then rewrites the named file. Otherwise the client fails closed:
+  `TRUST FAIL nn`, then the `CONTINUE UNPINNED? Y/N` question. On `/USB1` a disk read error essentially never gets
   that far, because the firmware marks the USB device failed and the good slot
   cannot be read either (`TRUST FAIL 04` or `0B`); recovery there mostly means
   an over-long file. Elsewhere a read error recovers only for a slot over

@@ -30,7 +30,8 @@ All end in `TLS HANDSHAKE FAILED`.
   not the one shape this ClientHello allows** (#344): 90 bytes, empty session
   id, `supported_versions` and an x25519 `key_share` in either order, alone in
   one record. A crafted ServerHello could previously hang the machine there. A
-  legal ServerHello split across records is refused, as before.
+  legal ServerHello split across records is refused; the old parser did not
+  check the record's length and only ever took one record.
 - **A CertificateVerify signature that is not strict DER** (#351). No forgery
   was found behind the lenient parser; the change refuses what DER does not
   allow.
@@ -125,10 +126,16 @@ or `VERIFIERS-COMB-0.7.1.BIN`, attached beside them.
 ### M3 demo
 
 The v0.6.1 M3 demo files are carried forward unchanged, as in v0.7.0. They were
-not rebuilt, so they do **not** contain the response display fix (#348): the M3
-client prints the body with the same routine as the native images, and at
-v0.6.1 it does not stop at the body's length. By reading, a short response after
-a longer one can show the end of the earlier one; this was not run.
+not rebuilt, so they do **not** contain two of the #348 fixes. The M3 client
+shares the menu, the network init and the body printing with the native images,
+and at v0.6.1:
+
+- the body print does not stop at the body's length, so a short response after a
+  longer one can show the end of the earlier one;
+- a failed `I` does not clear the initialised flag, so after an earlier
+  successful init `G` still dials (a wedged interface halts instead).
+
+Both are by reading the v0.6.1 source; neither was run.
 
 ---
 
@@ -154,8 +161,10 @@ Run on this release's sources; `run_all_tests.py` builds each backend with bare
 ### Hardware and emulator runs made while the changes were reviewed
 
 These ran each PR's **own branch image**, not the release images and not the
-merged tree, on an Ultimate 64 Elite, at 48 MHz unless stated. UCI images were
-built with a test trust-store folder where the rig requires one. Firmware: the
+merged tree, on an Ultimate 64 Elite, at 48 MHz unless stated. Some rig images
+differed from a release build: a test trust-store folder where the rig requires
+one, `HTTPS_PORT=4433` for the trust policy rig, and an SNI override for the
+local-listener runs of #343 and #351. Firmware: the
 #347 and #350 runs were on a bench (development) build, 3.15a `b0aef6add`, core
 1.51; the #340 runs report 3.15a without naming the build; the #343, #345, #348
 and #351 runs did not record a version.
