@@ -1045,6 +1045,19 @@ def test_connect_drain_timeout_without_an_id_closes_nothing():
                 NET_TCP_CONNECT_FAIL)
 
 
+def test_connect_status_drain_timeout_closes_the_socket():
+    """C09-3, the second exit: the response drained, the status never ended."""
+    uci = AbortModel([(b"\x07", _Endless()), (b"", OK), CONNECT_OK])
+    cpu, mem, labels = _require(uci)
+    carry = _connect(cpu, labels)
+    closes = [b for b, _ in uci.parsed if b[1] == CMD_SOCKET_CLOSE]
+    base._check(closes == [bytes([TARGET_NETWORK, CMD_SOCKET_CLOSE, 7])], (
+        "C09-3: status drain timeout: SOCKET_CLOSE commands %r, expected one "
+        "for socket 7" % closes))
+    _after_bail(cpu, mem, uci, labels, carry,
+                "C09-3: connect status drain timeout", NET_TCP_CONNECT_FAIL)
+
+
 class _Endless(bytes):
     """A status queue that never runs dry (the model's len() test)."""
     def __len__(self):
@@ -1200,6 +1213,7 @@ TESTS = (
     test_rejected_close_is_reported_and_leaves_no_bytes,
     test_rejected_dhcp_probe_does_not_prefix_the_next_probe,
     test_connect_drain_timeout_closes_the_socket,
+    test_connect_status_drain_timeout_closes_the_socket,
     test_connect_drain_timeout_without_an_id_closes_nothing,
     test_send_zero_written_is_a_failed_send,
     test_send_count_above_the_chunk_is_a_failed_send,
