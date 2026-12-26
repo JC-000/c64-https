@@ -151,11 +151,16 @@ tls_handle_certificate:
         lda (tls_hs_ptr),y
         cmp #TLS_HS_CERTIFICATE
         beq @cert_type_ok
-        jmp @cert_error
+@cert_error:                        ; shared refusal: C=1 (kept up here so
+        sec                         ; every branch below reaches it)
+        rts
 @cert_type_ok:
         iny                         ; Y=1
 
-        ; --- Skip 24-bit handshake length [1-3] ---
+        ; --- 24-bit handshake length [1-3]: high byte must be 0; [2-3] are
+        ; bound to certificate_list's length below ---
+        lda (tls_hs_ptr),y
+        bne @cert_error
         iny                         ; Y=2
         iny                         ; Y=3
         iny                         ; Y=4
@@ -176,7 +181,44 @@ tls_handle_certificate:
         iny                         ; Y=7
         lda (tls_hs_ptr),y           ; cert_list_len low byte
         sta cert_list_len_lo
-        iny                         ; Y=8
+
+        ; The message is exactly ctx_len(1)=0 + list_len(3) + list: msg_len
+        ; == list_len + 4 (RFC 8446 4.4.2). Both lengths are the server's, so
+        ; this ties list_len to what the message really holds; with the entry
+        ; bound below the entry header and cert stay inside the message.
+        ldy #3
+        clc
+        lda cert_list_len_lo
+        adc #4
+        tax                         ; X = low of list_len + 4
+        lda cert_list_len_hi
+        adc #0
+        bcs @cert_error             ; list_len + 4 > $FFFF
+        dey                         ; Y=2
+        cmp (tls_hs_ptr),y          ; msg_len high
+        bne @cert_error
+        iny                         ; Y=3
+        txa
+        cmp (tls_hs_ptr),y          ; msg_len low
+        bne @cert_error
+.ifndef TLS_STREAM_DEFRAME
+        ; ip65: tls_hs_ptr = tls_rec_buf and the record layer never checks
+        ; the message length, so the message (msg_len + 4 = list_len + 8)
+        ; must fit in the decrypted record. (UCI: the deframer dispatches
+        ; here only for a message wholly inside the record.)
+        lda tls_rec_len
+        sec
+        sbc cert_list_len_lo
+        tax
+        lda tls_rec_len+1
+        sbc cert_list_len_hi
+        bcc @cert_error
+        bne @rec_fits
+        cpx #8
+        bcc @cert_error
+@rec_fits:
+.endif
+        ldy #8                      ; Y=8
 
         ; --- First CertificateEntry ---
         ; cert_data length [8-10] (24-bit)
@@ -190,6 +232,22 @@ tls_handle_certificate:
         sta cert_data_len_lo
         iny                         ; Y=11
 
+        ; certificate_list must be non-empty (RFC 8446 4.4.2) and hold this
+        ; entry: list_len >= 3 + data_len + 2. Same refusal as the streamed
+        ; route (df_cs_entry==0): a list that is empty or too short would
+        ; otherwise read the entry from bytes past the message.
+        lda cert_list_len_lo
+        sec
+        sbc cert_data_len_lo
+        tax
+        lda cert_list_len_hi
+        sbc cert_data_len_hi
+        bcc @cert_error
+        bne @list_fits
+        cpx #5
+        bcc @cert_error
+@list_fits:
+
         ; cert_data starts at (tls_hs_ptr) + Y
         ; Store pointer to cert data
         tya
@@ -200,51 +258,10 @@ tls_handle_certificate:
         adc tls_hs_ptr+1
         sta cert_data_ptr+1
 
-        ; Save cert_data start offset for extension skipping later
-        sty cert_data_offset
-
-        ; --- Parse X.509 certificate to extract ECDSA public key ---
-        jsr x509_extract_pubkey
-        bcc @cert_key_ok
-        jmp @cert_error
-
-@cert_key_ok:
-        ; Public key is now in ecdsa_pubkey_x/y.
-        ; Skip past cert_data + extensions to be done.
-
-        ; Advance Y past cert_data
-        lda cert_data_offset
-        clc
-        adc cert_data_len_lo
-        sta zp_tmp1                 ; low byte of position after cert_data
-        lda #0
-        adc cert_data_len_hi
-        sta zp_tmp2                 ; high byte adjustment (for >256 byte certs)
-
-        ; For MVP, we use zp_ptr as a 16-bit index into tls_rec_buf.
-        ; Skip extensions after the leaf cert.
-        lda zp_tmp1
-        sta cert_parse_pos
-        lda zp_tmp2
-        sta cert_parse_pos+1
-
-        ; Read extensions length (2 bytes) at cert_parse_pos
-        ; For simplicity, assume offset < 256 for now (typical small certs)
-        ldy zp_tmp1
-        lda (tls_hs_ptr),y
-        sta cert_ext_len_hi
-        iny
-        lda (tls_hs_ptr),y
-        sta cert_ext_len_lo
-        iny
-
-        ; Done — we only need the leaf cert's public key.
-        clc
-        rts
-
-@cert_error:
-        sec
-        rts
+        ; Parse X.509 certificate to extract the ECDSA public key. Its carry
+        ; is this handler's result (C=0 key found). Only the leaf matters;
+        ; the extensions after it are not read.
+        jmp x509_extract_pubkey
 
 ; =============================================================================
 ; x509_extract_pubkey - Extract ECDSA public key from DER certificate
@@ -770,10 +787,6 @@ cert_list_len_lo:   .res 1
 cert_data_len_hi:   .res 1
 cert_data_len_lo:   .res 1
 cert_data_ptr:      .res 2          ; pointer to DER cert data in tls_rec_buf
-cert_data_offset:   .res 1          ; Y offset where cert_data starts
-cert_parse_pos:     .res 2          ; 16-bit parse position
-cert_ext_len_hi:    .res 1          ; extensions length high
-cert_ext_len_lo:    .res 1          ; extensions length low
 cert_end_lo:        .res 1          ; end address of cert data (low)
 cert_end_hi:        .res 1          ; end address of cert data (high)
 cert_bs_len:        .res 1          ; BIT STRING content length

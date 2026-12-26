@@ -619,13 +619,20 @@ def run_cases(transport, labels):
     # the previous connection's key. Two streamed framings: split inside the
     # header (the audit's repro), and byte by byte.
     empty_cert = cert_msg([])
-    # Only the two STREAMED framings are pinned. A whole-record empty list
-    # takes the in-place route, where tls_handle_certificate has NO
-    # cert_list_len == 0 guard: it reads a CertificateEntry header at message
-    # offset 8, past the end of the message, so whether it is refused depends
-    # on the bytes that happen to follow (stale buffer contents, the next
-    # message type, the inner content type). That is a product finding
-    # (batch-4a review G-3), deliberately NOT pinned here in either direction.
+    # The WHOLE-record framing takes the in-place route into
+    # tls_handle_certificate, which refuses an empty list itself (X01-3,
+    # batch-4a review G-3; unit pin: test_hs_gate_pins.py [4]). A bare empty
+    # message would be refused even by the old handler if the byte after it
+    # happened to be zero/garbage, so the control puts a well-formed
+    # CertificateEntry for the real leaf RIGHT AFTER the empty message in the
+    # same record: the old handler took the key from it (events ['msg', ...]),
+    # the fixed one refuses at the first message (ERR_DISPATCH).
+    fake = len(leaf_der).to_bytes(3, "big") + leaf_der + b"\x00\x00"
+    rig.reset()
+    ev = rig.drive([empty_cert + fake],
+                   states=[TLS_STATE_CERTIFICATE, TLS_STATE_CERT_VERIFY])
+    check("empty certificate_list rejected (whole record, entry-shaped bytes after)",
+          ev == [("err", ERR_DISPATCH)], f"events={ev}")
     for tag, parts in (
             ("streamed: split after 2 B", [empty_cert[:2], empty_cert[2:]]),
             ("streamed: byte by byte", chunks(empty_cert, 1))):
