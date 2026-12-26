@@ -81,7 +81,7 @@ STUBDIR = os.path.join(ROOT, "tools", "p384_driver_test")
 _pq.LABELS = pathlib.Path(os.path.join(BUILD, "labels.txt"))
 tm.LABELS_PATH = os.path.join(BUILD, "labels.txt")
 PRODUCTS = tm.PRODUCTS
-VERSION = "0.7.0"
+VERSION = "0.7.1"
 
 P256, EMPTY, P384L = 0xA5, 0x00, 0x5A
 BORDER_PRIOR = 0x02     # must equal none of $D021 (KERNAL $06), the busy colour $0B, the boot default $0E: a
