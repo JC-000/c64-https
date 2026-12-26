@@ -58,7 +58,6 @@
 .import uci_status_seen
 .import uci_status_tail
 .import uci_wait_idle
-.import uci_wait_not_busy
 .import uci_begin_cmd
 .import uci_put_byte
 .import uci_push_wait
@@ -794,11 +793,10 @@ net_tcp_connect:
 ; firmware caps a single SOCKET_WRITE at DATA_QUEUE_MAX. Inner loop walks
 ; the source with a 16-bit index via a self-modified `LDA abs,y` — we
 ; advance the patched base address by 256 every time Y rolls over.
-; Response: 2 bytes = written_lo/hi (LE). If written != requested we set
-; UCI_ERR_SHORT_WRITE but still return C=0 so the caller can continue
-; (mirrors ip65 behaviour that treats short writes as best-effort). A
-; written count of $FFFF (lwip_send's -1), or a reply that is not exactly
-; the 2-byte count, is a failed send: C=1, $87.
+; Response: 2 bytes = written_lo/hi (LE). A partial write is continued with
+; the unsent bytes and sets nothing. A written count of 0 or above the chunk
+; (including $FFFF, lwip_send's -1), or a reply that is not exactly the
+; 2-byte count, is a failed send: C=1, $87.
 ; =============================================================================
 net_tcp_send:
         sta uci_send_ptr_lo
@@ -894,6 +892,15 @@ net_tcp_send:
         jmp @sb_loop
 
 @sb_push:
+        ; The inner loop counted uci_chunk_len down to 0. Put the chunk
+        ; length back from what it walked (Y, and the patched high byte): the
+        ; written count is bounded by it below.
+        sty uci_chunk_len+0
+        lda @sb_load+2
+        sec
+        sbc uci_send_ptr_hi
+        sta uci_chunk_len+1
+
         jsr uci_push_wait
         bcs @sb_bail            ; wedged waiting for the SOCKET_WRITE response
 
@@ -913,8 +920,8 @@ net_tcp_send:
         sta uci_resp_dst
         lda #>uci_write_resp
         sta uci_resp_dst+1
-        lda #$02
-        sta uci_resp_max
+        lda #$03                    ; one more than a count, so a longer
+        sta uci_resp_max            ; reply does not pass as one
         jsr uci_read_resp_bytes
 
         jsr uci_drain_resp
@@ -922,43 +929,31 @@ net_tcp_send:
         jsr uci_drain_status
         bcs @sb_bail
         jsr uci_ack
-@sb_continue:
-
-        ; Sanity: if written != requested-for-this-chunk, flag short-write.
-        ; We still treat the send as done (MVP semantics).
-        ; Recompute the requested chunk — we've zeroed uci_chunk_len inside
-        ; the inner loop, so recompute from the delta between pre-chunk
-        ; rem and post-chunk rem by using the written count directly.
-        ; Simpler: if written_hi/lo both match what we just dec'd off, OK.
-        ; For MVP we only flag if written == 0 but we asked for > 0.
-        ;
-        ; A negative count is lwip_send's -1 (write_socket passes ret
-        ; through; "12,SEND ERROR: n" on the status channel), e.g. a peer
-        ; that has closed. Taken as a length it moved the pointer back one
-        ; and GREW uci_send_rem by one per round trip, so the loop ran
-        ; ~65k SOCKET_WRITEs (~45 min) before rem wrapped to zero and it
-        ; returned C=0. A chunk is at most 800 B, so bit 15 is never a count.
-        ;
-        ; A reply that is not exactly 2 bytes carries no count at all, and
-        ; uci_write_resp would still hold the PREVIOUS chunk's: the #230(a)
-        ; mis-parse ("21,UNKNOWN COMMAND", empty reply) is that shape. Same
-        ; verdict as uci-m3's send: $87, C=1.
+        ; The count must be exactly 2 bytes and 1..chunk; anything else is a
+        ; failed send, C=1 $87.
+        ;   - Not 2 bytes: no count at all (uci_write_resp would still hold
+        ;     the previous chunk's), the #230(a) mis-parse shape.
+        ;   - Above the chunk: includes $FFFF, lwip_send's -1. Taken as a
+        ;     length, uci_send_rem underflows and the loop sends RAM past the
+        ;     buffer.
+        ;   - Zero: nothing was sent, so reporting success would be false.
+        ; A partial count is not an error: the loop sends the rest.
         lda uci_resp_count
         cmp #2
         bne @sb_no_count
-        lda uci_write_resp+1
-        bpl @sb_counted
+        lda uci_chunk_len+0
+        cmp uci_write_resp+0
+        lda uci_chunk_len+1
+        sbc uci_write_resp+1        ; C=1 iff written <= chunk
+        bcc @sb_no_count
+        lda uci_write_resp+0
+        ora uci_write_resp+1
+        bne @sb_had_write
 @sb_no_count:
         lda #UCI_ERR_SHORT_WRITE
         sta net_last_error
         sec
         rts
-@sb_counted:
-        lda uci_write_resp+0
-        ora uci_write_resp+1
-        bne @sb_had_write
-        lda #UCI_ERR_SHORT_WRITE
-        sta net_last_error
 @sb_had_write:
 
         ; Advance source pointer by the ACTUAL written count (not the
@@ -979,12 +974,6 @@ net_tcp_send:
         lda uci_send_rem+1
         sbc uci_write_resp+1
         sta uci_send_rem+1
-
-        ; If we got a zero written back on a nonempty request, bail to
-        ; avoid an infinite loop (caller already has UCI_ERR_SHORT_WRITE).
-        lda uci_write_resp+0
-        ora uci_write_resp+1
-        beq @sb_done
 
         lda uci_send_rem+0
         ora uci_send_rem+1
@@ -1056,15 +1045,17 @@ net_tcp_send:
 ; abort wait), ~20 s for the pair where it was ~10 s before.
 ;
 ; SCOPE (#221). Routed here: net_tcp_send's push-wait and drain exits;
-; net_tcp_connect's entry wait, push wait and both drain pairs; and
+; net_tcp_connect's entry wait, push wait and drain pair; and
 ; net_tcp_close's push wait and drains (its entry wait aborts and retries
-; the close once instead, #243). NOT routed: net_poll's
-; exits (they force NET_TCP_ERROR, and the close that follows meets the
-; open transaction at its entry wait, which now aborts it),
-; net_dhcp_acquire's, and net_tcp_send's entry wait (C=1 to a caller that
-; then closes or reconnects, and both entry waits now abort). So a dirty
-; interface costs at most one 5 s entry wait plus the abort, instead of
-; every later connect failing until reboot.
+; the close once instead, #243). The rejected-push exits of connect, send,
+; poll and close come here too, and net_dhcp_acquire's calls uci_abort:
+; only the reset removes the rejected bytes. NOT routed: net_poll's wait
+; and drain exits (they force NET_TCP_ERROR, and the close that follows
+; meets the open transaction at its entry wait, which now aborts it),
+; net_dhcp_acquire's wait exits, and net_tcp_send's entry wait (C=1 to a
+; caller that then closes or reconnects, and both entry waits now abort).
+; So a dirty interface costs at most one 5 s entry wait plus the abort,
+; instead of every later connect failing until reboot.
 ; =============================================================================
 uci_txn_bail:
         jsr uci_abort               ; waits for reset AND idle ($35)
@@ -1234,7 +1225,7 @@ uci_send_ptr_lo:      .res 1          ; source ptr for SOCKET_WRITE
 uci_send_ptr_hi:      .res 1
 uci_send_rem:         .res 2          ; 16-bit bytes remaining to send
 uci_chunk_len:        .res 2          ; 16-bit bytes remaining in current chunk
-uci_write_resp:       .res 2          ; written_lo/hi from SOCKET_WRITE
+uci_write_resp:       .res 3          ; written_lo/hi + the over-long byte
 uci_read_hdr:         .res 2          ; actual_len_lo/hi from SOCKET_READ
 uci_poll_rem:         .res 2          ; net_poll per-cycle remaining
 uci_req_len:          .res 2          ; net_poll: clamped SOCKET_READ maxlen
