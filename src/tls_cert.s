@@ -636,6 +636,36 @@ tls_handle_cert_verify:
         lda (tls_hs_ptr),y           ; low byte
         sta cv_sig_len
 
+        ; --- The handshake length [1-3] is exactly scheme + length + sig ---
+        ; (a sum that wraps leaves a signature the DER parser refuses)
+        clc
+        adc #4
+        ldy #3
+        cmp (tls_hs_ptr),y
+        bne @cv_bad_length
+        dey                         ; Y=2
+        lda (tls_hs_ptr),y
+        dey                         ; Y=1
+        ora (tls_hs_ptr),y
+.ifdef TLS_STREAM_DEFRAME
+        beq @cv_length_ok
+.else
+        bne @cv_bad_length
+        ; ip65: the message (sig_len + 8 bytes) must lie inside the
+        ; decrypted record; the record layer never checks the handshake
+        ; length. (UCI: the deframer dispatches only a complete message.)
+        lda tls_rec_len+1
+        bne @cv_length_ok
+        lda cv_sig_len
+        clc
+        adc #7                      ; a wrap here: the DER parser refuses
+        cmp tls_rec_len
+        bcc @cv_length_ok
+.endif
+@cv_bad_length:
+        jmp @cv_error
+@cv_length_ok:
+
         ; --- Parse DER signature into ecdsa_sig_r/s ---
         ; Signature data starts at (tls_hs_ptr)+8
         lda tls_hs_ptr
@@ -647,10 +677,6 @@ tls_handle_cert_verify:
         sta zp_ptr+1
         lda cv_sig_len
         sta zp_count
-
-        ; Set component length for P-256 (32 bytes)
-        lda #32
-        sta ecdsa_sig_len
 
         lda #$23
         sta tls_recv_sub_progress

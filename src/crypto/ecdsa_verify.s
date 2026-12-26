@@ -9,7 +9,7 @@
 ;
 ; Inputs provided by TLS cert handler (big-endian, 32 bytes each):
 ;   ecdsa_hash, ecdsa_sig_r, ecdsa_sig_s, ecdsa_pubkey_x, ecdsa_pubkey_y
-; Plus: ecdsa_curve_id (0 = P-256), ecdsa_sig_len, ecdsa_hash_len.
+; Plus: ecdsa_curve_id (0 = P-256), ecdsa_hash_len.
 ;
 ; Output: C=0 signature VALID, C=1 INVALID or unsupported curve.
 ;
@@ -60,14 +60,12 @@
 .import ecdsa_hash
 .import ecdsa_sig_r
 .import ecdsa_sig_s
-.import ecdsa_sig_len
 .import ecdsa_pubkey_x
 .import ecdsa_pubkey_y
 
 ; 160-byte packed struct (SHADOW_BSS via CRYPTO_BSS below)
-; ev_der_int_len / ev_der_copy_cnt retained for DER parser
+; ev_der_int_len is the DER parser's one byte of scratch
 .import ev_der_int_len
-.import ev_der_copy_cnt
 
 ; --- Exports ---
 .export ecdsa_verify
@@ -157,160 +155,95 @@ ec_scalar_mul:
 
 
 ; =============================================================================
-; ecdsa_parse_der_sig - Parse ASN.1 DER ECDSA signature into ecdsa_sig_r/s.
+; ecdsa_parse_der_sig - Parse a DER ECDSA-Sig-Value into ecdsa_sig_r/s.
 ;
-; Input:  zp_ptr points at SEQUENCE start of the DER signature.
-;         ecdsa_sig_len = 32 (P-256).
+; Input:  zp_ptr points at the signature, zp_count = its length in bytes.
 ; Output: ecdsa_sig_r, ecdsa_sig_s filled (right-aligned, zero-padded BE).
-;         C=0 on success, C=1 on malformed DER.
+;         C=0 on success, C=1 on anything that is not strict DER.
 ;
-; DER format: SEQUENCE { INTEGER r, INTEGER s }
-;   30 <len> 02 <r_len> <r_bytes> 02 <s_len> <s_bytes>
-; INTEGERs may have a leading 0x00 padding byte if high bit is set.
+;   30 <len> 02 <r_len> <r> 02 <s_len> <s>
 ;
-; Body lifted verbatim from the pre-Phase-C.4 file; only `jsr fp_zero`
-; calls replaced with an inline 48-byte clear (48 covers both P-256 and
-; a future P-384 restore).
+; Strict (X.690): the SEQUENCE and both INTEGERs use short-form lengths, the
+; SEQUENCE ends exactly at zp_count, each INTEGER is non-negative and minimal
+; (a leading 00 only before a byte >= $80, and then required) and fits 32
+; bytes without it. Range (1 <= r,s < n) is the verifier's check.
+; No length byte steers a copy beyond 32 bytes, and no read goes past
+; offset 71 of the signature. A long-form length byte ($80..$FF) is refused:
+; on an INTEGER by the 32-byte bound; on the SEQUENCE by its equality or,
+; where that can pass (e.g. $80 with length $82), by the final cpy (Y <= 72).
 ; =============================================================================
 ecdsa_parse_der_sig:
-        ldy #0
+        ldx #63                 ; r and s are adjacent (.assert below)
+        lda #0
+@clr:   sta ecdsa_sig_r,x
+        dex
+        bpl @clr
 
-        ; Expect SEQUENCE tag (0x30)
+        ldy #0
         lda (zp_ptr),y
         cmp #$30
-        beq :+
-        jmp @der_error
-:       iny
-
-        ; Skip SEQUENCE length byte
+        bne @der_error
         iny
-
-        ; --- Parse first INTEGER (r) ---
-        lda (zp_ptr),y
-        cmp #$02
-        beq :+
-        jmp @der_error
-:       iny
-
-        lda (zp_ptr),y
-        sta ev_der_int_len
-        iny
-
-        ; Clear ecdsa_sig_r (32 bytes).  Preserve Y (DER cursor).
-        tya
-        pha
-        ldx #31
-        lda #0
-@clr_r: sta ecdsa_sig_r,x
-        dex
-        bpl @clr_r
-        pla
-        tay
-
-@parse_r:
-        lda ev_der_int_len
-        cmp ecdsa_sig_len
-        beq @r_no_pad
-        bcc @r_short
-
-        ; int_len > sig_len: skip leading zeros
-        lda ev_der_int_len
+        lda (zp_ptr),y          ; SEQUENCE length
+        clc
+        adc #2                  ; a wrap here still fails the final cpy
+        cmp zp_count
+        bne @der_error
+        iny                     ; Y=2
+        ldx #0                  ; r
+        jsr @integer
+        bcs @der_error
+        ldx #32                 ; s
+        jsr @integer
+        bcs @der_error
+        cpy zp_count            ; the two INTEGERs fill the SEQUENCE exactly
+        bne @der_error
+        clc
+        rts
+@der_error:
         sec
-        sbc ecdsa_sig_len
-        tax
-@r_skip_pad:
-        iny
-        dex
-        bne @r_skip_pad
-        lda ecdsa_sig_len
-        sta ev_der_int_len
-        jmp @r_no_pad
+        rts
 
-@r_short:
-        ; int_len < sig_len: right-align (handled by dest offset below).
-
-@r_no_pad:
-        lda ecdsa_sig_len
-        sec
-        sbc ev_der_int_len
-        tax
-        lda ev_der_int_len
-        sta ev_der_copy_cnt
-@r_copy:
-        lda ev_der_copy_cnt
-        beq @parse_s_tag
-        lda (zp_ptr),y
-        sta ecdsa_sig_r,x
-        iny
-        inx
-        dec ev_der_copy_cnt
-        jmp @r_copy
-
-@parse_s_tag:
+; One INTEGER at (zp_ptr),y into ecdsa_sig_r + X. Y is left past it.
+@integer:
         lda (zp_ptr),y
         cmp #$02
         bne @der_error
         iny
-
         lda (zp_ptr),y
+        beq @der_error          ; no empty INTEGER (would copy 256 bytes)
         sta ev_der_int_len
         iny
-
-        ; Clear ecdsa_sig_s (32 bytes).
-        tya
-        pha
-        ldx #31
-        lda #0
-@clr_s: sta ecdsa_sig_s,x
-        dex
-        bpl @clr_s
-        pla
-        tay
-
-@parse_s:
-        lda ev_der_int_len
-        cmp ecdsa_sig_len
-        beq @s_no_pad
-        bcc @s_short
-
-        lda ev_der_int_len
-        sec
-        sbc ecdsa_sig_len
-        tax
-@s_skip_pad:
+        lda (zp_ptr),y          ; first content byte
+        bmi @der_error          ; negative
+        bne @sized
+        lda ev_der_int_len      ; leading 00:
+        cmp #1
+        beq @sized              ; the value zero, 02 01 00
         iny
-        dex
-        bne @s_skip_pad
-        lda ecdsa_sig_len
-        sta ev_der_int_len
-        jmp @s_no_pad
-
-@s_short:
-
-@s_no_pad:
-        lda ecdsa_sig_len
+        lda (zp_ptr),y
+        bpl @der_error          ; not minimal
+        dec ev_der_int_len      ; the required pad is not part of the value
+@sized:
+        lda ev_der_int_len
+        cmp #33
+        bcs @der_error
+        txa                     ; right-align: X + 32 - len
+        adc #32                 ; C=0 from the bcs
         sec
         sbc ev_der_int_len
         tax
-        lda ev_der_int_len
-        sta ev_der_copy_cnt
-@s_copy:
-        lda ev_der_copy_cnt
-        beq @der_ok
+@copy:
         lda (zp_ptr),y
-        sta ecdsa_sig_s,x
+        sta ecdsa_sig_r,x
         iny
         inx
-        dec ev_der_copy_cnt
-        jmp @s_copy
-
-@der_ok:
+        dec ev_der_int_len
+        bne @copy
         clc
         rts
 
-@der_error:
-        sec
-        rts
+.assert ecdsa_sig_s = ecdsa_sig_r + 32, lderror, "DER parser: r|s not adjacent"
 
 
 ; =============================================================================

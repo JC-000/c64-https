@@ -67,6 +67,7 @@ SUITE_ORDER = (
     "drbg_isolation",
     "curve_refusal",
     "hs_gate_pins",
+    "certverify_der",
 )
 
 # PQ_HYBRID=1 suites. They are standalone main() programs (no run_tests()), so
@@ -287,6 +288,12 @@ def run_test_suite(name, transport, labels, seed):
             # build, whose gate test_hs_sequence owns); patches are restored.
             from test_hs_gate_pins import run_tests as hs_gate_pins_run
             passed, failed = hs_gate_pins_run(transport, labels)
+
+        elif name == "certverify_der":
+            # CertificateVerify strict DER: every value length, every refusal,
+            # and two real signatures (the standalone run does all ten).
+            from test_certverify_der import run_tests as certverify_der_run
+            passed, failed = certverify_der_run(transport, labels)
 
         elif name == "reu_row_abi":
             from test_reu_row_abi import run_tests as reu_row_abi_run
