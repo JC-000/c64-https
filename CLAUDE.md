@@ -141,8 +141,8 @@ SHA-256s (`p384_vf_table`, `src/p384/verifiers.s`, in `TRUST_HOOK_CODE`, never i
 floats. Pass 1 uses a same-size placeholder under `build/p384/pass1/` (deleted on success; never the final PRG
 name); the final PRG is the only `build/c64-https.prg` and it is removed if any check fails. Writes
 `build/p384/VERIFIERS-<ONCHIP|COMB>-<VERIFIERS_VERSION>.BIN` = ring | anchor extent | P-256 pristine slot (onchip) | P-384 slot
-image (the PRG's `p384_vf_table` has four records: ring, P-256, P-384, extent); `make verifiers` re-checks it. `VERIFIERS_VERSION` (default 0.7.0, in the flags stamp) is the only version
-string in the tree. The ring's build date is `P384_BUILD_DATE=YYYYMMDD`, else HEAD's commit date (needs git; outside a checkout the build fails loudly and says to set it). The effective date rides `build/flags.stamp` on these two products only: a new date relinks without `make clean`.
+image (the PRG's `p384_vf_table` has four records: ring, P-256, P-384, extent); `make verifiers` re-checks it. `VERIFIERS_VERSION` (default 0.7.1, in the flags stamp) is the only build-side
+version string; bump it together with `VERSION`/`VER` in the P-384 driver and verifier suites. The ring's build date is `P384_BUILD_DATE=YYYYMMDD`, else HEAD's commit date (needs git; outside a checkout the build fails loudly and says to set it). The effective date rides `build/flags.stamp` on these two products only: a new date relinks without `make clean`.
 `p384_verifier_slot` (`src/p384_chain.s`, initialised data: a reloaded PRG is P256; boot and `Q` never reset it) is
 what the slot holds; anything but P256 makes `ecdsa_verify` return C=1 without entering the slot, `do_https_get`
 print `VERIFIER FILE NEEDED` and not dial, and comb's boot skip `ec_precompute_256`. `p384_slot_restore` makes one
@@ -160,7 +160,7 @@ hashes the slot against the table's P-256 record and stashes it at REU `$02B000`
 file has no P-256 image; `uci_dos.s` is resident `TRUST_DOS_CODE` in NET_CODE there (the cold TRUST group is full;
 the driver must not run from `cert_buf`, which `ecdsa_verify_256`/`ec_precompute_256` use as scratch). Code that runs
 while the slot is not P256 must stay outside the slot, `$A000-$BFFF` and `$D000+`. `tools/test_p384_driver.py` (VICE,
-DOS stand-ins `tools/p384_driver_test/dosstub.s` (driver) and `policystub.s` (policy: also serves/captures the store files); `P384_DRIVER_NO_FULL=1` skips the ~75 min-emulated real verifies),
+DOS stand-ins `tools/p384_driver_test/dosstub.s` (driver) and `policystub.s` (policy: also serves/captures the store files; its `dos_info` is a stub). Both suites build with a fixed ring date (`P384_BUILD_DATE=20260101`; a reused build with another exits 2). `P384_DRIVER_NO_FULL=1` skips the ~75 min-emulated real verifies),
 `tools/mutate_p384_driver.py` (mutants, onchip; a run past the suite bound is HUNG, a call the suite's watchdog names is a kill unless a lost VICE connection is in the output).
 `make p384-module` (uci onchip/comb only; the same steps, re-run against the final PRG) links the P-384 verifier
 at the PRG's `LIB_NISTCURVES_P256_CODE` slot into `build/p384/` (slot image, ring image,
@@ -226,8 +226,10 @@ Variables:
     DER-parsed SPKI — see the header of `src/cert_pin.s` before changing it.
     Under `TRUST_STORE=1` it binds only a typed host equal to `HTTPS_HOST`
     (the trust policy, `src/net/uci/trust_policy.s`). An unreadable store slot is
-    named and, if its header is older, passed over; on `/USB1` a read error latches
-    the device, so there this mostly reaches only over-long files.
+    named and, if it read short of its size and its header is older, passed over;
+    on `/USB1` a read error latches the device, so there this mostly reaches only
+    over-long files. Each load asks FILE_INFO before reading (reply at ring+`$0900`).
+    The trust rigs' policy build lines need `PQ_HYBRID=1` (not bundle mode).
   - `TRUST_BUNDLE=1` (+ `TRUST_BUNDLE_KEY_INC=`, default the TEST-ONLY key) links the signed pin
     bundle: uci (REU or onchip profile) + `TRUST_STORE=1`, `$(error)` on comb and with `PQ_HYBRID=1` (does not
     fit), so not addable to a released image's args. `TRUST_RELEASE=1` refuses the TEST-ONLY key.
@@ -319,7 +321,7 @@ fixed buffers in crypto BSS.
     point, reaches a forged R with Z != 0 throughout, and no
     post-condition on the result sees it.
   - Zero page: ECDSA bignum `$22-$3C`; nistcurves slots `fp_mul_i=$39`,
-    `fp_mul_j=$3A`, `nistcurves_zp_ptr2=$3D` (verify in
+    `fp_mul_j=$3A`, `nistcurves_zp_ptr2=$3D-$3E` (two bytes; verify in
     `build/labels.txt`), defined locally (`src/constants.inc`,
     `src/crypto/shared/zp_canon.inc`); no `.importzp` anywhere. The X25519
     sibling uses its own `zp_config.s` defaults — `$14-$16`, `$1C`,
@@ -337,8 +339,8 @@ fixed buffers in crypto BSS.
 
     | range | owner |
     |---|---|
-    | `$22-$3C`, `$39/$3A/$3D` | ECDSA bignum; nistcurves fp_mul_i/j, ptr2 |
-    | `$3E-$3F` | `tls_hs_ptr` (live across handlers) |
+    | `$22-$3C`, `$39/$3A`, `$3D-$3E` | ECDSA bignum; nistcurves fp_mul_i/j, ptr2 |
+    | `$3E-$3F` | `tls_hs_ptr`; `ecdsa_verify` overwrites `$3E`, so reload it after a verify (no read of the stale value is reachable today) |
     | `$14-$16`,`$1C`,`$1E-$2F` | X25519 / ChaCha / Poly1305, time-shared |
     | `$40-$7F` | X25519 `fe_wide`; ML-KEM `$40-$4F`; P-384 module + chain ring `$40-$73` (post-close) |
     | `$0A-$0D` | libs/sha2 `sha2_src`, `sha2_len` |
@@ -708,6 +710,7 @@ already refused a step later, as `DF_ERR_TYPE = $04`). Test:
     on-chip multiply row is wrong. Guarded behaviourally only: run
     `tools/test_ecdsa_kat_oracle.py` against an **onchip or comb** PRG
     after any change here (REU builds pass regardless).
+  - `HTTPS_BODY_TO_REU=1` with `TRUST_STORE=1 PQ_HYBRID=1` does not assemble (`boot.s` range error).
   - **VICE harness gotcha**: anything touching sibling P-256 primitives
     must launch VICE with `-reu -reusize 512`, or `fp_mul` returns
     `a*255*b` and verify fails with no diagnostic. Use
@@ -767,8 +770,8 @@ already refused a step later, as `DF_ERR_TYPE = $04`). Test:
   - **Region margins are measured, never written down**:
     `python3 tools/measure_margins.py` reads free bytes per region off
     `build/c64-https.map` against the linked cfg's MEMORY block; `--build`
-    does all five profiles plus `rig_https_wiki.py`'s target on both ip65
-    profiles, each table stamped with its PRG sha256; it exits 1 on a failed
+    does every profile it knows (the `rig_https_wiki.py` target on both ip65
+    profiles included), each table stamped with its PRG sha256; it exits 1 on a failed
     link (ld65 still writes the map). Margins are per
     profile — never carry a figure from one to another.
   - 'Q' zeroes only the spans in `src/session_scrub.s`: a new secret buffer outside every span is silently left in RAM (add a SPAN).
@@ -1058,7 +1061,9 @@ security suites among them (#169). Pinned rather than restated: every
 no VICE). It is still not an "all pass" runner — a suite that is a
 standalone `main()` with no `run_tests()` cannot be dispatched as written
 and the guard does not reach it (`grep -n '^def run_tests' tools/test_*.py`
-separates the two); run those individually. `hs_sequence` needs
+separates the two); run those individually. `tools/test_cold_bank.py` and
+`test_cold_bank_vice.py` are such scripts, in neither pytest nor the runner:
+run both by hand after touching the cold bank or a comb cfg. `hs_sequence` needs
 `tls_deframe_pump`, so it is an accounted SKIP unless you run the runner
 as `BACKEND=uci python3 tools/run_all_tests.py`. **`pytest` is not the
 runner**: suites take
