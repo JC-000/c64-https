@@ -576,6 +576,7 @@ quit_scrubbed:                  ; tools/test_quit_basic_exit.py stops here
 ; do_net_init - initialize network (menu-driven)
 ; =============================================================================
 do_net_init:
+        lsr net_initialized     ; 1 -> 0: a failed re-init must not leave it set
         lda #<init_msg
         ldy #>init_msg
         jsr print_string
@@ -743,6 +744,9 @@ do_https_get:
 .endif
 .ifdef TRUST_STORE
 https_redial:                   ; trust_post's one-fetch UNPINNED retry
+        lda #0                  ; a new attempt: DNS or TCP may fail before
+        sta tls_reached_connected ;  tls_connect / http_recv_body reset
+        jsr http_resp_init      ;  these
 .ifdef P384_CHAIN
         lda #BK_NONE            ; this dial has shown no response yet
         sta p384_body_kind
@@ -1045,8 +1049,8 @@ sink_full_msg:
 .endif
 
 ; =============================================================================
-; print_resp_body - print up to 200 bytes of http_resp_buf to screen (P384_CHAIN:
-; and no further than http_resp_len, this body's own length).
+; print_resp_body - print up to 200 bytes of http_resp_buf to screen, and no
+; further than http_resp_len, this body's own length.
 ; Bytes originate from the network as ASCII, so they are fed through
 ; ascii_chrout (below) which translates ASCII -> PETSCII before CHROUT.
 ; =============================================================================
@@ -1055,13 +1059,11 @@ print_resp_body:
 @loop:
         cpx #200
         beq @done
-.ifdef P384_CHAIN
         lda http_resp_len+1     ; the buffer is not cleared between fetches and
         bne @in                 ;  body_append writes no NUL: stop at THIS
         cpx http_resp_len       ;  body's length, not at an earlier body's tail
         beq @done
 @in:
-.endif
         lda http_resp_buf,x
         beq @done               ; stop at null
         jsr ascii_chrout
