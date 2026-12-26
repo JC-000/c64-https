@@ -260,6 +260,11 @@ otherwise, and nothing here said it before:
   cannot be read either (`TRUST FAIL 04` or `0B`); recovery there mostly means
   an over-long file. Elsewhere a read error recovers only for a slot over
   512 B (8 or more hosts).
+  A slot file that is missing is named the same way and fails the same way,
+  because the firmware answers `FILE DOESN'T EXIST` for a disk error at open
+  too. The one exception is the store a first save leaves (only
+  `TRUSTED-HOSTS.A`, generation 1). So do not delete or copy just one of the two
+  files: keep both, or delete both to start an empty store.
   **Upgrading from v0.6.x:** the store used to be `/USB1/TRUST.A` and
   `TRUST.B`. The new images do not read those. Move them into
   `/USB1/C64-HTTPS/` and rename them `TRUSTED-HOSTS.A` / `TRUSTED-HOSTS.B`, or

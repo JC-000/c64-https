@@ -1043,6 +1043,14 @@ def case_absent_answer_is_believed_only_after_a_first_save(env):
             sel = ts.select(files.get(A), files.get(B))
             check((sel.state, sel.reason, sel.slot_st) == (ts.ST_FAIL, ts.R_IO, m.state[4]),
                   f"{how}: mirror disagrees: {sel}")
+    # an earlier load's "A = generation 1" must not speak for an A that has gone
+    dos = Dos({A: st(1, "a.example")})
+    m = env.machine(dos)
+    m.load("a.example")
+    dos.files = {B: st(2, "a.example")}
+    c, a = m.load("a.example")
+    check(c and m.state[1] == ts.R_IO and m.state[4] == (ts.R_IO, ts.SLOT_OK),
+          f"A gone after a load that saw it at generation 1: {m.state}")
     # the store a first save leaves is still used, and the next save completes it
     dos = Dos({A: st(1, "a.example")})
     m = env.machine(dos)
