@@ -43,7 +43,7 @@ M3_REFUSED_KNOBS := USE_NISTCURVES_ONCHIP USE_NISTCURVES_ONCHIP_COMB \
     COLD_BANK TRUST_STORE TLS_STREAM_DEFRAME \
     KEEP_X509_PARSE_CERT KEEP_WORD32_ALL HTTPS_PIN_WARN \
     HTTPS_SNI VIC_BLANK PQ_HYBRID
-$(foreach k,$(M3_REFUSED_KNOBS),$(if $(strip $($(k))),$(error $(k)=$($(k)) does not apply to BACKEND=uci-m3: it links no 6510 TLS or crypto (the ESP32 does the TLS); drop the variable)))
+$(foreach k,$(M3_REFUSED_KNOBS),$(if $(strip $(value $(k))),$(error $(k)=$(value $(k)) does not apply to BACKEND=uci-m3: it links no 6510 TLS or crypto (the ESP32 does the TLS); drop the variable)))
 ifneq ($(filter-out 0 1,$(M3_ALLOW_TLS12)),)
 $(error M3_ALLOW_TLS12 must be 1 (offer TLS 1.3 and hardened 1.2) or 0/unset (TLS 1.3 only))
 endif
@@ -191,7 +191,61 @@ HTTPS_PATH ?= /
 #   make HTTPS_HOST=10.43.23.99 HTTPS_PORT=8443 HTTPS_SNI=en.wikipedia.org
 # UCI-only, off unless set; empty means no override.
 HTTPS_SNI ?=
-ifneq ($(strip $(HTTPS_SNI)),)
+# Audit B01-1/F01-1: the three target strings are data. Read them only with
+# $(value), so `$` is a byte and not a make reference. unexport them, or make
+# expands them anyway while building a subprocess environment. A string is
+# then embedded byte for byte or refused: HTTPS_PATH takes printable ASCII,
+# HTTPS_HOST / HTTPS_SNI host-name characters. A newline is tested in make
+# (the $(shell) line would lose it); make itself drops the leading blanks of a
+# command-line assignment before anything here can see them.
+unexport HTTPS_HOST HTTPS_PATH HTTPS_SNI
+# make's option letters, from $(MFLAGS): see the #174 comment further down.
+MAKE_OPT_LETTERS := $(patsubst -%,%,$(filter-out --% -C% -E% -f% -I% -j% -l% -o% -O% -W%,$(MFLAGS)))
+# Under -e (environment overrides) the sub-make filter below has no effect on
+# 3.81 and the value would be run there, so the combination is refused, on
+# every make, before anything expands it.
+ifneq ($(findstring e,$(MAKE_OPT_LETTERS)),)
+$(foreach v,HTTPS_HOST HTTPS_PATH HTTPS_SNI,$(if $(filter command environment,$(firstword $(origin $(v)))),$(error $(v) is set and make is running with -e (environment overrides): -e cannot be combined with a target string)))
+endif
+define HTTPS_NL
+
+
+endef
+# $(1) = variable name: its raw value as one sh word.
+https_sh_word = '$(subst ','\'',$(value $(1)))'
+# $(1) = variable name, $(2) = bracket expression every byte must match.
+https_value_ok = $(if $(findstring $(HTTPS_NL),$(value $(1))),,$(shell printf '%s\n' $(call https_sh_word,$(1)) | LC_ALL=C grep -qx '$(2)*' && echo ok))
+$(foreach v,HTTPS_HOST HTTPS_SNI,$(if $(call https_value_ok,$(v),[A-Za-z0-9._-]),,$(error $(v) may hold only A-Z a-z 0-9 . _ - (a host name; the port is HTTPS_PORT, the path HTTPS_PATH))))
+$(if $(call https_value_ok,HTTPS_PATH,[ -~]),,$(error HTTPS_PATH may hold only printable ASCII (percent-encode anything else)))
+# Command-line variables also reach a sub-make as text in MAKEFLAGS, which
+# unexport does not touch, and the sub-make would expand them. Drop the three
+# from that text and nothing else: -*-command-variables-*- is make's own
+# escaped snapshot behind MAKEOVERRIDES. Its escapes (\\, \blank) and any
+# newline are parked while filter-out splits it into words.
+HTTPS_EMPTY :=
+HTTPS_SPACE := $(HTTPS_EMPTY) $(HTTPS_EMPTY)
+HTTPS_TAB := $(HTTPS_EMPTY)	$(HTTPS_EMPTY)
+ifneq ($(value MAKEOVERRIDES),)
+ifneq ($(value MAKEOVERRIDES),$${-*-command-variables-*-})
+$(error MAKEOVERRIDES is not make's own command-variable list (assigned by hand, or an unknown make): HTTPS_HOST/PATH/SNI cannot be kept from sub-makes)
+endif
+HTTPS_OV := $(subst \\,\b,$(value -*-command-variables-*-))
+HTTPS_OV := $(subst \$(HTTPS_SPACE),\s,$(HTTPS_OV))
+HTTPS_OV := $(subst \$(HTTPS_TAB),\t,$(HTTPS_OV))
+HTTPS_OV := $(subst $(HTTPS_NL),\n,$(HTTPS_OV))
+HTTPS_OV := $(filter-out $(foreach v,HTTPS_HOST HTTPS_PATH HTTPS_SNI,$(v)=% $(v):% $(v)!=%),$(HTTPS_OV))
+HTTPS_OV := $(subst \n,$(HTTPS_NL),$(HTTPS_OV))
+HTTPS_OV := $(subst \t,\$(HTTPS_TAB),$(HTTPS_OV))
+HTTPS_OV := $(subst \s,\$(HTTPS_SPACE),$(HTTPS_OV))
+HTTPS_OV := $(subst \b,\\,$(HTTPS_OV))
+MAKEOVERRIDES = $(HTTPS_OV)
+endif
+# Release packaging builds the default target. A target string set for it,
+# on the command line or in the environment, is refused, not dropped.
+ifneq ($(filter package package-verify package-m3-demo,$(MAKECMDGOALS)),)
+$(foreach v,HTTPS_HOST HTTPS_PATH HTTPS_SNI,$(if $(filter command environment,$(firstword $(origin $(v)))),$(error $(v) is set ($(origin $(v))): release packaging builds the default target only; unset it)))
+endif
+ifneq ($(strip $(value HTTPS_SNI)),)
 CA65FLAGS += -D HTTPS_SNI_OVERRIDE=1
 endif
 # Issue #155: pin the server's leaf key. The value is the SHA-256 of the
@@ -817,7 +871,7 @@ FLAGS_STAMP := build/flags.stamp
 # below gates on MAKE_DRY_RUN and nothing else.
 $(foreach v,MFLAGS MAKEFLAGS,$(if $(filter command override,$(firstword $(origin $(v)))),\
     $(error $(v) is assigned by hand ($(origin $(v))). The #174 dry-run guard cannot see options passed that way; pass them as options)))
-MAKE_OPT_LETTERS := $(patsubst -%,%,$(filter-out --% -C% -E% -f% -I% -j% -l% -o% -O% -W%,$(MFLAGS)))
+# MAKE_OPT_LETTERS is set near the top (the -e refusal needs it first).
 MAKE_DRY_RUN := $(strip \
     $(findstring n,$(MAKE_OPT_LETTERS)) \
     $(findstring q,$(MAKE_OPT_LETTERS)) \
@@ -1019,19 +1073,27 @@ endif
 # The pin line is emitted only when a pin is set, so an unpinned build's
 # header is unchanged byte for byte.
 # Likewise the trust-store path line, emitted only under TRUST_STORE=1.
+# ca65 strings have no escape for `"`, so it is spliced in as the byte $22.
+HTTPS_COMMA := ,
+https_ca65_word = '$(subst ','\'',$(subst ","$(HTTPS_COMMA) $$22$(HTTPS_COMMA) ",$(value $(1))))'
 HTTPS_TARGET_INC_BODY := printf '.define HTTPS_HOST_STR "%s"\n.define HTTPS_PATH_STR "%s"\n.define HTTPS_SNI_STR "%s"\n$(if $(HTTPS_PIN_BYTES),.define HTTPS_PIN_SPKI_BYTES %s\n)$(if $(TRUST_STORE_PATH),.define TRUST_STORE_PATH_STR "%s"\n.define TRUST_STORE_DIR_STR "%s"\n)' \
-                    '$(HTTPS_HOST)' '$(HTTPS_PATH)' '$(HTTPS_SNI)' $(if $(HTTPS_PIN_BYTES),'$(HTTPS_PIN_BYTES)') $(if $(TRUST_STORE_PATH),'$(TRUST_STORE_PATH)' '$(TRUST_STORE_DIR)')
+                    $(call https_ca65_word,HTTPS_HOST) $(call https_ca65_word,HTTPS_PATH) $(call https_ca65_word,HTTPS_SNI) $(if $(HTTPS_PIN_BYTES),'$(HTTPS_PIN_BYTES)') $(if $(TRUST_STORE_PATH),'$(TRUST_STORE_PATH)' '$(TRUST_STORE_DIR)')
 
 ifeq ($(STAMP_SKIP),)
 ifeq ($(MAKE_DRY_RUN),)
-_ := $(shell mkdir -p build; \
-             $(HTTPS_TARGET_INC_BODY) > build/https_host.inc.tmp; \
+# $(shell) reports no status on 3.81, so success is a word it must print. The
+# objects go before the .inc is replaced, so a failure part-way is redone.
+HTTPS_INC_STATUS := $(shell mkdir -p build && \
+             $(HTTPS_TARGET_INC_BODY) > build/https_host.inc.tmp && \
              if cmp -s build/https_host.inc.tmp build/https_host.inc; then \
                  rm -f build/https_host.inc.tmp; \
              else \
+                 rm -f build/boot.o build/http.o build/cert_pin.o build/net/uci/trust_store.o $(LINK_OUTPUTS) && \
                  mv build/https_host.inc.tmp build/https_host.inc; \
-                 rm -f build/boot.o build/http.o build/cert_pin.o build/net/uci/trust_store.o $(LINK_OUTPUTS); \
-             fi)
+             fi && echo ok)
+ifneq ($(HTTPS_INC_STATUS),ok)
+$(error could not generate build/https_host.inc from HTTPS_HOST / HTTPS_PATH / HTTPS_SNI (see above); not building with the previous target)
+endif
 else
 # -n / -q / -t: compare and report, mutate nothing. See MAKE_DRY_RUN above.
 ifneq ($(shell $(HTTPS_TARGET_INC_BODY) 2>/dev/null | cmp -s - build/https_host.inc >/dev/null 2>&1 || echo differs),)

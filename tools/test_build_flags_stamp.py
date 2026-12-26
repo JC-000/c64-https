@@ -62,6 +62,7 @@ for a CI lane with no cc65; it still prints the warning.
 """
 
 import hashlib
+import json
 import os
 import shutil
 import subprocess
@@ -1589,6 +1590,378 @@ def test_stale_link_order_is_rebuilt_to_the_clean_hash():
         assert farm.sha() == oracle, (
             "a changed object order did not invalidate the tree: PRG "
             f"{farm.sha()} != clean build {oracle}")
+
+
+# Audit B01-1 / F01-1: the target strings pass through make, sh and ca65.
+# Every byte of one must land in the PRG as typed, or the build must fail and
+# name the variable. Never exit 0 with the previous target or an altered one.
+TARGET_LABELS = {"HTTPS_HOST": "http_host_target",
+                 "HTTPS_PATH": "https_path_target",
+                 "HTTPS_SNI": "https_sni_override"}
+
+# HTTPS_PATH values that must be embedded byte for byte (all printable ASCII).
+PATHS_CARRIED = (
+    "/it's", "/Rock'n'roll", "/'", "/a''b", "/a$xb", "/a$$b", "/a$", "/a$(b",
+    "/a${b", "/$(HTTPS_PATH)", 'a"b', '"', '/q"x"', "/a b ", "/a&b;c|d<e>f",
+    "/w/index.php?title=Commodore_64&action=raw", "/100%25%s%", "/a#b", "/a\\#b",
+    "/a\\nb\\", "/`id`", "/*?[x]~!^{}()=,+:@", "-n", '/\'"$x\\',
+    "".join(chr(c) for c in range(0x21, 0x7f)),
+    '"' * 100,
+)
+
+# (variable, value) that must be refused by name.
+TARGETS_REFUSED = (
+    ("HTTPS_PATH", "/a\nb"), ("HTTPS_PATH", "/a\rb"), ("HTTPS_PATH", "/a\tb"),
+    ("HTTPS_PATH", "/a\x7fb"), ("HTTPS_PATH", "/caf\u00e9"),
+) + tuple(
+    (var, value)
+    for var in ("HTTPS_HOST", "HTTPS_SNI")
+    for value in ("a'b.invalid", "a''b.invalid", "a$xb.invalid", 'a"b.invalid',
+                  "a b.invalid", "a.invalid:443", "a.invalid/x",
+                  "a\\b.invalid", "a\nb.invalid", "caf\u00e9.invalid",
+                  "a;b", "a&b", "a%b", "a(b", "a,b", "a=b", "a#b")
+)
+
+
+def _embedded(farm, label):
+    """The NUL-terminated bytes the PRG holds at `label`."""
+    addr = None
+    for line in farm.path("build/labels.txt").read_text().splitlines():
+        parts = line.split()
+        if len(parts) == 3 and parts[2] == "." + label:
+            addr = int(parts[1].split(":")[-1], 16)
+    assert addr is not None, f"{label} not in build/labels.txt"
+    prg = farm.path(PRG).read_bytes()
+    start = addr - int.from_bytes(prg[:2], "little") + 2
+    return prg[start:prg.index(0, start)]
+
+
+def _carried_failures(farm, var, value, how):
+    """Retarget from a known-good A to `value`; return what went wrong."""
+    base = {"HTTPS_HOST": "aaaa.invalid", "HTTPS_PATH": "/aaaa",
+            "HTTPS_SNI": "ssss.invalid"}
+    farm.make(*UCI, *(f"{k}={v}" for k, v in base.items()))
+    flags = [f"{k}={v}" for k, v in base.items() if k != var]
+    env = None
+    if how == "env":
+        env = {var: value}
+    else:
+        flags.append(f"{var}={value}")
+    proc = farm.make(*UCI, *flags, env=env, check=False)
+    if proc.returncode != 0:
+        return [f"{how} {var}={value!r}: build failed:\n{proc.stdout[-600:]}"]
+    got = _embedded(farm, TARGET_LABELS[var])
+    if got != value.encode():
+        return [f"{how} {var}={value!r}: exit 0 but the PRG holds {got!r}"]
+    return []
+
+
+def test_target_string_path_bytes_are_embedded_exactly():
+    _require_toolchain()
+    bad = []
+    with Farm() as farm:
+        for value in PATHS_CARRIED:
+            bad += _carried_failures(farm, "HTTPS_PATH", value, "cmdline")
+    assert not bad, "TARGET STRING NOT CARRIED:\n" + "\n".join(bad)
+
+
+def test_target_string_from_the_environment_is_embedded_exactly():
+    _require_toolchain()
+    bad = []
+    with Farm() as farm:
+        for value in ("/it's", "/a$xb", "/a$$b", 'a"b', "/a$(b", " /lead"):
+            bad += _carried_failures(farm, "HTTPS_PATH", value, "env")
+        for var in ("HTTPS_HOST", "HTTPS_SNI"):
+            bad += _carried_failures(farm, var, "A-1_b.example.invalid.", "env")
+    assert not bad, "TARGET STRING NOT CARRIED:\n" + "\n".join(bad)
+
+
+def test_target_string_is_never_evaluated():
+    """A `$(shell ...)` typed into a target string is text, not a command."""
+    _require_toolchain()
+    with Farm() as farm:
+        bad = _carried_failures(
+            farm, "HTTPS_PATH", "/$(shell touch EVALUATED)", "cmdline")
+        assert not farm.exists("EVALUATED"), "make ran the path as a command"
+        # Refused variables must not be evaluated on the way to the refusal,
+        # including by the uci-m3 knob check that runs first.
+        for backend in (UCI, ("BACKEND=uci-m3",)):
+            for var in ("HTTPS_HOST", "HTTPS_SNI"):
+                proc = farm.make(*backend, f"{var}=$(shell touch EVALUATED)",
+                                 check=False)
+                assert proc.returncode != 0, f"{backend} {var}: accepted"
+                assert not farm.exists("EVALUATED"), (
+                    f"make ran {var} as a command under {backend[0]}")
+    assert not bad, "\n".join(bad)
+
+
+def test_target_string_refused_bytes_fail_by_name():
+    _require_toolchain()
+    bad = []
+    with Farm() as farm:
+        farm.make(*UCI)
+        before = (farm.sha(), farm.path("build/https_host.inc").read_bytes())
+        for var, value in TARGETS_REFUSED:
+            for dry in (False, True):
+                proc = farm.make(*UCI, f"{var}={value}", dry_run=dry,
+                                 check=False)
+                if proc.returncode == 0:
+                    bad.append(f"{var}={value!r} dry={dry}: accepted (exit 0)")
+                elif f"*** {var} " not in proc.stdout:
+                    bad.append(f"{var}={value!r} dry={dry}: failed without "
+                               f"naming {var}:\n{proc.stdout[-300:]}")
+            after = (farm.sha() if farm.exists(PRG) else None,
+                     farm.path("build/https_host.inc").read_bytes())
+            if after != before:
+                bad.append(f"{var}={value!r}: a refused build changed the tree")
+                farm.make(*UCI)
+    assert not bad, "TARGET STRING NOT REFUSED:\n" + "\n".join(bad)
+
+
+def test_target_string_generator_failure_fails_the_build():
+    """If build/https_host.inc cannot be generated, the old target must not
+    be built. A directory in the temp file's place makes the write fail."""
+    _require_toolchain()
+    with Farm() as farm:
+        farm.make(*UCI, "HTTPS_PATH=/aaaa")
+        farm.path("build/https_host.inc.tmp").mkdir()
+        proc = farm.make(*UCI, "HTTPS_PATH=/bbbb", check=False)
+        assert proc.returncode != 0, (
+            "GENERATOR FAILURE IGNORED: exit 0 with the PRG still holding "
+            f"{_embedded(farm, 'https_path_target')!r}")
+        assert "HTTPS_PATH" in proc.stdout, proc.stdout
+
+
+def test_target_string_dry_run_writes_nothing():
+    _require_toolchain()
+    with Farm() as farm:
+        farm.make(*UCI, "HTTPS_PATH=/aaaa")
+        before = (farm.sha(), farm.path("build/https_host.inc").read_bytes(),
+                  farm.mtimes())
+        for opt in ("-n", "-q"):
+            proc = farm.make(*UCI, "HTTPS_PATH=/it's$x\"", opts=(opt,),
+                             check=False)
+            assert "target strings differ" in proc.stdout, proc.stdout
+            assert (farm.sha(), farm.path("build/https_host.inc").read_bytes(),
+                    farm.mtimes()) == before, f"{opt} changed the tree"
+
+
+class PrivateLibsFarm(Farm):
+    """A Farm whose libs/ is a private COPY without build outputs, so that with
+    an empty build/ every sibling sub-make really runs its recipes."""
+
+    def __init__(self):
+        super().__init__()
+        os.unlink(self.dir / "libs")
+        shutil.copytree(REPO / "libs", self.dir / "libs", symlinks=True,
+                        ignore=shutil.ignore_patterns(".git", "build"))
+
+
+# Values a sub-make must neither run nor choke on: it sees command-line
+# variables through MAKEFLAGS, which `unexport` does not cover.
+SUBMAKE_PATHS = ("/a$(b", "/a${b", "/$(HTTPS_PATH)", "/$(error boom)",
+                 "/a b\\ c $(shell touch PWN) d")
+
+
+def test_target_string_never_reaches_a_submake_from_an_empty_build():
+    _require_toolchain()
+    bad = []
+    with PrivateLibsFarm() as farm:
+        for value in SUBMAKE_PATHS:
+            shutil.rmtree(farm.path("build"), ignore_errors=True)
+            shutil.rmtree(farm.path("libs"))
+            shutil.copytree(REPO / "libs", farm.path("libs"), symlinks=True,
+                            ignore=shutil.ignore_patterns(".git", "build"))
+            proc = farm.make(*UCI, f"HTTPS_PATH={value}", check=False)
+            # anywhere in the tree copy: a sub-make runs it in libs/*.
+            for marker in farm.dir.rglob("PWN"):
+                bad.append(f"{value!r}: make RAN the path, in "
+                           f"{marker.parent.relative_to(farm.dir)}")
+                marker.unlink()
+            if proc.returncode != 0:
+                bad.append(f"{value!r}: build failed:\n{proc.stdout[-400:]}")
+            elif _embedded(farm, "https_path_target") != value.encode():
+                bad.append(f"{value!r}: PRG holds "
+                           f"{_embedded(farm, 'https_path_target')!r}")
+    assert not bad, "TARGET STRING REACHED A SUB-MAKE:\n" + "\n".join(bad)
+
+
+# What must still reach a sub-make, as typed on the command line.
+PROPAGATED = {
+    "BACKEND": "uci", "USE_NISTCURVES_ONCHIP": "1", "CA65": "ca65",
+    "LD65": "ld65", "AR65": "ar65", "P384_BUILD_DATE": "20260101",
+    "VERIFIERS_VERSION": "1.2.3", "X_SPACE": "a b  c ", "X_TAB": "a\tb",
+    "X_BS": "a\\b\\ c\\\\ d\\", "X_DOLLAR": "a$$b$(c)", "X_NL": "a\nb",
+    "X_EMPTY": "", "X_LIKE": "HTTPS_PATH=no",
+}
+
+
+def test_other_command_line_variables_still_reach_a_submake():
+    _require_toolchain()
+    names = " ".join(PROPAGATED) + " X_SIMPLE HTTPS_HOST HTTPS_PATH HTTPS_SNI"
+    with Farm() as farm:
+        farm.path("probe.mk").write_text(
+            "include Makefile\nprobe_top:\n\t@$(MAKE) -f sub.mk\n")
+        # python reads the sub-make's recipe environment: values as bytes.
+        farm.path("sub.mk").write_text(
+            "dump:\n\t@" + sys.executable + " dump.py $(foreach v," + names +
+            ",'$(v)=$(origin $(v))')\n\t@env | grep -c '^HTTPS_' || true\n")
+        farm.path("dump.py").write_text(
+            "import json, os, sys\n"
+            "origins = dict(a.split('=', 1) for a in sys.argv[1:])\n"
+            "print(json.dumps([origins, {k: os.environ.get(k) for k in origins},"
+            " os.environ.get('MAKEFLAGS', '')]))\n")
+        farm.path("ref.mk").write_text("probe_top:\n\t@$(MAKE) -f sub.mk\n")
+        flags = [f"{k}={v}" for k, v in PROPAGATED.items()]
+        flags += ["X_SIMPLE:=s t", "HTTPS_HOST=h.invalid",
+                  "HTTPS_PATH:=/p q\\ r", "HTTPS_SNI=s.invalid"]
+        proc = farm.make("probe_top", *flags, opts=("-f", "probe.mk", "-s",
+                         "--no-print-directory"))
+        ref = farm.make("probe_top", *flags, opts=("-f", "ref.mk", "-s",
+                        "--no-print-directory"))
+    reference = json.loads(
+        [ln for ln in ref.stdout.splitlines() if ln.strip()][-2])[1]
+    assert "$" in reference["X_DOLLAR"], "vacuous: no $ left to compare"
+    lines = [ln for ln in proc.stdout.splitlines() if ln.strip()]
+    origins, env, makeflags = json.loads(lines[-2])
+    for name, value in PROPAGATED.items():
+        assert origins[name] == "command line", (
+            f"{name} no longer reaches a sub-make: origin {origins[name]!r}")
+        assert env[name] == reference[name], (
+            f"{name}: {env[name]!r} != {reference[name]!r} without the filter")
+        if "$" not in value:
+            assert env[name] == value, f"{name}: {env[name]!r} != {value!r}"
+    assert origins["X_SIMPLE"] == "command line" and env["X_SIMPLE"] == "s t"
+    for name in ("HTTPS_HOST", "HTTPS_PATH", "HTTPS_SNI"):
+        assert origins[name] == "undefined", (
+            f"{name} reached a sub-make ({origins[name]}): {env[name]!r}")
+    assert "HTTPS_HOST" not in makeflags and "HTTPS_SNI" not in makeflags, (
+        makeflags)
+    assert lines[-1] == "0", f"HTTPS_* in a sub-make's environment: {proc.stdout}"
+
+
+def test_packaging_goals_refuse_a_target_string():
+    """`make package` builds the default target; a target string it cannot
+    honour must fail by name, not be dropped. Parse-time only (-n): the
+    products themselves are not built here."""
+    _require_toolchain()
+    bad = []
+    with Farm() as farm:
+        for goal in ("package", "package-verify", "package-m3-demo"):
+            for var in ("HTTPS_HOST", "HTTPS_PATH", "HTTPS_SNI"):
+                for how in ("cmdline", "env"):
+                    value = "/x" if var == "HTTPS_PATH" else "x.invalid"
+                    flags = [goal] + ([f"{var}={value}"] if how == "cmdline" else [])
+                    env = {var: value} if how == "env" else None
+                    proc = farm.make(*flags, dry_run=True, env=env, check=False)
+                    if proc.returncode == 0 or f"*** {var} " not in proc.stdout:
+                        bad.append(f"{goal} {how} {var}: rc={proc.returncode}")
+            proc = farm.make(goal, dry_run=True, check=False)
+            assert proc.returncode == 0, f"{goal} with nothing set:\n{proc.stdout}"
+    assert not bad, "PACKAGING ACCEPTED A TARGET STRING:\n" + "\n".join(bad)
+
+
+def test_env_override_mode_refuses_a_target_string():
+    """Under -e the sub-make filter has no effect on 3.81, so a `$(shell ...)`
+    in a target string ran in the sibling builds. -e plus a target string is
+    refused by name on every route, before anything is run or built."""
+    _require_toolchain()
+    bad = []
+    hostile = "/$(shell touch PWN)"
+    makeflags = {"MAKEFLAGS": "e -- {}=/$$(shell\\ touch\\ PWN)"}
+    with PrivateLibsFarm() as farm:
+        for var in ("HTTPS_HOST", "HTTPS_PATH", "HTTPS_SNI"):
+            routes = (
+                ("-e, command line", ("-e",), [f"{var}={hostile}"], None),
+                ("-e, environment", ("-e",), [], {var: hostile}),
+                ("MAKEFLAGS=e in environment", (), [],
+                 {k: v.format(var) for k, v in makeflags.items()}),
+                ("-e, plain value", ("-e",), [f"{var}=x"], None),
+            )
+            for name, opts, flags, env in routes:
+                shutil.rmtree(farm.path("build"), ignore_errors=True)
+                proc = farm.make(*UCI, *flags, opts=opts, env=env, check=False)
+                what = f"{var} via {name}"
+                if proc.returncode == 0:
+                    bad.append(f"{what}: accepted (exit 0)")
+                elif not (f"*** {var} " in proc.stdout
+                          and "-e cannot be combined" in proc.stdout):
+                    bad.append(f"{what}: failed, but not by this refusal:\n"
+                               f"{proc.stdout[-300:]}")
+                for marker in farm.dir.rglob("PWN"):
+                    bad.append(f"{what}: make RAN the value, in "
+                               f"{marker.parent.relative_to(farm.dir)}")
+                    marker.unlink()
+                if farm.exists(PRG):
+                    bad.append(f"{what}: left a PRG")
+        # A hand-set MFLAGS hides -e from the guard; the #174 refusal of that
+        # assignment must still stop the build before the value is used.
+        shutil.rmtree(farm.path("build"), ignore_errors=True)
+        proc = farm.make(*UCI, "MFLAGS=", f"HTTPS_PATH={hostile}",
+                         opts=("-e",), check=False)
+        assert proc.returncode != 0 and not farm.exists(PRG), proc.stdout
+        assert not list(farm.dir.rglob("PWN")), "make ran the value"
+    assert not bad, "-e WITH A TARGET STRING:\n" + "\n".join(bad)
+
+
+def test_env_override_mode_without_a_target_string_is_unchanged():
+    _require_toolchain()
+    oracle = _clean_build_sha(*UCI)
+    with Farm() as farm:
+        farm.make(*UCI, opts=("-e",))
+        assert farm.sha() == oracle
+        # an option argument containing an `e` is not -e
+        farm.make(*UCI, "HTTPS_PATH=/x", opts=("-I", "include"))
+
+
+def test_hand_set_makeoverrides_is_refused():
+    """The sub-make filter edits make's own list; anything else in that
+    variable cannot be filtered, so it is an error rather than a guess."""
+    _require_toolchain()
+    with Farm() as farm:
+        proc = farm.make("MAKEOVERRIDES=HTTPS_PATH=/a", dry_run=True,
+                         check=False)
+    assert proc.returncode != 0 and "*** MAKEOVERRIDES " in proc.stdout, (
+        proc.stdout)
+
+
+def test_target_string_failed_mv_fails_the_build():
+    """The last step of the generator, moving the new include into place."""
+    _require_toolchain()
+    with Farm() as farm:
+        farm.make(*UCI, "HTTPS_PATH=/aaaa")
+        shim = farm.path("shim")
+        shim.mkdir()
+        (shim / "mv").write_text('#!/bin/sh\ncase "$*" in *https_host*) exit 1;;'
+                                 ' esac\nexec /bin/mv "$@"\n')
+        (shim / "mv").chmod(0o755)
+        proc = farm.make(*UCI, "HTTPS_PATH=/bbbb", check=False,
+                         env={"PATH": f"{shim}{os.pathsep}{os.environ['PATH']}"})
+        assert proc.returncode != 0, (
+            "FAILED MV IGNORED: exit 0 with the PRG holding "
+            f"{_embedded(farm, 'https_path_target')!r}")
+        farm.make(*UCI, "HTTPS_PATH=/bbbb")
+        assert _embedded(farm, "https_path_target") == b"/bbbb"
+
+
+# make itself strips leading whitespace from a command-line value before any
+# makefile can see it: blanks on 3.81, every whitespace byte on 4.x. This is
+# the one exception to "embedded exactly or refused"; this records it.
+def test_leading_whitespace_on_the_command_line_per_make_version():
+    _require_toolchain()
+    version = subprocess.run(["make", "--version"], text=True,
+                             stdout=subprocess.PIPE).stdout.split()[2]
+    stripped = set(" \t") if version.startswith("3.") else set(" \t\n\r\v\f")
+    with Farm() as farm:
+        for ws in " \t\n\r\v\f":
+            farm.make(*UCI)
+            proc = farm.make(*UCI, f"HTTPS_PATH={ws}/w", check=False)
+            if ws in stripped:
+                assert proc.returncode == 0, proc.stdout
+                assert _embedded(farm, "https_path_target") == b"/w", (ws, version)
+            else:
+                assert proc.returncode != 0 and "*** HTTPS_PATH " in proc.stdout, (
+                    f"make {version}: leading {ws!r} neither stripped nor refused")
 
 
 def _ip65_build_snapshot():
