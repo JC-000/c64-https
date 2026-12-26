@@ -652,8 +652,9 @@ net_dhcp_acquire:
 ; port_hi, host_bytes..., 0]. Response = [socket_id].
 ;
 ; On success: stores socket_id in uci_socket_id, sets net_tcp_state =
-; NET_TCP_CONNECTED, returns C=0. On failure: sets net_last_error =
-; UCI_ERR_CONNECT_FAIL and returns C=1.
+; NET_TCP_CONNECTED, returns C=0. On failure: net_tcp_state =
+; NET_TCP_CONNECT_FAIL, C=1, and net_last_error says why: $84 the push was
+; rejected, $88 no socket id, $89 a bounded wait expired.
 ; =============================================================================
 net_tcp_connect:
         sta uci_connect_port_lo
