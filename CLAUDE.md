@@ -220,7 +220,9 @@ Variables:
     own images). The pin hashes the window the key SCANNER read, not the
     DER-parsed SPKI — see the header of `src/cert_pin.s` before changing it.
     Under `TRUST_STORE=1` it binds only a typed host equal to `HTTPS_HOST`
-    (the trust policy, `src/net/uci/trust_policy.s`).
+    (the trust policy, `src/net/uci/trust_policy.s`). An unreadable store slot is
+    named and, if its header is older, passed over; on `/USB1` a read error latches
+    the device, so there this mostly reaches only over-long files.
   - `TRUST_BUNDLE=1` (+ `TRUST_BUNDLE_KEY_INC=`, default the TEST-ONLY key) links the signed pin
     bundle: uci (REU or onchip profile) + `TRUST_STORE=1`, `$(error)` on comb and with `PQ_HYBRID=1` (does not
     fit), so not addable to a released image's args. `TRUST_RELEASE=1` refuses the TEST-ONLY key.

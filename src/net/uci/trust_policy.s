@@ -76,7 +76,7 @@
 .import tls_hostname, tls_reached_connected
 .import cert_pin_status
 .import tp_mode, tp_bwarn, tp_ovr_armed, tp_got, tp_override, tp_ovr_key
-.import ts_state, ts_reason, ts_key, ts_rec
+.import ts_slot_st, ts_state, ts_reason, ts_key, ts_rec
 .import trust_store_lookup
 .ifdef P384_CHAIN
 .import p384_verdict, p384_reason, p384_print_verdict, p384_body_deny, p384_chained
@@ -170,6 +170,7 @@ trust_pre:
         lda #<tls_hostname
         ldx #>tls_hostname
         jsr TP_TS_LOAD
+        jsr tp_slot_notice      ; keeps C
         bcc @loaded
         ; Fail closed (S3 §4.3) unless the operator overrides this one
         ; fetch (DECISIONS 11, Q5). Either way the armed accept is gone.
@@ -695,3 +696,31 @@ tp_pin_msg:     .byte "TRUST: BUILD PIN", $0d, 0
 
 tp_unpinned_q_msg: .byte "CONTINUE UNPINNED? Y/N ", 0
 tp_unpinned_msg:   .byte "** UNPINNED: KEY NOT CHECKED **", $0d, 0
+
+; tp_slot_notice — name each slot the load found unreadable (TS_R_IO), whether
+; it then failed or passed it over. Keeps the flags. Resident (NET_CODE): the
+; TRUST group has no room.
+.segment "TRUST_NOTICE_CODE"
+tp_slot_notice:
+        php
+        bcc @say
+        lda ts_reason           ; BUSY: no slot was read, ts_slot_st is stale
+        cmp #TS_R_BUSY
+        beq @out
+@say:   lda ts_slot_st
+        ldx #'A'
+        jsr @one
+        lda ts_slot_st+1
+        ldx #'B'
+        jsr @one
+@out:   plp
+        rts
+@one:   cmp #TS_R_IO
+        bne @skip
+        stx tp_slot_letter
+        lda #<tp_slot_msg
+        ldy #>tp_slot_msg
+        jmp print_string
+@skip:  rts
+tp_slot_msg:    .byte "TRUSTED-HOSTS."
+tp_slot_letter: .byte "A UNREADABLE", $0d, 0

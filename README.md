@@ -246,6 +246,14 @@ otherwise, and nothing here said it before:
   folder must already exist (the client creates only the last component), and
   the directory is an absolute path of `A-Za-z0-9_.-` components, at most 33
   characters.
+  When the store's load finds a slot file it cannot read in full, it names it
+  (`TRUSTED-HOSTS.A UNREADABLE`). If the other slot is good and the named one's
+  header is older, the fetch goes on with the good one and the next save
+  rewrites the named file. On `/USB1` a disk read error essentially never gets
+  that far, because the firmware marks the USB device failed and the good slot
+  cannot be read either (`TRUST FAIL 04` or `0B`); recovery there mostly means
+  an over-long file. Elsewhere a read error recovers only for a slot over
+  512 B (8 or more hosts).
   **Upgrading from v0.6.x:** the store used to be `/USB1/TRUST.A` and
   `TRUST.B`. The new images do not read those. Move them into
   `/USB1/C64-HTTPS/` and rename them `TRUSTED-HOSTS.A` / `TRUSTED-HOSTS.B`, or
