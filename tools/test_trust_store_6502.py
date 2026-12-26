@@ -154,6 +154,7 @@ class Dos:
         self.clear_errors_on_write = False  # a rewrite drops the path's read error
         self.close_error_on = None          # path: its next close reports a failure
         self.corrupt_read_open = None       # (path, n): the nth read open reads back bad
+        self.stale_read_open = None         # (path, n, content): the nth read open serves content
         self.read_opens = {}
         self.after_ack = None               # hook(op): a command just ended
         self.last_op = None
@@ -199,6 +200,8 @@ class Dos:
                 if self.stale_next_read_of == name and self.prev.get(name):
                     data = self.prev[name]              # a stale cache hit
                     self.stale_next_read_of = None
+                if self.stale_read_open and self.stale_read_open[:2] == (name, self.read_opens[name]):
+                    data = self.stale_read_open[2]
                 self.handle = [name, mode, bytearray(data), 0]
             else:
                 return b"", b"FILE DOESN'T EXIST", False
@@ -1011,9 +1014,107 @@ def case_stale_status_force(env):
         check(not c and a == ts.ST_VALID, f"status force left over at {what}: {m.state}")
 
 
+def case_absent_answer_is_believed_only_after_a_first_save(env):
+    # A disk error in the firmware's directory walk at OPEN is answered "FILE
+    # DOESN'T EXIST", as an absent file is. The store's own saves keep odd
+    # generations in A and even in B, the first one being A = 1, so the only
+    # store with one slot missing that it can have left is A at generation 1.
+    # Any other: the missing slot may be the newer one. Fail closed, named.
+    for bad, files, how in (
+            (B, {A: st(3, "a.example"), B: st(4, "a.example")}, "newer B fails to open"),
+            (A, {A: st(5, "a.example"), B: st(4, "a.example")}, "newer A fails to open"),
+            (A, {B: st(2, "a.example")}, "A gone beside B"),
+            (B, {A: st(5, "a.example")}, "B gone beside generation 5"),
+            (B, {A: st(0x0101, "a.example")}, "B gone beside generation 257"),
+            (B, {A: st(0, "a.example")}, "B gone beside generation 0"),
+            (A, {B: st(1, "a.example")}, "only B, generation 1")):
+        dos = Dos(files)
+        if bad in files:
+            dos.open_error[bad] = "FILE DOESN'T EXIST"
+        m = env.machine(dos)
+        c, a = m.load("a.example")
+        check(c and a == ts.ST_FAIL and m.state[1] == ts.R_IO
+              and m.state[4][bad == B] == ts.R_IO and m.state[4][bad == A] == ts.SLOT_OK,
+              f"{how}: not fail-closed: C={c} A={a} {m.state}")
+        check(m.lookup() is None, f"{how}: lookup after FAIL")
+        m.stage(rec("a.example", SPKI_2).pack())
+        check(m.save() and not dos.write_sizes and dos.files == files, f"{how}: the store was written")
+        if bad not in files:
+            sel = ts.select(files.get(A), files.get(B))
+            check((sel.state, sel.reason, sel.slot_st) == (ts.ST_FAIL, ts.R_IO, m.state[4]),
+                  f"{how}: mirror disagrees: {sel}")
+    # the store a first save leaves is still used, and the next save completes it
+    dos = Dos({A: st(1, "a.example")})
+    m = env.machine(dos)
+    c, a = m.load("a.example")
+    check(not c and m.state[:4] == (ts.ST_VALID, 0, 0, 1) and m.state[4] == (0, ts.SLOT_ABSENT)
+          and m.lookup() is not None, f"first-save store: {m.state}")
+    m.stage(rec("a.example", SPKI_2).pack())
+    check(not m.save() and ts.decode(dos.files[B])[0] == 2, f"first-save store: second save {m.state}")
+    # a save's re-scan is held to the same rule
+    dos = Dos({A: st(3, "a.example"), B: st(2, "a.example")})
+    m = env.machine(dos)
+    m.load("a.example")
+    m.stage(rec("a.example", SPKI_2).pack())
+    dos.open_error[B] = "FILE DOESN'T EXIST"
+    check(m.save() and m.state[1] == ts.R_CHANGED and not dos.write_sizes,
+          f"open error at the re-scan: {m.state}")
+
+
+def case_reread_must_be_the_same_generation(env):
+    # A wins on its first read and is read again (TS_BUF holds B). A second
+    # read that is valid but of another generation must not be used.
+    for first, again, b in ((6, 4, 5), (6, 7, 5), (0x0206, 0x0106, 0x0205), (0x0106, 0x0107, 5)):
+        dos = Dos({A: st(first, "a.example"), B: st(b, "a.example")})
+        dos.stale_read_open = (A, 2, st(again, "a.example"))
+        m = env.machine(dos)
+        c, a = m.load("a.example")
+        check(dos.read_opens.get(A) == 2, f"slot A not read twice: {dos.read_opens}")
+        check(c and a == ts.ST_FAIL and m.state[1] == ts.R_CHANGED,
+              f"re-read of A gave generation {again}, not {first}: {m.state}")
+        check(m.lookup() is None, f"generation {again} for {first}: lookup answered")
+    dos = Dos({A: st(0x0207, "a.example"), B: st(6, "a.example")})      # the same: used
+    m = env.machine(dos)
+    c, a = m.load("a.example")
+    check(not c and m.state[:4] == (ts.ST_VALID, 0, 0, 0x0207), f"unchanged re-read: {m.state}")
+
+
+def case_short_slot_is_never_a_version(env):
+    # Under 5 B the version byte is not from this file. A is read right after
+    # the host was lowercased into the same buffer, so "C6TS" alone used to
+    # take the host's fifth character as its version: FAIL, not a torn slot.
+    for n in range(5):
+        for bad in (A, B):
+            good = B if bad == A else A
+            files = {bad: ts.MAGIC[:n], good: st(2 if good == B else 3, "new.example")}
+            dos = Dos(files)
+            m = env.machine(dos)
+            c, a = m.load("new.example")
+            check(not c and a == ts.ST_VALID and m.state[4][bad == B] == ts.R_FORMAT,
+                  f"{n} B slot {bad[-1]}: {m.state}")
+
+
+def case_empty_drain_disarms(env):
+    # The force uci_check_err arms belongs to the NEXT drain, even one that
+    # finds no status at all: otherwise a later "00,OK" is captured.
+    dos = Dos()
+    m = env.machine(dos)
+    for n, what in ((0, "empty"), (1, "the next")):
+        if not n:
+            m.mem.ram[env.labels["uci_status_force"]] = 0xFF
+        dos.state, dos.stat, dos.sp = ST_LAST, (b"" if not n else b"00,OK"), 0
+        c = m.call("uci_drain_status")
+        check(not c and m.r8("uci_status_len") == 0, f"{what} drain: a line was captured")
+        check(m.r8("uci_status_force") == 0, f"{what} drain: the force is still armed")
+    m.mem.ram[env.labels["uci_status_force"]] = 0xFF         # and a line IS kept
+    dos.state, dos.stat, dos.sp = ST_LAST, b"00,OK", 0
+    m.call("uci_drain_status")
+    check(m.r8("uci_status_len") == 5, "forced drain: the line was filtered out")
+
+
 def case_stage_and_failed_save(env):
     # adv-l2 #2: a staged record must never be reported as stored.
-    dos = Dos({A: st(5, "h.example")})
+    dos = Dos({A: st(1, "h.example")})
     m = env.machine(dos)
     m.load("h.example")
     m.stage(rec("h.example", SPKI_2).pack())
@@ -1128,7 +1229,7 @@ def case_torn_save(env):
 
 def case_full_store_and_big_image(env):
     hosts = [f"h{i}.example" for i in range(32)]
-    full = ts.encode(40, [rec(h) for h in hosts])
+    full = ts.encode(1, [rec(h) for h in hosts])
     dos = Dos({A: full})
     m = env.machine(dos)
     c, a = m.load("h31.example")
@@ -1233,7 +1334,10 @@ CASES = [case_empty, case_default_path, case_missing_folder, case_save_roundtrip
          case_generation_bytes_must_have_arrived, case_recovery_needs_a_valid_other_slot,
          case_no_evidence_carries_to_the_next_load,
          case_torn_save, case_full_store_and_big_image, case_save_refusals,
-         case_socket_guard, case_read_cap]
+         case_socket_guard, case_read_cap,
+         case_absent_answer_is_believed_only_after_a_first_save,
+         case_reread_must_be_the_same_generation, case_short_slot_is_never_a_version,
+         case_empty_drain_disarms]
 
 
 def main() -> int:

@@ -58,11 +58,13 @@ TS_ST_FAIL      = 3             ; fail closed; ts_reason says why
 
 ; Per-slot results (ts_slot_st) and ts_reason share one code space.
 TS_SLOT_OK      = 0
-TS_SLOT_ABSENT  = 1             ; "FILE DOESN'T EXIST"
+TS_SLOT_ABSENT  = 1             ; "FILE DOESN'T EXIST" (also a disk error in the walk)
 TS_R_NOPATH     = 2             ; "PATH DOESN'T EXIST": no medium or no dir (both slots: EMPTY)
 TS_R_DOS        = 3             ; any other open failure, or a UCI timeout
-TS_R_IO         = 4             ; size query, read or close failed, or the read came
-                                ;  short of the file's size (an over-long file too)
+TS_R_IO         = 4             ; size query, read or close failed; the read came short
+                                ;  of the file's size (over TS_FILE_MAX + 1 B always
+                                ;  does; exactly that is FORMAT); or a slot is missing
+                                ;  that the other slot's generation says was written
 TS_R_FORMAT     = 5             ; bad magic, or size != 16 + 64 * N
 TS_R_VERSION    = 6             ; unknown version
 TS_R_CHECKSUM   = 7

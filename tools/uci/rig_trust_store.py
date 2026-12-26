@@ -411,13 +411,14 @@ def run_phases(r: Rig):
     ftp.delete("TRUSTED-HOSTS.A")
 
     print("\n[12] 32 records: a 2,064 B image")
-    full = ts.encode(40, [rec(f"h{i}.example") for i in range(32)])
+    # generation 1: the only one a store may have with TRUSTED-HOSTS.B missing
+    full = ts.encode(1, [rec(f"h{i}.example") for i in range(32)])
     ftp.put(ftp.a, full)
     c, a, st = r.load("h31.example")
     r.check(c == 0 and st["found"] == 1 and st["rec"] == rec("h31.example").pack(),
             "record 32 of 32 found (five 512 B read parts)")
     want = ts.save(full, None, "h31.example", rec("h31.example", SPKI_2))
-    ok = r.saved("h31.example", rec("h31.example", SPKI_2), 1, 41)
+    ok = r.saved("h31.example", rec("h31.example", SPKI_2), 1, 2)
     fa, fb = r.files()
     r.check(ok and fb == want[1] and len(fb) == ts.FILE_MAX,
             "2,064 B TRUSTED-HOSTS.B == mirror (nine write chunks)")
