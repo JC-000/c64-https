@@ -875,6 +875,7 @@ def test_send_error_is_not_a_length():
 # (c) audit batch 6: net error paths
 # ---------------------------------------------------------------------------
 
+UCI_ERR_CMD_FAILED = 0x82
 UCI_ERR_CONNECT_FAIL = 0x84
 UCI_ERR_SEND_FAIL = 0x85
 UCI_ERR_BAD_READ_HDR = 0x8B
@@ -996,6 +997,9 @@ def test_rejected_close_is_reported_and_leaves_no_bytes():
     base._check(uci.pushes_rejected == 1 and not uci.parsed,
                 "premise: the SOCKET_CLOSE push was not rejected")
     base._check(carry is True, "F03-1: a rejected SOCKET_CLOSE returned C=0")
+    base._check(_err(mem, labels) == UCI_ERR_CMD_FAILED, (
+        "a rejected SOCKET_CLOSE returned C=1 with net_last_error=$%02X, "
+        "expected $82" % _err(mem, labels)))
     base._check(_state(mem, labels) == NET_TCP_CLOSED,
                 "net_tcp_state=$%02X after the close" % _state(mem, labels))
     _assert_connected(cpu, mem, uci, labels,
@@ -1017,6 +1021,112 @@ def test_rejected_dhcp_probe_does_not_prefix_the_next_probe():
     base._check(carry is False, "the lease on interface 1 was not acquired")
 
 
+REFUSED = (b"\x00\x00", b"12,SEND ERROR: 9")     # late, with a line to keep
+
+
+def _held_line(mem, labels):
+    n = mem.read(labels["uci_status_len"])
+    return bytes(mem.read(labels["uci_status_buf"] + i)
+                 for i in range(min(n, 16)))
+
+
+def _rejected(entry):
+    """Run `entry` with its push rejected, the status line REFUSED pending."""
+    uci = AbortModel([(bytes([10, 0, 0, 9]) + bytes(8), OK)])
+    uci.late_reply = REFUSED
+    cpu, mem, labels = _require(uci)
+    mem.write(labels["uci_socket_id"], 1)
+    mem.write(labels["net_tcp_state"], NET_TCP_CONNECTED)
+    entry(cpu, mem, labels)
+    base._check(uci.pushes_rejected == 1, "premise: the push was not rejected")
+    base._check(_held_line(mem, labels) == REFUSED[1]
+                and mem.read(labels["uci_status_force"]) == 0, (
+        "the rejected push's status line was lost: held %r, "
+        "uci_status_force=$%02X" % (_held_line(mem, labels),
+                                    mem.read(labels["uci_status_force"]))))
+
+
+def test_rejected_close_keeps_its_status_line():
+    _rejected(lambda cpu, mem, labels: _close(cpu, labels))
+
+
+def test_rejected_poll_keeps_its_status_line():
+    _rejected(lambda cpu, mem, labels:
+              cpu.call(labels["net_poll"], budget=8_000_000))
+
+
+def test_rejected_send_keeps_its_status_line():
+    _rejected(lambda cpu, mem, labels: _send_bytes(cpu, mem, labels, 4))
+
+
+def test_rejected_connect_keeps_its_status_line():
+    _rejected(lambda cpu, mem, labels: _connect(cpu, labels))
+
+
+def test_rejected_dhcp_probe_keeps_its_status_line():
+    _rejected(lambda cpu, mem, labels:
+              cpu.call(labels["net_dhcp_acquire"], budget=20_000_000))
+
+
+def test_dhcp_probe_stops_when_its_abort_times_out():
+    """The abort lands during what would be the NEXT probe's entry wait: a
+    probe that carried on would reach the firmware."""
+    uci = AbortModel([(bytes([10, 0, 0, 9]) + bytes(8), OK)],
+                     abort_latency=75)
+    uci.late_reply = LATE
+    cpu, mem, labels = _require(uci)
+    carry = cpu.call(labels["net_dhcp_acquire"], budget=20_000_000)
+    base._check(uci.pushes_rejected == 1 and uci.abort_writes == 1,
+                "premise: one rejected probe, one abort")
+    base._check(carry is True and uci.parsed == []
+                and _err(mem, labels) == UCI_ERR_WAIT_TIMEOUT, (
+        "stuck abort after a rejected probe: C=%d, net_last_error=$%02X, "
+        "firmware parsed %r" % (carry, _err(mem, labels), uci.parsed)))
+
+
+def test_poll_entry_timeout_is_an_error():
+    """net_poll's idle wait expires: $89, ERROR, and no command is sent."""
+    uci, cpu, mem, labels = _connected([(b"\x03\x00abc", OK)],
+                                       abort_latency=None)
+    uci.abort_pending = True
+    uci._enqueue("abort", None)
+    cpu.call(labels["net_poll"], budget=8_000_000)
+    base._check(uci.parsed == [] and not uci.cmd_buf
+                and _err(mem, labels) == UCI_ERR_WAIT_TIMEOUT
+                and _state(mem, labels) == NET_TCP_ERROR, (
+        "poll entry timeout: parsed %r, %d command byte(s), "
+        "net_last_error=$%02X, net_tcp_state=$%02X; expected none, none, "
+        "$89, ERROR" % (uci.parsed, len(uci.cmd_buf), _err(mem, labels),
+                        _state(mem, labels))))
+
+
+def test_connect_drain_abort_that_times_out_does_not_close():
+    """A stuck task cannot run a close either: one abort at the drain exit,
+    one in the bail, and no more."""
+    uci = AbortModel([(ENDLESS, OK)], abort_latency=None)
+    cpu, mem, labels = _require(uci)
+    carry = _connect(cpu, labels)
+    base._check(carry is True and uci.abort_writes == 2
+                and _state(mem, labels) == NET_TCP_CONNECT_FAIL, (
+        "stuck abort after a connect drain timeout: C=%d, %d ABORT write(s) "
+        "(expected 2), net_tcp_state=$%02X"
+        % (carry, uci.abort_writes, _state(mem, labels))))
+
+
+def test_connect_drain_timeout_aborts_before_it_closes():
+    """The drain exit aborts first, so the close pays no second 5 s entry
+    wait: one expired wait (~50 TOD reads here), not two."""
+    uci = AbortModel([(ENDLESS, OK), (b"", OK)])
+    cpu, mem, labels = _require(uci)
+    carry = _connect(cpu, labels)
+    closes = [b for b, _ in uci.parsed if b[1] == CMD_SOCKET_CLOSE]
+    base._check(carry is True and len(closes) == 1,
+                "premise: the failed connect did not close its socket")
+    base._check(mem._tod_reads < 80, (
+        "connect drain timeout took %d TOD reads: a second bounded wait "
+        "expired before the close" % mem._tod_reads))
+
+
 def test_connect_drain_timeout_closes_the_socket():
     """C09-3: the socket id was read, then the data phase never ended. The
     firmware holds an open socket that no caller will close."""
@@ -1035,14 +1145,16 @@ def test_connect_drain_timeout_closes_the_socket():
 def test_connect_drain_timeout_without_an_id_closes_nothing():
     """Control: no socket id was read, so there is nothing to close (and
     id 0 must never be closed)."""
-    uci = AbortModel([(b"", _Endless()), CONNECT_OK])
-    cpu, mem, labels = _require(uci)
-    carry = _connect(cpu, labels)
-    closes = [b for b, _ in uci.parsed if b[1] == CMD_SOCKET_CLOSE]
-    base._check(closes == [], "connect without an id sent %r" % closes)
-    _after_bail(cpu, mem, uci, labels, carry,
-                "connect drain timeout without a socket id",
-                NET_TCP_CONNECT_FAIL)
+    for reply in (b"", b"\x00"):
+        uci = AbortModel([(reply, _Endless()), CONNECT_OK])
+        cpu, mem, labels = _require(uci)
+        carry = _connect(cpu, labels)
+        closes = [b for b, _ in uci.parsed if b[1] == CMD_SOCKET_CLOSE]
+        base._check(closes == [], "connect with id reply %r sent %r"
+                    % (reply, closes))
+        _after_bail(cpu, mem, uci, labels, carry,
+                    "connect drain timeout with id reply %r" % reply,
+                    NET_TCP_CONNECT_FAIL)
 
 
 def test_connect_status_drain_timeout_closes_the_socket():
@@ -1180,6 +1292,31 @@ def test_poll_header_above_the_request():
             % (header, tail, _state(mem, labels), want_tail)))
 
 
+def test_poll_header_against_a_smaller_request():
+    """T06-2: the bound is this poll's request, not the 512 B cap, and a
+    header EQUAL to the request (every full read) leaves nothing."""
+    for head, tail, request, header, err in (
+            (0, 0, 512, 512, 0),
+            (0x0000, 0x0F00, 255, 255, 0),
+            (0x0005, 0x0003, 1, 1, 0),
+            (0x0000, 0x0F00, 255, 256, UCI_ERR_BAD_READ_HDR),
+            (0x0000, 0x0F00, 255, 511, UCI_ERR_BAD_READ_HDR),
+            (0x0005, 0x0003, 1, 2, UCI_ERR_BAD_READ_HDR)):
+        uci, cpu, mem, labels = _connected(
+            [(bytes([header & 0xFF, header >> 8]) + bytes(520), OK)])
+        uci.replies = [(uci.replies[0][0][:2 + request + 8], OK)]
+        _set_word(mem, labels["tcp_recv_head"], head)
+        _set_word(mem, labels["tcp_recv_tail"], tail)
+        cpu.call(labels["net_poll"], budget=8_000_000)
+        got = _word(mem, labels["tcp_recv_tail"])
+        base._check(_err(mem, labels) == err
+                    and got == (tail + request) & 0x0FFF, (
+            "T06-2: header %d on a %d-byte request: net_last_error=$%02X "
+            "(expected $%02X), ring tail $%04X" % (header, request,
+                                                  _err(mem, labels), err,
+                                                  got)))
+
+
 TESTS = (
     test_prompt_abort_control,
     test_connect_after_a_delayed_abort,
@@ -1221,6 +1358,16 @@ TESTS = (
     test_send_long_write_reply_is_a_failed_send,
     test_poll_request_is_clamped_to_ring_free_space,
     test_poll_header_above_the_request,
+    test_poll_header_against_a_smaller_request,
+    test_rejected_close_keeps_its_status_line,
+    test_rejected_poll_keeps_its_status_line,
+    test_rejected_send_keeps_its_status_line,
+    test_rejected_connect_keeps_its_status_line,
+    test_rejected_dhcp_probe_keeps_its_status_line,
+    test_dhcp_probe_stops_when_its_abort_times_out,
+    test_poll_entry_timeout_is_an_error,
+    test_connect_drain_abort_that_times_out_does_not_close,
+    test_connect_drain_timeout_aborts_before_it_closes,
 )
 
 
