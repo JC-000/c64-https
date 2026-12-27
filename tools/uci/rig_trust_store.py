@@ -470,10 +470,11 @@ def phase_midsave(r: Rig):
     ftp = r.ftp
     if TURBO_MHZ == 1:
         print("\n[13] reset DURING trust_store_save's write (1 MHz)")
-        base = ts.encode(5, [rec("a.example"), rec("b.example"), rec("c.example")])
+        # generation 1: the only one a store may have with TRUSTED-HOSTS.B missing
+        base = ts.encode(1, [rec("a.example"), rec("b.example"), rec("c.example")])
         ftp.put(ftp.a, base)
         c, a, st = r.load("d.example")
-        r.check(c == 0 and st["slot"] == 0, "loaded generation 5 from A")
+        r.check(c == 0 and st["slot"] == 0, "loaded generation 1 from A")
         # ts_target is store state in CRYPTO_OVERLAY: a deliberate, one-byte
         # poke so the poll below can see the save pick its target.
         r.tr.write_memory(r.L["ts_target"], b"\xff",
@@ -505,8 +506,8 @@ def phase_midsave(r: Rig):
             r.check(fa == base, "TRUSTED-HOSTS.A (loaded) byte-identical after the reset")
             r.boot()
             c, a, st = r.load("d.example")
-            r.check(c == 0 and (st["slot"], st["gen"]) == (0, 5) and st["found"] == 0,
-                    "after the reset: VALID generation 5 from A, d.example absent")
+            r.check(c == 0 and (st["slot"], st["gen"]) == (0, 1) and st["found"] == 0,
+                    "after the reset: VALID generation 1 from A, d.example absent")
         ftp.delete("TRUSTED-HOSTS.A")
         ftp.delete("TRUSTED-HOSTS.B")
 
