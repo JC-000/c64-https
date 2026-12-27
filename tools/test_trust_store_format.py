@@ -187,7 +187,8 @@ def test_torn_write_falls_back_to_the_older_slot():
 
 def test_one_valid_slot_beside_an_open_failure_fails_closed():
     # The failed slot may be the NEWER one (adv-l2 #1): using the other
-    # would roll the store back. Only absence and torn damage are tolerated.
+    # would roll the store back. Only torn damage is tolerated, and absence
+    # only as a first save leaves it.
     good = store(2, "a.example")
     v9 = bytearray(store(3, "a.example"))
     v9[4] = 9
@@ -196,8 +197,20 @@ def test_one_valid_slot_beside_an_open_failure_fails_closed():
         for a, b in ((good, other), (other, good)):
             sel = ts.select(a, b)
             assert (sel.state, sel.reason) == (ts.ST_FAIL, code), (a, b, sel)
-    for other in (None, b"", store(3, "a.example")[:40]):
+    for other in (b"", store(3, "a.example")[:40]):
         assert ts.select(good, other).state == ts.ST_VALID
+
+
+def test_an_absent_slot_is_believed_only_after_a_first_save():
+    # A disk error at OPEN is answered FILE DOESN'T EXIST too. Saves keep odd
+    # generations in A and even in B, so only A = 1 can be left alone.
+    assert ts.select(store(1, "a.example"), None).state == ts.ST_VALID
+    for a, b, slot_st in ((store(3, "a.example"), None, (ts.SLOT_OK, ts.R_IO)),
+                          (store(0x0101, "a.example"), None, (ts.SLOT_OK, ts.R_IO)),
+                          (None, store(2, "a.example"), (ts.R_IO, ts.SLOT_OK)),
+                          (None, store(1, "a.example"), (ts.R_IO, ts.SLOT_OK))):
+        sel = ts.select(a, b)
+        assert (sel.state, sel.reason, sel.slot_st) == (ts.ST_FAIL, ts.R_IO, slot_st), sel
 
 
 def test_no_folder_is_empty_only_when_the_mkdir_made_it():
@@ -260,9 +273,10 @@ def test_save_ping_pongs_and_replaces_in_place():
 
 
 def test_save_wraps_the_generation():
-    target, data = ts.save(store(0xFFFF, "a.example"), None, "a.example", rec("a.example"))
-    assert ts.decode(data)[0] == 0
-    assert ts.select(store(0xFFFF, "a.example"), data).slot == 1
+    a, b = store(0xFFFF, "a.example"), store(0xFFFE, "a.example")
+    target, data = ts.save(a, b, "a.example", rec("a.example"))
+    assert target == 1 and ts.decode(data)[0] == 0
+    assert ts.select(a, data).slot == 1
 
 
 def test_save_refuses_a_full_store_and_a_failed_load():
