@@ -991,14 +991,14 @@ net_tcp_send:
 ; Shared by net_tcp_send (#194), net_tcp_connect and net_tcp_close (#221).
 ; Entered by JMP, as the tail of the caller's exit.
 ;
-; Every branch here is a bounded wait that expired mid-transaction (or, for
-; the connect/close ENTRY waits, found one somebody else left open), so
-; net_last_error is already UCI_ERR_WAIT_TIMEOUT and the caller gets C=1
-; exactly as before. What changes is the state the command interface is
-; left in: these paths used to return without ever accepting or aborting
-; the transaction, so the interface stayed wherever the firmware had put
-; it, and only the next boot's net_init cleared it (uci_abort had exactly
-; one call site).
+; Two kinds of exit come here. A bounded wait that expired mid-transaction
+; (or, for the connect/close ENTRY waits, found one somebody else left open)
+; arrives with net_last_error = $89. A rejected push of connect, send, poll
+; or close arrives with $84, $85, $86 or $82. In both the caller gets C=1.
+; What changes is the state the command interface is left in: the timeout
+; paths used to return without ever accepting or aborting the transaction,
+; so the interface stayed wherever the firmware had put it, and only the
+; next boot's net_init cleared it (uci_abort had exactly one call site).
 ;
 ; ABORT, not DATA_ACC, is the primitive that applies. In
 ; command_protocol.vhd the DATA_ACC bit is gated on `state(1) = '1'`, so
@@ -1014,8 +1014,9 @@ net_tcp_send:
 ; $DF1C bit 2, which only that reset clears, in the same write that forces
 ; state "00" and clears CMD_BUSY. So one wait covers "reset landed" and
 ; "idle"; a second uci_wait_idle here (#194's shape) could only repeat it.
-; Its carry is deliberately discarded: we already have a failure to report,
-; and it can only set net_last_error to the $89 that is already there.
+; Its carry is deliberately discarded: we already have a failure to report.
+; If that wait expires it sets net_last_error = $89, which replaces a
+; rejected push's $8x: the interface being stuck is then the fact to report.
 ;
 ; Two further points in ABORT's favour, both from the firmware side:
 ; HANDSHAKE_RESET also rewinds command_pointer to the buffer base, which
@@ -1043,7 +1044,9 @@ net_tcp_send:
 ; doubling per call. Worst case against a task that never returns: a
 ; connect costs ~10 s (push wait + abort wait) and the close after it
 ; ~10 s (entry wait, as the connect left the abort pending, + its own
-; abort wait), ~20 s for the pair where it was ~10 s before.
+; abort wait), ~20 s for the pair where it was ~10 s before. A connect whose
+; drain timed out after the id was read also closes (C09-3): drain, abort,
+; then a close whose push wait and abort can each expire, ~20 s in all.
 ;
 ; SCOPE (#221). Routed here: net_tcp_send's push-wait and drain exits;
 ; net_tcp_connect's entry wait, push wait and drain pair; and
@@ -1064,11 +1067,10 @@ uci_txn_bail:
         rts
 
 ; =============================================================================
-; net_tcp_close — CMD_SOCKET_CLOSE on the open socket. Best-effort; the
-; UCI error bit is drained but not surfaced, and net_tcp_state is always
-; forced back to NET_TCP_CLOSED. C=0 closed; C=1 a bounded wait expired
-; (net_last_error = $89) or the CLOSE push was rejected, and the firmware
-; socket may still be live.
+; net_tcp_close — CMD_SOCKET_CLOSE on the open socket. Best-effort;
+; net_tcp_state is always forced back to NET_TCP_CLOSED. C=0 closed; C=1
+; and the firmware socket may still be live: net_last_error = $89 (a bounded
+; wait expired) or $82 (the CLOSE push was rejected; status line kept).
 ;
 ; The entry wait retries once (#243). Not idle within 5 s is typically a
 ; net_poll bail that left a reply open; returning there, as #221 did, left
@@ -1106,7 +1108,12 @@ net_tcp_close:
         ; FPGA wedged on close — skip the drains and abort (#221).
         bcs @cl_bail
         jsr uci_check_err
-        bcs @cl_bail                ; rejected: not closed; rewind the buffer
+        bcc @cl_sent
+        lda #UCI_ERR_CMD_FAILED     ; rejected: not closed
+        sta net_last_error
+        jsr uci_drain_status        ; keep the line (the slot is armed)
+        jmp @cl_bail                ; rewind the command buffer
+@cl_sent:
         jsr uci_drain_resp
         bcs @cl_bail                ; drain wedged — abort (#221)
         jsr uci_drain_status
