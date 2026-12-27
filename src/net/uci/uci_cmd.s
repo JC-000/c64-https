@@ -730,7 +730,7 @@ uci_drain_status:
 @dst_commit:
         lda @dst_idx
         sta uci_status_seen         ; non-sticky: what THIS drain saw
-        beq @dst_commit_done
+        beq @dst_disarm             ; A = 0
         ldx uci_status_len
         bne @dst_commit_done        ; one already held — do not clobber it
         ldx uci_status_force
@@ -759,6 +759,9 @@ uci_drain_status:
         lda @dst_idx
         sta uci_status_len
 @dst_commit_done:
+        rts
+@dst_disarm:
+        sta uci_status_force        ; the force was for this drain: drop it
         rts
 @dst_loop_long:
         jmp @dst_loop               ; long branch: fence too wide for BEQ/BCC

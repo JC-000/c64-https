@@ -17,6 +17,7 @@ Exit 0 every mutant killed (and the unmutated baseline passed), 1 otherwise.
 """
 from __future__ import annotations
 
+import hashlib
 import os
 import subprocess
 import sys
@@ -31,6 +32,7 @@ POLICY = "src/net/uci/trust_policy.s"
 BUNDLE = "src/net/uci/trust_bundle.s"
 STORE = "src/net/uci/trust_store.s"
 DOS = "src/net/uci/uci_dos.s"
+CMD = "src/net/uci/uci_cmd.s"
 
 #: (what the weaker policy does, scenarios that must go red,
 #:  [(file, find, replace)][, image -- default IMAGE])
@@ -115,8 +117,37 @@ MUTANTS = [
     ("a failed close after a read is ignored", "store",
      [(STORE, "        jsr dos_close\n        bcs @io\n        bit ts_tmp", "        jsr dos_close\n        bit ts_tmp")]),
     ("a failed re-read of slot A is ignored", "store",
-     [(STORE, "        beq :+\n        lda #TS_R_CHANGED       ; valid",
-               "        jmp :+\n        lda #TS_R_CHANGED       ; valid")]),
+     [(STORE, "where B's was (no longer needed)\n        bne @moved\n", "where B's was (no longer needed)\n")]),
+    ("the re-read's generation is not compared", "store",
+     [(STORE, "        cmp ts_sgen+2,x\n        bne @moved\n", "        cmp ts_sgen+2,x\n")]),
+    ("only the low byte of the re-read's generation is compared", "store",
+     [(STORE, "        ldx #1                  ; valid, and still", "        ldx #0                  ; valid, and still")]),
+    ("only the high byte of the re-read's generation is compared", "store",
+     [(STORE, "        dex\n        bpl :-\n        inx                     ; X = 0: slot A\n",
+              "        ldx #0\n")]),
+    ("a missing slot is believed beside any generation", "store",
+     [(STORE, "@absent:\n        lda ts_slot_st", "@absent:\n        jmp @ok\n        lda ts_slot_st")]),
+    ("the generation's high byte is ignored for a missing slot", "store",
+     [(STORE, "        ora ts_sgen+1\n        bne @gone", "        bne @gone")]),
+    ("a missing slot A is believed beside B at generation 1", "store",
+     [(STORE, "        lda ts_slot_st          ; 0: A is the valid one", "        lda #0                  ; 0: A is the valid one")]),
+    ("a missing slot is not named", "sc_slot_notice",
+     [(STORE, "        sta ts_slot_st,x\n", "")]),
+    ("a short slot's stale version byte is believed", "store",
+     [(STORE, "        sta TS_BUF+TS_HDR_VER\n        lda #$00\n", "        lda #$00\n")]),
+    ("an empty status drain leaves the force armed", "store",
+     [(CMD, "        beq @dst_disarm             ; A = 0\n", "        beq @dst_commit_done\n")]),
+    ("the re-read's generation is not compared beside an unusable B", "store",
+     [(STORE, "        ldx #1                  ; valid, and still",
+              "        lda ts_slot_st+1\n        beq *+7\n        ldx #0\n        jmp @valid\n"
+              "        ldx #1                  ; valid, and still")]),
+    ("the low byte of A's generation is not kept for the re-read", "store",
+     [(STORE, "        sta ts_sgen+2\n        lda ts_sgen+1\n", "        lda ts_sgen+1\n")]),
+    ("the high byte of A's generation is not kept for the re-read", "store",
+     [(STORE, "        sta ts_sgen+3\n        lda #TS_VERSION", "        lda #TS_VERSION")]),
+    ("an empty status drain drops the held line", "store",
+     [(CMD, "        sta uci_status_force        ; the force was for this drain: drop it\n",
+            "        sta uci_status_force        ; the force was for this drain: drop it\n        sta uci_status_len\n")]),
     ("an equal generation counts as older", "store",
      [(STORE, "        beq @newer              ; equal\n", "")]),
     ("a newer unreadable slot is passed over", "store",
@@ -176,7 +207,9 @@ def main(argv) -> int:
             else:
                 rc = run_test(scen, image)
                 verdict = {1: "killed", 0: "SURVIVED", 2: "DID NOT BUILD"}.get(rc, f"exit {rc}")
-                print(f"  [{i}] {verdict:13} {what}  ({scen})")
+                prg = REPO / "build" / "c64-https.prg"   # the last image built
+                sha = hashlib.sha256(prg.read_bytes()).hexdigest()[:16] if prg.is_file() else "-"
+                print(f"  [{i}] {verdict:13} {what}  ({scen})  prg {sha}")
                 if rc != 1:
                     survived.append(i)
     finally:
