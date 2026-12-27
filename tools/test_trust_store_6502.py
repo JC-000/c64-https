@@ -1081,10 +1081,25 @@ def case_reread_must_be_the_same_generation(env):
         check(c and a == ts.ST_FAIL and m.state[1] == ts.R_CHANGED,
               f"re-read of A gave generation {again}, not {first}: {m.state}")
         check(m.lookup() is None, f"generation {again} for {first}: lookup answered")
-    dos = Dos({A: st(0x0207, "a.example"), B: st(6, "a.example")})      # the same: used
-    m = env.machine(dos)
-    c, a = m.load("a.example")
-    check(not c and m.state[:4] == (ts.ST_VALID, 0, 0, 0x0207), f"unchanged re-read: {m.state}")
+    # the same check beside a B that is torn, or absent after a first save
+    for first, again, b in ((6, 4, b""), (6, 8, st(5, "a.example")[:40]), (1, 3, None)):
+        files = {A: st(first, "a.example")}
+        if b is not None:
+            files[B] = b
+        dos = Dos(files)
+        dos.stale_read_open = (A, 2, st(again, "a.example"))
+        m = env.machine(dos)
+        c, a = m.load("a.example")
+        check(dos.read_opens.get(A) == 2, f"slot A not read twice: {dos.read_opens}")
+        check(c and a == ts.ST_FAIL and m.state[1] == ts.R_CHANGED,
+              f"re-read of A gave generation {again}, not {first}, B not valid: {m.state}")
+    # the same generation: used, whatever B's generation bytes are
+    for gen, b in ((0x0207, 6), (0x0101, 0x00FE)):
+        dos = Dos({A: st(gen, "a.example"), B: st(b, "a.example")})
+        m = env.machine(dos)
+        c, a = m.load("a.example")
+        check(not c and m.state[:4] == (ts.ST_VALID, 0, 0, gen),
+              f"unchanged re-read of generation {gen:#x}: {m.state}")
 
 
 def case_short_slot_is_never_a_version(env):
@@ -1118,6 +1133,26 @@ def case_empty_drain_disarms(env):
     dos.state, dos.stat, dos.sp = ST_LAST, b"00,OK", 0
     m.call("uci_drain_status")
     check(m.r8("uci_status_len") == 5, "forced drain: the line was filtered out")
+    for force in (0x00, 0xFF):                  # sticky-first: an empty drain
+        m.mem.ram[env.labels["uci_status_force"]] = force     # keeps the line
+        dos.state, dos.stat, dos.sp = ST_LAST, b"", 0
+        m.call("uci_drain_status")
+        check(m.r8("uci_status_len") == 5, f"empty drain (force {force:#x}) dropped the held line")
+
+
+def case_over_long_past_64k(env):
+    # A known limit, the same on both sides: only the low 16 bits of the size
+    # are compared, so some files of 64 KiB and more are not seen as short.
+    good = st(3, "a.example")
+    for extra, code in ((100, ts.R_FORMAT), (ts.FILE_MAX + 1, ts.R_FORMAT),
+                        (ts.FILE_MAX + 2, ts.R_IO)):
+        files = {A: good, B: st(4, "a.example").ljust(0x10000 + extra, b"\0")}
+        m = env.machine(Dos(files))
+        m.load("a.example")
+        check(m.state[4] == (ts.SLOT_OK, code), f"65,536 + {extra} B: {m.state}")
+        sel = ts.select(files[A], files[B])
+        check((sel.state, sel.slot_st) == (m.state[0], m.state[4]),
+              f"65,536 + {extra} B: mirror says {sel.state} {sel.slot_st}, C64 {m.state}")
 
 
 def case_stage_and_failed_save(env):
@@ -1345,7 +1380,7 @@ CASES = [case_empty, case_default_path, case_missing_folder, case_save_roundtrip
          case_socket_guard, case_read_cap,
          case_absent_answer_is_believed_only_after_a_first_save,
          case_reread_must_be_the_same_generation, case_short_slot_is_never_a_version,
-         case_empty_drain_disarms]
+         case_empty_drain_disarms, case_over_long_past_64k]
 
 
 def main() -> int:

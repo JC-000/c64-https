@@ -125,6 +125,10 @@ def test_oversize_file_fails_as_on_the_c64():
     assert len(data) == ts.FILE_MAX and ts.slot_result(data) == ts.SLOT_OK
     assert ts.slot_result(data + bytes(1)) == ts.R_FORMAT
     assert ts.slot_result(data + bytes(100)) == ts.R_IO
+    # only the low 16 bits of the size are compared on the C64
+    for extra, code in ((0, ts.R_FORMAT), (100, ts.R_FORMAT), (ts.FILE_MAX + 1, ts.R_FORMAT),
+                        (ts.FILE_MAX + 2, ts.R_IO)):
+        assert ts.slot_result(data.ljust(0x10000 + extra, b"\0")) == code, extra
 
 
 def test_an_older_over_long_slot_is_passed_over():

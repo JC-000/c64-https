@@ -185,12 +185,14 @@ def decode(data: bytes):
     reports the same code on both sides: size floor, magic, version, size
     == 16 + 64 * N, checksum. A file of FILE_MAX + 1 bytes is FORMAT; a
     longer one is IO, as on the C64 (it reads FILE_MAX + 1 bytes and refuses
-    any read shorter than the file). The 6502 has no size floor of its own:
+    any read shorter than the file). The C64 compares only the low 16 bits of
+    the size, so from 64 KiB up a file whose low 16 bits are <= FILE_MAX + 1
+    is FORMAT. The 6502 has no size floor of its own:
     under 5 B its magic check sees whatever the buffer held, but it presets
     the version byte, so it answers FORMAT too.
     """
     data = bytes(data)
-    if len(data) > FILE_MAX + 1:
+    if len(data) & 0xFFFF > FILE_MAX + 1:
         raise StoreError(R_IO, f"{len(data)} B is longer than a slot can be read")
     if len(data) < HDR_SIZE + SUM_SIZE:
         raise StoreError(R_FORMAT, f"{len(data)} B is shorter than a header")

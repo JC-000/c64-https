@@ -379,7 +379,7 @@ ts_scan:
         bne @a_bad
         lda ts_slot_st+1
         beq @both
-        jsr ts_tolerable        ; A valid, B not: only torn or absent
+        jsr ts_tolerable        ; A valid, B not: may A be used?
         bcs ts_fail
         bcc @take_a
 @both:  sec                     ; both valid: d = gen(B) - gen(A), serial
@@ -401,7 +401,7 @@ ts_scan:
         bne @valid
 @a_bad: lda ts_slot_st+1
         bne @neither
-        lda ts_slot_st          ; B valid, A not: only torn or absent
+        lda ts_slot_st          ; B valid, A not: may B be used?
         jsr ts_tolerable
         bcs ts_fail
         bcc @take_b
@@ -438,13 +438,9 @@ ts_scan:
 @moved:
         lda #TS_R_CHANGED       ; A was valid a moment ago, not so now
 @jf:    jmp ts_fail
-@take_a:                        ; TS_BUF holds B's attempt: read A again
-        lda ts_sgen             ; A's generation, which the order was decided
-        ldy ts_sgen+1           ; on, kept where B's was (no longer needed)
-        sta ts_sgen+2
-        sty ts_sgen+3
-        ldx #0
-        jsr ts_read_slot
+@take_a:                        ; TS_BUF holds B's attempt: read A again.
+        ldx #0                  ; ts_forget keeps the generation the order was
+        jsr ts_read_slot        ; decided on, where B's was (no longer needed)
         bne @moved
         ldx #1                  ; valid, and still the same generation
 :       lda ts_sgen,x
@@ -477,7 +473,8 @@ ts_read_slot:
         bne ts_bad              ; it did not open or did not read
         ldx #3                  ; a file shorter than the header leaves
                                 ; stale bytes here: never OK (the size check
-                                ; below), but it can answer VERSION, not FORMAT
+                                ; below), and FORMAT, not VERSION (ts_forget
+                                ; presets the version byte)
 :       lda TS_BUF,x
         cmp ts_hdr0,x
         bne @format
@@ -682,8 +679,16 @@ ts_letter:
 
 ; ts_forget — before a slot is read: no bytes of an earlier read may pass for
 ; this one's in ts_peek. The version byte is preset to ours, so that a read
-; too short to reach it is never an unknown VERSION. X is kept.
+; too short to reach it is never an unknown VERSION. It also copies slot A's
+; generation over slot B's: before A is read the second time that is the one
+; the order was decided on, and ts_scan compares with it (kept here, resident:
+; comb's cold TRUST group has no room). At the other reads the copy is unused:
+; a valid B overwrites it, and ts_older_ok guards an unreadable one. X is kept.
 ts_forget:
+        lda ts_sgen
+        sta ts_sgen+2
+        lda ts_sgen+1
+        sta ts_sgen+3
         lda #TS_VERSION
         sta TS_BUF+TS_HDR_VER
         lda #$00

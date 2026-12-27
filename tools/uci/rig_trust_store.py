@@ -402,6 +402,18 @@ def run_phases(r: Rig):
     c, a, st = r.load("example.com")
     r.check(c == 0 and a == ts.ST_EMPTY, "EMPTY")
 
+    print("\n[10b] one file missing beside a later generation: fail closed")
+    ftp.put(ftp.a, ts.encode(3, [rec("example.com")]))
+    c, a, st = r.load("example.com")
+    r.check(c == 1 and st["reason"] == ts.R_IO and st["slot_st"] == (ts.SLOT_OK, ts.R_IO),
+            "A at generation 3, no B: FAIL IO, B named")
+    ftp.delete("TRUSTED-HOSTS.A")
+    ftp.put(ftp.b, ts.encode(2, [rec("example.com")]))
+    c, a, st = r.load("example.com")
+    r.check(c == 1 and st["reason"] == ts.R_IO and st["slot_st"] == (ts.R_IO, ts.SLOT_OK),
+            "B at generation 2, no A: FAIL IO, A named")
+    ftp.delete("TRUSTED-HOSTS.B")
+
     print("\n[11] unknown version")
     v2 = bytearray(ts.encode(1, [rec("example.com")]))
     v2[4] = 2

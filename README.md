@@ -250,7 +250,7 @@ otherwise, and nothing here said it before:
   characters.
   When the store's load finds a slot file it cannot read in full (a read error,
   a read shorter than the file's size on disk, or a file too long to be a
-  store), it names it (`TRUSTED-HOSTS.A UNREADABLE`, or `.B`). The fetch goes
+  store (under 64 KiB)), it names it (`TRUSTED-HOSTS.A UNREADABLE`, or `.B`). The fetch goes
   on with the other slot only if that one is good and the named one, itself
   read short of its size, still shows a header older than the good one's (that
   header is not checksum-verified, because the read was incomplete); the next
@@ -261,10 +261,13 @@ otherwise, and nothing here said it before:
   an over-long file. Elsewhere a read error recovers only for a slot over
   512 B (8 or more hosts).
   A slot file that is missing is named the same way and fails the same way,
-  because the firmware answers `FILE DOESN'T EXIST` for a disk error at open
-  too. The one exception is the store a first save leaves (only
+  because, from reading the firmware source, a disk error at open is answered
+  `FILE DOESN'T EXIST` too (not reproduced on a device). The one exception is the store a first save leaves (only
   `TRUSTED-HOSTS.A`, generation 1). So do not delete or copy just one of the two
-  files: keep both, or delete both to start an empty store.
+  files: keep both, or delete both to start an empty store. If the named file is
+  lost or bad and the other one is good, an empty (0 byte) file in its place
+  keeps the other file's hosts: it is read as a torn save. Those hosts can be
+  older than what the lost file held.
   **Upgrading from v0.6.x:** the store used to be `/USB1/TRUST.A` and
   `TRUST.B`. The new images do not read those. Move them into
   `/USB1/C64-HTTPS/` and rename them `TRUSTED-HOSTS.A` / `TRUSTED-HOSTS.B`, or
@@ -812,10 +815,13 @@ Progress:
   together.** `HTTPS_BODY_TO_REU=1` with `TRUST_STORE=1 PQ_HYBRID=1` stops at a
   branch range error in `src/boot.s`. Without `TRUST_STORE`, comb with
   `PQ_HYBRID=1` still does not link (`CRYPTO_HOT` overflows); onchip does.
-- **A disk error at OPEN can look like a missing slot file.** The trust store
-  takes a `FILE DOESN'T EXIST` answer as that: the slot counts as absent, and the
-  older slot, or first use, can result. That a disk error is answered this way
-  comes from reading the firmware source; it was not reproduced.
+- **A disk error at OPEN can look like a missing slot file.** The firmware
+  answers it `FILE DOESN'T EXIST`. The trust store fails closed on a missing slot
+  except in two cases it cannot tell from a normal store: `TRUSTED-HOSTS.B` at
+  generation 2 missing beside `.A` at generation 1 (that reads as a first save,
+  so the older slot is used), and no slot file found at all (an empty store, so
+  every host is a first use). That a disk error is answered this way comes from
+  reading the firmware source; it was not reproduced.
 - **The key extractor bounds only where a match starts.** The BIT STRING
   length and the 64 public-key bytes are read without a check against the end of
   the certificate.
