@@ -402,18 +402,6 @@ def run_phases(r: Rig):
     c, a, st = r.load("example.com")
     r.check(c == 0 and a == ts.ST_EMPTY, "EMPTY")
 
-    print("\n[10b] one file missing beside a later generation: fail closed")
-    ftp.put(ftp.a, ts.encode(3, [rec("example.com")]))
-    c, a, st = r.load("example.com")
-    r.check(c == 1 and st["reason"] == ts.R_IO and st["slot_st"] == (ts.SLOT_OK, ts.R_IO),
-            "A at generation 3, no B: FAIL IO, B named")
-    ftp.delete("TRUSTED-HOSTS.A")
-    ftp.put(ftp.b, ts.encode(2, [rec("example.com")]))
-    c, a, st = r.load("example.com")
-    r.check(c == 1 and st["reason"] == ts.R_IO and st["slot_st"] == (ts.R_IO, ts.SLOT_OK),
-            "B at generation 2, no A: FAIL IO, A named")
-    ftp.delete("TRUSTED-HOSTS.B")
-
     print("\n[11] unknown version")
     v2 = bytearray(ts.encode(1, [rec("example.com")]))
     v2[4] = 2
@@ -423,14 +411,13 @@ def run_phases(r: Rig):
     ftp.delete("TRUSTED-HOSTS.A")
 
     print("\n[12] 32 records: a 2,064 B image")
-    # generation 1: the only one a store may have with TRUSTED-HOSTS.B missing
-    full = ts.encode(1, [rec(f"h{i}.example") for i in range(32)])
+    full = ts.encode(40, [rec(f"h{i}.example") for i in range(32)])
     ftp.put(ftp.a, full)
     c, a, st = r.load("h31.example")
     r.check(c == 0 and st["found"] == 1 and st["rec"] == rec("h31.example").pack(),
             "record 32 of 32 found (five 512 B read parts)")
     want = ts.save(full, None, "h31.example", rec("h31.example", SPKI_2))
-    ok = r.saved("h31.example", rec("h31.example", SPKI_2), 1, 2)
+    ok = r.saved("h31.example", rec("h31.example", SPKI_2), 1, 41)
     fa, fb = r.files()
     r.check(ok and fb == want[1] and len(fb) == ts.FILE_MAX,
             "2,064 B TRUSTED-HOSTS.B == mirror (nine write chunks)")
@@ -482,11 +469,10 @@ def phase_midsave(r: Rig):
     ftp = r.ftp
     if TURBO_MHZ == 1:
         print("\n[13] reset DURING trust_store_save's write (1 MHz)")
-        # generation 1: the only one a store may have with TRUSTED-HOSTS.B missing
-        base = ts.encode(1, [rec("a.example"), rec("b.example"), rec("c.example")])
+        base = ts.encode(5, [rec("a.example"), rec("b.example"), rec("c.example")])
         ftp.put(ftp.a, base)
         c, a, st = r.load("d.example")
-        r.check(c == 0 and st["slot"] == 0, "loaded generation 1 from A")
+        r.check(c == 0 and st["slot"] == 0, "loaded generation 5 from A")
         # ts_target is store state in CRYPTO_OVERLAY: a deliberate, one-byte
         # poke so the poll below can see the save pick its target.
         r.tr.write_memory(r.L["ts_target"], b"\xff",
@@ -518,8 +504,8 @@ def phase_midsave(r: Rig):
             r.check(fa == base, "TRUSTED-HOSTS.A (loaded) byte-identical after the reset")
             r.boot()
             c, a, st = r.load("d.example")
-            r.check(c == 0 and (st["slot"], st["gen"]) == (0, 1) and st["found"] == 0,
-                    "after the reset: VALID generation 1 from A, d.example absent")
+            r.check(c == 0 and (st["slot"], st["gen"]) == (0, 5) and st["found"] == 0,
+                    "after the reset: VALID generation 5 from A, d.example absent")
         ftp.delete("TRUSTED-HOSTS.A")
         ftp.delete("TRUSTED-HOSTS.B")
 

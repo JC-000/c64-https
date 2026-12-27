@@ -58,24 +58,18 @@ TS_ST_FAIL      = 3             ; fail closed; ts_reason says why
 
 ; Per-slot results (ts_slot_st) and ts_reason share one code space.
 TS_SLOT_OK      = 0
-TS_SLOT_ABSENT  = 1             ; "FILE DOESN'T EXIST" (also a disk error in the walk)
+TS_SLOT_ABSENT  = 1             ; "FILE DOESN'T EXIST"
 TS_R_NOPATH     = 2             ; "PATH DOESN'T EXIST": no medium or no dir (both slots: EMPTY)
 TS_R_DOS        = 3             ; any other open failure, or a UCI timeout
-TS_R_IO         = 4             ; size query, read or close failed; the read came short
-                                ;  of the file's size; or a slot is missing that the
-                                ;  other slot's generation says was written. A file
-                                ;  over TS_FILE_MAX + 1 B reads short, but only the
-                                ;  low 16 bits of the size are compared: from 64 KiB
-                                ;  up, one whose low 16 bits are <= TS_FILE_MAX + 1
-                                ;  is FORMAT, as is exactly TS_FILE_MAX + 1 B
+TS_R_IO         = 4             ; size query, read or close failed, or the read came
+                                ;  short of the file's size (an over-long file too)
 TS_R_FORMAT     = 5             ; bad magic, or size != 16 + 64 * N
 TS_R_VERSION    = 6             ; unknown version
 TS_R_CHECKSUM   = 7
 TS_R_TIE        = 8             ; both slots valid, neither is newer
 TS_R_BUSY       = 9             ; a TCP socket is connected (the ring is live)
 TS_R_NOTREADY   = 10            ; save with no VALID/EMPTY load or no record
-TS_R_CHANGED    = 11            ; the store changed on disk since the load, or
-                                ;  during it (A's second read was not the first's)
+TS_R_CHANGED    = 11            ; the store changed on disk since the load
 TS_R_FULL       = 12            ; TS_MAX_RECS records and the host is new
 TS_R_WRITE      = 13            ; open/write/close of the target slot failed
 TS_R_VERIFY     = 14            ; read-back is not the generation just written

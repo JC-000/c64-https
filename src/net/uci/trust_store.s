@@ -35,18 +35,10 @@
 ; there). PATH DOESN'T EXIST also means "no volume", so any other answer
 ; (PATH DOESN'T EXIST, FILE EXISTS, a timeout) is FAIL NOPATH, and a mixed
 ; ABSENT + NOPATH is FAIL. A save never creates the folder. One valid slot is VALID only
-; beside a slot that is damaged the way a torn save damages it (FORMAT, CHECKSUM),
-; which is the one the next save overwrites -- or, only when the valid slot
-; is A at generation 1, a slot B that is absent. Everything else is FAIL: no
-; medium, a DOS or read error on either slot, an unknown version, a
-; generation tie, two bad slots.
-;
-; "FILE DOESN'T EXIST" is not proof of absence: the firmware's directory walk
-; answers it for a disk error too. But saves keep odd generations in A and
-; even ones in B, starting with A = 1, so a first save is the only save that
-; leaves one slot missing. Beside any other valid slot the missing one is
-; marked TS_R_IO (named on screen) and the store fails closed. Not covered:
-; B = 2 unreadable this way beside A = 1, and both slots at once (EMPTY).
+; beside a slot that is absent or damaged the way a torn save damages it
+; (FORMAT, CHECKSUM); the damaged slot is the one the next save
+; overwrites. Everything else is FAIL: no medium, a DOS or read error on
+; either slot, an unknown version, a generation tie, two bad slots.
 ;
 ; One exception: a slot that read SHORT of its size on disk (or is over-long)
 ; is passed over, and the other, valid, slot loaded, when it is provably the
@@ -379,7 +371,7 @@ ts_scan:
         bne @a_bad
         lda ts_slot_st+1
         beq @both
-        jsr ts_tolerable        ; A valid, B not: may A be used?
+        jsr ts_tolerable        ; A valid, B not: only torn or absent
         bcs ts_fail
         bcc @take_a
 @both:  sec                     ; both valid: d = gen(B) - gen(A), serial
@@ -401,7 +393,7 @@ ts_scan:
         bne @valid
 @a_bad: lda ts_slot_st+1
         bne @neither
-        lda ts_slot_st          ; B valid, A not: may B be used?
+        lda ts_slot_st          ; B valid, A not: only torn or absent
         jsr ts_tolerable
         bcs ts_fail
         bcc @take_b
@@ -434,21 +426,14 @@ ts_scan:
         bcc @empty
 @np_fail:
         lda #TS_R_NOPATH
-        .byte $2C               ; bit abs: skips the lda below
-@moved:
-        lda #TS_R_CHANGED       ; A was valid a moment ago, not so now
 @jf:    jmp ts_fail
-@take_a:                        ; TS_BUF holds B's attempt: read A again.
-        ldx #0                  ; ts_forget keeps the generation the order was
-        jsr ts_read_slot        ; decided on, where B's was (no longer needed)
-        bne @moved
-        ldx #1                  ; valid, and still the same generation
-:       lda ts_sgen,x
-        cmp ts_sgen+2,x
-        bne @moved
-        dex
-        bpl :-
-        inx                     ; X = 0: slot A
+@take_a:
+        ldx #0                  ; TS_BUF holds B's attempt: read A again
+        jsr ts_read_slot
+        beq :+
+        lda #TS_R_CHANGED       ; valid a moment ago, not now
+        bne @jf                 ; always
+:       ldx #0
 @valid: stx ts_slot
         txa
         asl
@@ -473,8 +458,7 @@ ts_read_slot:
         bne ts_bad              ; it did not open or did not read
         ldx #3                  ; a file shorter than the header leaves
                                 ; stale bytes here: never OK (the size check
-                                ; below), and FORMAT, not VERSION (ts_forget
-                                ; presets the version byte)
+                                ; below), but it can answer VERSION, not FORMAT
 :       lda TS_BUF,x
         cmp ts_hdr0,x
         bne @format
@@ -674,23 +658,12 @@ ts_letter:
         .byte 'A', $00
 
 ; Resident (LOADER), not in the TRUST group: the group has no room. These read
-; and write only resident state and the ring, and call nothing.
+; only resident state and the ring, and call nothing.
 .segment "TRUST_RECOVER_CODE"
 
 ; ts_forget — before a slot is read: no bytes of an earlier read may pass for
-; this one's in ts_peek. The version byte is preset to ours, so that a read
-; too short to reach it is never an unknown VERSION. It also copies slot A's
-; generation over slot B's: before A is read the second time that is the one
-; the order was decided on, and ts_scan compares with it (kept here, resident:
-; comb's cold TRUST group has no room). At the other reads the copy is unused:
-; a valid B overwrites it, and ts_older_ok guards an unreadable one. X is kept.
+; this one's in ts_peek. X is kept.
 ts_forget:
-        lda ts_sgen
-        sta ts_sgen+2
-        lda ts_sgen+1
-        sta ts_sgen+3
-        lda #TS_VERSION
-        sta TS_BUF+TS_HDR_VER
         lda #$00
         sta TS_BUF              ; the magic's first byte
         sta dos_cnt
@@ -737,10 +710,8 @@ ts_peek:
         rts
 
 ; ts_tolerable — A = the result of the slot beside a valid one. C=0 if the
-; valid one may be used; C=1 otherwise, A = the reason.
-;   * FORMAT, CHECKSUM (a torn save: a partial file).
-;   * ABSENT, only if the valid slot is A at generation 1 (a first save). Else
-;     C=1, A = TS_R_IO, and the missing slot's ts_slot_st says IO too.
+; valid one may be used; C=1 otherwise, A kept as the reason.
+;   * ABSENT (a first save), FORMAT, CHECKSUM (a torn save: a partial file).
 ;   * IO, only if ts_peek read that slot's generation and it is strictly older
 ;     than the valid slot's in serial order: 1 <= valid - it <= $7FFF. Equal,
 ;     newer, $8000 apart or unread: fail closed.
@@ -754,7 +725,7 @@ ts_peek:
 ; newer data is lost by then either way.
 ts_tolerable:
         cmp #TS_SLOT_ABSENT
-        beq @absent
+        beq @ok
         cmp #TS_R_FORMAT
         beq @ok
         cmp #TS_R_CHECKSUM
@@ -780,18 +751,6 @@ ts_tolerable:
         beq @newer              ; equal
 @ok:    clc
         rts
-@absent:
-        lda ts_slot_st          ; 0: A is the valid one, so B is the missing
-        ora ts_sgen+1
-        bne @gone
-        lda ts_sgen
-        cmp #1
-        beq @ok
-@gone:  lda ts_slot_st          ; 0 or ABSENT (1): name the missing slot
-        eor #$01
-        tax
-        lda #TS_R_IO
-        sta ts_slot_st,x
 @newer: lda #TS_R_IO
 @no:    sec
         rts

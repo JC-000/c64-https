@@ -185,14 +185,12 @@ def decode(data: bytes):
     reports the same code on both sides: size floor, magic, version, size
     == 16 + 64 * N, checksum. A file of FILE_MAX + 1 bytes is FORMAT; a
     longer one is IO, as on the C64 (it reads FILE_MAX + 1 bytes and refuses
-    any read shorter than the file). The C64 compares only the low 16 bits of
-    the size, so from 64 KiB up a file whose low 16 bits are <= FILE_MAX + 1
-    is FORMAT. The 6502 has no size floor of its own:
-    under 5 B its magic check sees whatever the buffer held, but it presets
-    the version byte, so it answers FORMAT too.
+    any read shorter than the file). The 6502 has no size floor of its own:
+    under 5 B its magic and version checks see whatever the buffer held, so
+    it can answer VERSION (fail closed) where this says FORMAT.
     """
     data = bytes(data)
-    if len(data) & 0xFFFF > FILE_MAX + 1:
+    if len(data) > FILE_MAX + 1:
         raise StoreError(R_IO, f"{len(data)} B is longer than a slot can be read")
     if len(data) < HDR_SIZE + SUM_SIZE:
         raise StoreError(R_FORMAT, f"{len(data)} B is shorter than a header")
@@ -227,12 +225,10 @@ def slot_result(slot) -> int:
     return SLOT_OK
 
 
-# What may sit beside a valid slot: a torn save (a partial file), or, beside
-# A at generation 1 only, an absent B (a first save). An open/read failure or
-# an unknown version may be the newer slot, so it fails closed -- and so does
-# "absent" beside any other generation, which a disk error at OPEN can also
-# answer (ts_tolerable in trust_store.s).
-TOLERABLE = (R_FORMAT, R_CHECKSUM)
+# What may sit beside a valid slot: a first save (absent) or a torn save
+# (a partial file). An open/read failure or an unknown version may be the
+# newer slot, so it fails closed (ts_tolerable in trust_store.s).
+TOLERABLE = (SLOT_ABSENT, R_FORMAT, R_CHECKSUM)
 
 
 def provably_older(slot, valid_gen: int) -> bool:
@@ -283,11 +279,7 @@ def select(slot_a, slot_b, mkdir_ok=False) -> Selection:
     elif st[0] == SLOT_OK or st[1] == SLOT_OK:
         pick = 0 if st[0] == SLOT_OK else 1
         other = st[pick ^ 1]
-        if other == SLOT_ABSENT:
-            if pick != 0 or decode(slots[0])[0] != 1:
-                marked = (R_IO, st[1]) if pick else (st[0], R_IO)
-                return Selection(ST_FAIL, R_IO, slot_st=marked)
-        elif other not in TOLERABLE and not (
+        if other not in TOLERABLE and not (
                 other == R_IO and provably_older(slots[pick ^ 1], decode(slots[pick])[0])):
             return Selection(ST_FAIL, other, slot_st=st)
     elif st == (SLOT_ABSENT, SLOT_ABSENT) or (st == (R_NOPATH, R_NOPATH) and mkdir_ok):
