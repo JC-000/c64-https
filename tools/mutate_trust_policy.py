@@ -117,7 +117,7 @@ MUTANTS = [
     ("a failed close after a read is ignored", "store",
      [(STORE, "        jsr dos_close\n        bcs @io\n        bit ts_tmp", "        jsr dos_close\n        bit ts_tmp")]),
     ("a failed re-read of slot A is ignored", "store",
-     [(STORE, "        jsr ts_read_slot\n        bne @moved\n", "        jsr ts_read_slot\n")]),
+     [(STORE, "where B's was (no longer needed)\n        bne @moved\n", "where B's was (no longer needed)\n")]),
     ("the re-read's generation is not compared", "store",
      [(STORE, "        cmp ts_sgen+2,x\n        bne @moved\n", "        cmp ts_sgen+2,x\n")]),
     ("only the low byte of the re-read's generation is compared", "store",
