@@ -3,7 +3,7 @@
 
 Each mutant edits src/net/uci/net.s (every edit must match exactly once),
 rebuilds the uci onchip image from clean and runs
-tools/test_uci_abort_recovery.py. A mutant is KILLED only if the NAMED test
+tools/test_uci_abort_recovery.py (or the suite the mutant names). A mutant is KILLED only if the NAMED test
 fails; any other failure, a pass, or a failed build is reported and makes the
 tool exit 1. The source is restored in a finally block and the control is
 rebuilt and re-run at the end.
@@ -26,7 +26,7 @@ REPO = Path(__file__).resolve().parent.parent
 NET = REPO / "src/net/uci/net.s"
 PRG = REPO / "build/c64-https.prg"
 BUILD = ["make", "BACKEND=uci", "USE_NISTCURVES_ONCHIP=1"]
-SUITE = [sys.executable, "tools/test_uci_abort_recovery.py"]
+SUITE = "tools/test_uci_abort_recovery.py"   # unless a mutant names another
 
 ACK = "        jsr uci_drain_resp\n        jsr uci_drain_status\n        jsr uci_ack\n"
 
@@ -35,7 +35,7 @@ def nops(n):
     return "        nop\n" * n
 
 
-# (id, what it undoes, [(old, new), ...], test that must fail)
+# (id, what it undoes, [(old, new), ...], test that must fail[, its suite])
 MUTANTS = [
     ("N01", "F03-1: rejected poll push ends in DATA_ACC",
      [("        jsr uci_drain_status\n        jmp uci_txn_bail\n",
@@ -182,6 +182,14 @@ MUTANTS = [
      [("        lda uci_req_len+0\n        cmp uci_poll_rem+0\n",
        "        clc\n        lda uci_req_len+0\n        sbc uci_poll_rem+0\n")],
      "test_poll_header_against_a_smaller_request"),
+    ("N36", "F03-2: the count buffer has no third byte",
+     [("uci_write_resp:       .res 3", "uci_write_resp:       .res 2")],
+     "test_send_long_write_reply_stays_in_its_buffer"),
+    ("N37", "#194: a send bail leaves the transaction open",
+     [("@sb_bail:\n        jmp uci_txn_bail            ; abort the transaction, C=1 (#194)\n",
+       "@sb_bail:\n        sec\n        rts\n")],
+     "test_a_send_timeout_does_not_get_the_next_poll_rejected",
+     "tools/test_uci_timeout_recovery.py"),
 ]
 
 
@@ -194,8 +202,9 @@ def build():
     return hashlib.sha256(PRG.read_bytes()).hexdigest(), ""
 
 
-def suite():
-    r = subprocess.run(SUITE, cwd=REPO, capture_output=True, text=True)
+def suite(path=SUITE):
+    r = subprocess.run([sys.executable, path], cwd=REPO, capture_output=True,
+                       text=True)
     return r.returncode, r.stdout + r.stderr
 
 
@@ -209,13 +218,14 @@ def main(argv):
         print("no such mutant: %s" % " ".join(argv))
         return 2
     control, out = build()
-    if control is None or suite()[0] != 0:
+    suites = sorted({SUITE} | {m[4] for m in chosen if len(m) > 4})
+    if control is None or any(suite(p)[0] != 0 for p in suites):
         print("CONTROL FAILED before any mutant\n" + out)
         return 2
     print("control PRG %s: suite passes" % control)
     original = NET.read_text()
     bad = 0
-    for mid, what, edits, test in chosen:
+    for mid, what, edits, test, *other in chosen:
         try:
             text = original
             for old, new in edits:
@@ -229,9 +239,14 @@ def main(argv):
                 print("BUILD-FAIL %s %s\n%s" % (mid, what, out[-800:]))
                 bad += 1
                 continue
-            rc, out = suite()
-            line = next((l for l in out.splitlines()
+            rc, out = suite(*other)
+            lines = out.splitlines()
+            # the two suites print "FAIL name: why" and "FAIL name\n why"
+            line = next((l for l in lines
                          if l.startswith("FAIL %s:" % test)), None)
+            if line is None and "FAIL %s" % test in lines:
+                i = lines.index("FAIL %s" % test)
+                line = " ".join(x.strip() for x in lines[i:i + 2])
             if sha != control and rc == 1 and line:
                 print("KILLED   %s %s [PRG %s]\n         %s"
                       % (mid, what, sha, line[:200]))
@@ -242,7 +257,7 @@ def main(argv):
         finally:
             NET.write_text(original)
     after, _ = build()
-    if after != control or suite()[0] != 0:
+    if after != control or any(suite(p)[0] != 0 for p in suites):
         print("CONTROL FAILED after the mutants")
         return 2
     print("%d/%d killed; control PRG restored" % (len(chosen) - bad,

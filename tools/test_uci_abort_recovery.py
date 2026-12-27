@@ -1241,6 +1241,17 @@ def test_send_long_write_reply_is_a_failed_send():
         % (carry, _err(mem, labels))))
 
 
+def test_send_long_write_reply_stays_in_its_buffer():
+    """F03-2: the third reply byte has a byte of its own; it must not land
+    in the SOCKET_READ header that follows the count buffer."""
+    uci, cpu, mem, labels = _connected([(b"\x04\x00\x99", OK)])
+    _set_word(mem, labels["uci_read_hdr"], 0xA55A)
+    _send_bytes(cpu, mem, labels, 4)
+    got = _word(mem, labels["uci_read_hdr"])
+    base._check(got == 0xA55A, (
+        "a 3-byte SOCKET_WRITE reply overwrote uci_read_hdr: $%04X" % got))
+
+
 def test_poll_request_is_clamped_to_ring_free_space():
     """T06-1: maxlen = min((head - tail - 1) & $0FFF, 512), and no command
     at all when nothing fits. A larger request makes the copy drop bytes
@@ -1356,6 +1367,7 @@ TESTS = (
     test_send_count_above_the_chunk_is_a_failed_send,
     test_send_counts_up_to_the_chunk_are_accepted,
     test_send_long_write_reply_is_a_failed_send,
+    test_send_long_write_reply_stays_in_its_buffer,
     test_poll_request_is_clamped_to_ring_free_space,
     test_poll_header_above_the_request,
     test_poll_header_against_a_smaller_request,
