@@ -113,7 +113,9 @@ UCI_ERR_NO_IP          = $83    ; GET_IPADDR returned all-zero IP
 UCI_ERR_CONNECT_FAIL   = $84    ; push rejected (not idle) at TCP_CONNECT
 UCI_ERR_SEND_FAIL      = $85    ; push rejected (not idle) at SOCKET_WRITE
 UCI_ERR_READ_FAIL      = $86    ; push rejected (not idle) at SOCKET_READ
-UCI_ERR_SHORT_WRITE    = $87    ; SOCKET_WRITE wrote fewer bytes than requested
+UCI_ERR_SHORT_WRITE    = $87    ; SOCKET_WRITE failed: count 0 or above the
+                                ; chunk, or a reply that is not 2 bytes
+                                ; (uci-m3: any short or refused send)
 UCI_ERR_NO_SOCKET      = $88    ; socket-open response yielded no socket_id
 UCI_ERR_WAIT_TIMEOUT   = $89    ; a bounded wait exceeded its wall-clock budget
 UCI_ERR_LONG_READ      = $8A    ; Datagram family (c64-wireguard): the

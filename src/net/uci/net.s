@@ -654,7 +654,9 @@ net_dhcp_acquire:
 ; On success: stores socket_id in uci_socket_id, sets net_tcp_state =
 ; NET_TCP_CONNECTED, returns C=0. On failure: net_tcp_state =
 ; NET_TCP_CONNECT_FAIL, C=1, and net_last_error says why: $84 the push was
-; rejected, $88 no socket id, $89 a bounded wait expired.
+; rejected, $88 no socket id, $89 a bounded wait expired, $82 a reply drain
+; expired and the cleanup close's push was rejected (the socket may still be
+; live).
 ; =============================================================================
 net_tcp_connect:
         sta uci_connect_port_lo
@@ -988,7 +990,8 @@ net_tcp_send:
 ; =============================================================================
 ; uci_txn_bail — leave a half-finished transaction (#194, #221).
 ;
-; Shared by net_tcp_send (#194), net_tcp_connect and net_tcp_close (#221).
+; Shared by net_tcp_send (#194), net_tcp_connect and net_tcp_close (#221),
+; and net_poll (a rejected push).
 ; Entered by JMP, as the tail of the caller's exit.
 ;
 ; Two kinds of exit come here. A bounded wait that expired mid-transaction

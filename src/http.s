@@ -195,8 +195,8 @@ http_get:
         ; short body could not reach the caller — two independent reasons
         ; a caller could not tell a complete body from a truncated one.
         ; php/plp carries the carry across the two closes: their own
-        ; carries (net_tcp_close's C=1 on a bounded-wait failure) are not
-        ; the fetch's verdict.
+        ; carries (net_tcp_close's C=1 on a bounded-wait failure or a
+        ; rejected push) are not the fetch's verdict.
         php
         jsr tls_close
         jsr net_tcp_close
