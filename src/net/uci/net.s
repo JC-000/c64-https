@@ -58,7 +58,6 @@
 .import uci_status_seen
 .import uci_status_tail
 .import uci_wait_idle
-.import uci_wait_not_busy
 .import uci_begin_cmd
 .import uci_put_byte
 .import uci_push_wait
@@ -214,7 +213,9 @@ net_poll:
         lda #>UCI_READ_CHUNK_MAX
         sta uci_req_len+1
 @len_clamped:
-        jsr uci_wait_not_busy
+        ; The full idle wait, as every other command entry: a command written
+        ; while an ABORT is still pending is rewound under it (#230).
+        jsr uci_wait_idle
         bcc :+
         ; FPGA wedged before we could push SOCKET_READ — net_last_error is
         ; already UCI_ERR_WAIT_TIMEOUT. Force tcp_state to ERROR so the
@@ -257,13 +258,11 @@ net_poll:
         sta net_last_error
         lda #NET_TCP_ERROR
         sta net_tcp_state
-        jsr uci_drain_resp
-        bcs @pe_drain_to            ; drain wedged — tcp_state already ERROR
+        ; The rejected command's bytes are still in the FPGA's buffer and
+        ; only the reset rewinds it: DATA_ACC here would leave them in front
+        ; of the next command. Keep the status line, then abort.
         jsr uci_drain_status
-        bcs @pe_drain_to
-        jsr uci_ack
-@pe_drain_to:
-        rts
+        jmp uci_txn_bail
 
 @no_err:
         ; First two bytes are actual_len (LE).  Read them into scratch.
@@ -568,11 +567,9 @@ net_dhcp_acquire:
         ; header.
         lda #UCI_ERR_CMD_FAILED
         sta net_last_error
-        jsr uci_drain_resp
-        bcs @dhcp_wait_to
         jsr uci_drain_status
+        jsr uci_abort               ; not DATA_ACC: rewind the command buffer
         bcs @dhcp_wait_to
-        jsr uci_ack
         jmp @advance
 
 @dhcp_wait_to:
@@ -655,8 +652,11 @@ net_dhcp_acquire:
 ; port_hi, host_bytes..., 0]. Response = [socket_id].
 ;
 ; On success: stores socket_id in uci_socket_id, sets net_tcp_state =
-; NET_TCP_CONNECTED, returns C=0. On failure: sets net_last_error =
-; UCI_ERR_CONNECT_FAIL and returns C=1.
+; NET_TCP_CONNECTED, returns C=0. On failure: net_tcp_state =
+; NET_TCP_CONNECT_FAIL, C=1, and net_last_error says why: $84 the push was
+; rejected, $88 no socket id, $89 a bounded wait expired, $82 a reply drain
+; expired and the cleanup close's push was rejected (the socket may still be
+; live).
 ; =============================================================================
 net_tcp_connect:
         sta uci_connect_port_lo
@@ -720,13 +720,8 @@ net_tcp_connect:
 
         lda #UCI_ERR_CONNECT_FAIL
         sta net_last_error
-        jsr uci_drain_resp
-        bcs @tc_bail                ; drain wedged — abort, C=1 (#221)
-        jsr uci_drain_status
-        bcs @tc_bail
-        jsr uci_ack
-        sec
-        rts
+        jsr uci_drain_status        ; keep the line; the abort rewinds the
+        jmp @tc_fail_bail           ; command buffer, which DATA_ACC does not
 
 ; Timeout exits (#221). Each is a bounded wait that expired mid-transaction
 ; with net_last_error = $89 already set; uci_txn_bail aborts the transaction
@@ -734,8 +729,18 @@ net_tcp_connect:
 @tc_fail_bail:
         lda #NET_TCP_CONNECT_FAIL
         sta net_tcp_state
-@tc_bail:
         jmp uci_txn_bail
+
+; The reply was being drained, so the firmware may hold an open socket that
+; no caller closes. If its id was read, abort and close it. (A push-wait
+; timeout never read the id: nothing here can close that one.)
+@tc_drain_to:
+        jsr uci_abort
+        bcs @tc_fail_bail           ; stuck task: a close cannot run either
+        lda uci_socket_id
+        beq @tc_fail_bail
+        jsr net_tcp_close
+        jmp @tc_fail_bail
 
 @tc_no_err:
         ; Read 1-byte socket_id response.
@@ -752,11 +757,11 @@ net_tcp_connect:
         jsr uci_read_resp_bytes
 
         jsr uci_drain_resp
-        bcs @tc_fail_bail           ; drain wedged — surface as CONNECT_FAIL
+        bcs @tc_drain_to            ; drain wedged — surface as CONNECT_FAIL
                                     ; (net_last_error already
                                     ;  UCI_ERR_WAIT_TIMEOUT from the drain)
         jsr uci_drain_status
-        bcs @tc_fail_bail
+        bcs @tc_drain_to
         jsr uci_ack
 
         ; Validate the response: firmware must have returned at least 1
@@ -791,11 +796,10 @@ net_tcp_connect:
 ; firmware caps a single SOCKET_WRITE at DATA_QUEUE_MAX. Inner loop walks
 ; the source with a 16-bit index via a self-modified `LDA abs,y` — we
 ; advance the patched base address by 256 every time Y rolls over.
-; Response: 2 bytes = written_lo/hi (LE). If written != requested we set
-; UCI_ERR_SHORT_WRITE but still return C=0 so the caller can continue
-; (mirrors ip65 behaviour that treats short writes as best-effort). A
-; written count of $FFFF (lwip_send's -1), or a reply that is not exactly
-; the 2-byte count, is a failed send: C=1, $87.
+; Response: 2 bytes = written_lo/hi (LE). A partial write is continued with
+; the unsent bytes and sets nothing. A written count of 0 or above the chunk
+; (including $FFFF, lwip_send's -1), or a reply that is not exactly the
+; 2-byte count, is a failed send: C=1, $87.
 ; =============================================================================
 net_tcp_send:
         sta uci_send_ptr_lo
@@ -891,6 +895,15 @@ net_tcp_send:
         jmp @sb_loop
 
 @sb_push:
+        ; The inner loop counted uci_chunk_len down to 0. Put the chunk
+        ; length back from what it walked (Y, and the patched high byte): the
+        ; written count is bounded by it below.
+        sty uci_chunk_len+0
+        lda @sb_load+2
+        sec
+        sbc uci_send_ptr_hi
+        sta uci_chunk_len+1
+
         jsr uci_push_wait
         bcs @sb_bail            ; wedged waiting for the SOCKET_WRITE response
 
@@ -899,13 +912,7 @@ net_tcp_send:
 
         lda #UCI_ERR_SEND_FAIL
         sta net_last_error
-        jsr uci_drain_resp
-        bcs @sb_bail            ; drain wedged — preserve the C=1 exit
-        jsr uci_drain_status
-        bcs @sb_bail
-        jsr uci_ack
-        sec
-        rts
+        jsr uci_drain_status    ; keep the line, then abort: see net_poll
 
 @sb_bail:
         jmp uci_txn_bail            ; abort the transaction, C=1 (#194)
@@ -916,8 +923,8 @@ net_tcp_send:
         sta uci_resp_dst
         lda #>uci_write_resp
         sta uci_resp_dst+1
-        lda #$02
-        sta uci_resp_max
+        lda #$03                    ; one more than a count, so a longer
+        sta uci_resp_max            ; reply does not pass as one
         jsr uci_read_resp_bytes
 
         jsr uci_drain_resp
@@ -925,43 +932,31 @@ net_tcp_send:
         jsr uci_drain_status
         bcs @sb_bail
         jsr uci_ack
-@sb_continue:
-
-        ; Sanity: if written != requested-for-this-chunk, flag short-write.
-        ; We still treat the send as done (MVP semantics).
-        ; Recompute the requested chunk — we've zeroed uci_chunk_len inside
-        ; the inner loop, so recompute from the delta between pre-chunk
-        ; rem and post-chunk rem by using the written count directly.
-        ; Simpler: if written_hi/lo both match what we just dec'd off, OK.
-        ; For MVP we only flag if written == 0 but we asked for > 0.
-        ;
-        ; A negative count is lwip_send's -1 (write_socket passes ret
-        ; through; "12,SEND ERROR: n" on the status channel), e.g. a peer
-        ; that has closed. Taken as a length it moved the pointer back one
-        ; and GREW uci_send_rem by one per round trip, so the loop ran
-        ; ~65k SOCKET_WRITEs (~45 min) before rem wrapped to zero and it
-        ; returned C=0. A chunk is at most 800 B, so bit 15 is never a count.
-        ;
-        ; A reply that is not exactly 2 bytes carries no count at all, and
-        ; uci_write_resp would still hold the PREVIOUS chunk's: the #230(a)
-        ; mis-parse ("21,UNKNOWN COMMAND", empty reply) is that shape. Same
-        ; verdict as uci-m3's send: $87, C=1.
+        ; The count must be exactly 2 bytes and 1..chunk; anything else is a
+        ; failed send, C=1 $87.
+        ;   - Not 2 bytes: no count at all (uci_write_resp would still hold
+        ;     the previous chunk's), the #230(a) mis-parse shape.
+        ;   - Above the chunk: includes $FFFF, lwip_send's -1. Taken as a
+        ;     length, uci_send_rem underflows and the loop sends RAM past the
+        ;     buffer.
+        ;   - Zero: nothing was sent, so reporting success would be false.
+        ; A partial count is not an error: the loop sends the rest.
         lda uci_resp_count
         cmp #2
         bne @sb_no_count
-        lda uci_write_resp+1
-        bpl @sb_counted
+        lda uci_chunk_len+0
+        cmp uci_write_resp+0
+        lda uci_chunk_len+1
+        sbc uci_write_resp+1        ; C=1 iff written <= chunk
+        bcc @sb_no_count
+        lda uci_write_resp+0
+        ora uci_write_resp+1
+        bne @sb_had_write
 @sb_no_count:
         lda #UCI_ERR_SHORT_WRITE
         sta net_last_error
         sec
         rts
-@sb_counted:
-        lda uci_write_resp+0
-        ora uci_write_resp+1
-        bne @sb_had_write
-        lda #UCI_ERR_SHORT_WRITE
-        sta net_last_error
 @sb_had_write:
 
         ; Advance source pointer by the ACTUAL written count (not the
@@ -983,12 +978,6 @@ net_tcp_send:
         sbc uci_write_resp+1
         sta uci_send_rem+1
 
-        ; If we got a zero written back on a nonempty request, bail to
-        ; avoid an infinite loop (caller already has UCI_ERR_SHORT_WRITE).
-        lda uci_write_resp+0
-        ora uci_write_resp+1
-        beq @sb_done
-
         lda uci_send_rem+0
         ora uci_send_rem+1
         beq @sb_done
@@ -1001,17 +990,18 @@ net_tcp_send:
 ; =============================================================================
 ; uci_txn_bail — leave a half-finished transaction (#194, #221).
 ;
-; Shared by net_tcp_send (#194), net_tcp_connect and net_tcp_close (#221).
+; Shared by net_tcp_send (#194), net_tcp_connect and net_tcp_close (#221),
+; and net_poll (a rejected push).
 ; Entered by JMP, as the tail of the caller's exit.
 ;
-; Every branch here is a bounded wait that expired mid-transaction (or, for
-; the connect/close ENTRY waits, found one somebody else left open), so
-; net_last_error is already UCI_ERR_WAIT_TIMEOUT and the caller gets C=1
-; exactly as before. What changes is the state the command interface is
-; left in: these paths used to return without ever accepting or aborting
-; the transaction, so the interface stayed wherever the firmware had put
-; it, and only the next boot's net_init cleared it (uci_abort had exactly
-; one call site).
+; Two kinds of exit come here. A bounded wait that expired mid-transaction
+; (or, for the connect/close ENTRY waits, found one somebody else left open)
+; arrives with net_last_error = $89. A rejected push of connect, send, poll
+; or close arrives with $84, $85, $86 or $82. In both the caller gets C=1.
+; What changes is the state the command interface is left in: the timeout
+; paths used to return without ever accepting or aborting the transaction,
+; so the interface stayed wherever the firmware had put it, and only the
+; next boot's net_init cleared it (uci_abort had exactly one call site).
 ;
 ; ABORT, not DATA_ACC, is the primitive that applies. In
 ; command_protocol.vhd the DATA_ACC bit is gated on `state(1) = '1'`, so
@@ -1027,8 +1017,9 @@ net_tcp_send:
 ; $DF1C bit 2, which only that reset clears, in the same write that forces
 ; state "00" and clears CMD_BUSY. So one wait covers "reset landed" and
 ; "idle"; a second uci_wait_idle here (#194's shape) could only repeat it.
-; Its carry is deliberately discarded: we already have a failure to report,
-; and it can only set net_last_error to the $89 that is already there.
+; Its carry is deliberately discarded: we already have a failure to report.
+; If that wait expires it sets net_last_error = $89, which replaces a
+; rejected push's $8x: the interface being stuck is then the fact to report.
 ;
 ; Two further points in ABORT's favour, both from the firmware side:
 ; HANDSHAKE_RESET also rewinds command_pointer to the buffer base, which
@@ -1056,18 +1047,22 @@ net_tcp_send:
 ; doubling per call. Worst case against a task that never returns: a
 ; connect costs ~10 s (push wait + abort wait) and the close after it
 ; ~10 s (entry wait, as the connect left the abort pending, + its own
-; abort wait), ~20 s for the pair where it was ~10 s before.
+; abort wait), ~20 s for the pair where it was ~10 s before. A connect whose
+; drain timed out after the id was read also closes (C09-3): drain, abort,
+; then a close whose push wait and abort can each expire, ~20 s in all.
 ;
 ; SCOPE (#221). Routed here: net_tcp_send's push-wait and drain exits;
-; net_tcp_connect's entry wait, push wait and both drain pairs; and
+; net_tcp_connect's entry wait, push wait and drain pair; and
 ; net_tcp_close's push wait and drains (its entry wait aborts and retries
-; the close once instead, #243). NOT routed: net_poll's
-; exits (they force NET_TCP_ERROR, and the close that follows meets the
-; open transaction at its entry wait, which now aborts it),
-; net_dhcp_acquire's, and net_tcp_send's entry wait (C=1 to a caller that
-; then closes or reconnects, and both entry waits now abort). So a dirty
-; interface costs at most one 5 s entry wait plus the abort, instead of
-; every later connect failing until reboot.
+; the close once instead, #243). The rejected-push exits of connect, send,
+; poll and close come here too, and net_dhcp_acquire's calls uci_abort:
+; only the reset removes the rejected bytes. NOT routed: net_poll's wait
+; and drain exits (they force NET_TCP_ERROR, and the close that follows
+; meets the open transaction at its entry wait, which now aborts it),
+; net_dhcp_acquire's wait exits, and net_tcp_send's entry wait (C=1 to a
+; caller that then closes or reconnects, and both entry waits now abort).
+; So a dirty interface costs at most one 5 s entry wait plus the abort,
+; instead of every later connect failing until reboot.
 ; =============================================================================
 uci_txn_bail:
         jsr uci_abort               ; waits for reset AND idle ($35)
@@ -1075,10 +1070,10 @@ uci_txn_bail:
         rts
 
 ; =============================================================================
-; net_tcp_close — CMD_SOCKET_CLOSE on the open socket. Best-effort; the
-; UCI error bit is drained but not surfaced, and net_tcp_state is always
-; forced back to NET_TCP_CLOSED. C=0 closed; C=1 a bounded wait expired
-; (net_last_error = $89) and the firmware socket may still be live.
+; net_tcp_close — CMD_SOCKET_CLOSE on the open socket. Best-effort;
+; net_tcp_state is always forced back to NET_TCP_CLOSED. C=0 closed; C=1
+; and the firmware socket may still be live: net_last_error = $89 (a bounded
+; wait expired) or $82 (the CLOSE push was rejected; status line kept).
 ;
 ; The entry wait retries once (#243). Not idle within 5 s is typically a
 ; net_poll bail that left a reply open; returning there, as #221 did, left
@@ -1115,7 +1110,8 @@ net_tcp_close:
         jsr uci_push_wait
         ; FPGA wedged on close — skip the drains and abort (#221).
         bcs @cl_bail
-        jsr uci_check_err       ; clear latched error if any
+        jsr uci_check_err
+        bcs @cl_rejected
         jsr uci_drain_resp
         bcs @cl_bail                ; drain wedged — abort (#221)
         jsr uci_drain_status
@@ -1124,6 +1120,11 @@ net_tcp_close:
         clc
         bcc @cl_closed
 
+@cl_rejected:
+        lda #UCI_ERR_CMD_FAILED     ; rejected: not closed
+        sta net_last_error
+        jsr uci_drain_status        ; keep the line (the slot is armed)
+                                    ; and fall into the abort, which rewinds
 @cl_bail:
         jsr uci_txn_bail            ; C=1, as every bail here returned
 @cl_closed:
@@ -1235,7 +1236,7 @@ uci_send_ptr_lo:      .res 1          ; source ptr for SOCKET_WRITE
 uci_send_ptr_hi:      .res 1
 uci_send_rem:         .res 2          ; 16-bit bytes remaining to send
 uci_chunk_len:        .res 2          ; 16-bit bytes remaining in current chunk
-uci_write_resp:       .res 2          ; written_lo/hi from SOCKET_WRITE
+uci_write_resp:       .res 3          ; written_lo/hi + the over-long byte
 uci_read_hdr:         .res 2          ; actual_len_lo/hi from SOCKET_READ
 uci_poll_rem:         .res 2          ; net_poll per-cycle remaining
 uci_req_len:          .res 2          ; net_poll: clamped SOCKET_READ maxlen

@@ -14,7 +14,7 @@
 ;
 ; Its COST, by contrast, is severe here: a UCI net_poll is not a cheap
 ; NIC pump but a full firmware command round-trip (SOCKET_READ:
-; uci_wait_not_busy, uci_begin_cmd, 4x uci_put_byte, uci_push_wait,
+; uci_wait_idle, uci_begin_cmd, 4x uci_put_byte, uci_push_wait,
 ; uci_check_err, header read, uci_drain_resp + uci_drain_status +
 ; uci_ack — ~25 fenced register accesses plus FPGA turnaround).
 ; Measured on a C64 Ultimate at 48 MHz: ~40 ms per poll, of which only

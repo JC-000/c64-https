@@ -221,9 +221,19 @@ def test_every_window_length_delivers():
 
 def test_rejected_push_ends_the_wait():
     """A PUSH into a busy ("01") interface sets only ERROR; the wait must see
-    it and report $86, not spin out its budget as $89."""
-    cpu, mem, uci, labels = _require([], 0, ST_BUSY)   # stuck, never replies
+    it and report $86, not spin out its budget as $89. The interface goes
+    busy at the first command byte: net_poll's entry wait is the idle wait
+    (C09-6), so a state that is busy already never reaches the PUSH."""
+    cpu, mem, uci, labels = _require([], 0)
     mem._per_tenth = 1                                  # let a spin expire
+    plain_write = uci.write
+
+    def busy_at_first_byte(addr, value):
+        if addr == 0xDF1D:
+            uci.state = ST_BUSY                         # stuck, never replies
+        plain_write(addr, value)
+
+    uci.write = busy_at_first_byte
     cpu.call(labels["net_poll"])
     err = mem.read(labels["net_last_error"])
     base._check(uci.pushes_rejected == 1,

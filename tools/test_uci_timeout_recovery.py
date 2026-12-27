@@ -26,10 +26,8 @@ state::
 a push arriving while the interface is not idle is **silently dropped**
 and reported as bit 3 — which this adapter surfaces as
 ``UCI_ERR_READ_FAIL`` ($86) when the rejected push was ``net_poll``'s
-SOCKET_READ.  ``net_poll`` reaches PUSH_CMD through ``uci_wait_not_busy``
-(mask ``UCI_STAT_CMD_BUSY``, $01), *not* ``uci_wait_idle`` (mask $31), so
-a left-over data phase does not hold it back: CMD_BUSY is already clear
-in that state and it pushes straight into the rejection.  And a
+SOCKET_READ.  ``net_poll`` now waits for idle (``uci_wait_idle``) before
+that push, so a left-over data phase costs it a 5 s ``$89`` instead.  A
 ``net_tcp_send`` bail leaves ``net_tcp_state`` at CONNECTED, so the next
 ``net_poll`` runs.
 
@@ -508,39 +506,35 @@ def test_a_send_timeout_does_not_get_the_next_poll_rejected():
     """The consequence, end to end in the model.
 
     net_tcp_send bails; net_tcp_state is untouched, so the HTTP/TLS layer
-    keeps polling.  net_poll reaches PUSH_CMD through uci_wait_not_busy,
-    which does not test STATE, so a left-open data phase does not hold it
-    back — the push is simply rejected, and that rejection is the single
-    setter of $DF1C bit 3, which net_poll reports as $86.
+    keeps polling.  net_poll waits for idle (uci_wait_idle), so a data phase
+    the bail left open is not rejected at PUSH_CMD: the poll's entry wait
+    expires instead, with $89 and NET_TCP_ERROR.  The poll after a clean
+    recovery must show neither.
 
-    This is the model, not the field: it shows the code produces the
-    rejection, not that any observed $86 came from here.
+    This is the model, not the field.
     """
     cpu, mem, uci, labels = _require(
-        _machine, [(ENDLESS, b""), (b"\x00\x00", b"")])
+        _machine, [(ENDLESS, b""), (b"\xff\xff", b"02,NO DATA: 11")])
 
     _check(_send(cpu, labels) is True, "net_tcp_send did not report failure")
     _check(mem.read(labels["net_tcp_state"]) == NET_TCP_CONNECTED,
            "net_tcp_send changed net_tcp_state; this test's premise (that "
            "polling continues after a send timeout) needs re-deriving")
 
-    before = uci.pushes_rejected
+    mem.write(labels["net_last_error"], 0)
+    accepted, rejected = uci.pushes_accepted, uci.pushes_rejected
     cpu.call(labels["net_poll"], budget=8_000_000)
 
-    # The state named here is the one captured AT the rejection, not the
-    # one standing when this check runs — see CommandInterface.rejections.
-    _check(uci.pushes_rejected == before, (
-        "the SOCKET_READ push after a send timeout was REJECTED "
-        "(%d rejection(s)): PUSH_CMD arrived while the interface was in "
-        "state %s, which is the `else error_busy <= '1'` branch — the only "
-        "setter of $DF1C bit 3, reported here as $86 UCI_ERR_READ_FAIL. "
-        "By the time this check ran the interface was in state %s, and "
-        "net_last_error had ended at $%02X."
-        % (uci.pushes_rejected - before,
-           "; ".join(uci.rejections[before:]) or "(not captured)",
-           _leftover_state(uci), mem.read(labels["net_last_error"]))))
-    _check(mem.read(labels["net_last_error"]) != UCI_ERR_READ_FAIL,
-           "net_poll reported $86 UCI_ERR_READ_FAIL after a clean recovery")
+    err = mem.read(labels["net_last_error"])
+    state = mem.read(labels["net_tcp_state"])
+    _check(err == 0 and state == NET_TCP_CONNECTED
+           and uci.pushes_accepted == accepted + 1
+           and uci.pushes_rejected == rejected, (
+        "the poll after a send timeout: net_last_error=$%02X, "
+        "net_tcp_state=$%02X, %d push(es) accepted, %d rejected; the "
+        "interface is in state %s"
+        % (err, state, uci.pushes_accepted - accepted,
+           uci.pushes_rejected - rejected, _leftover_state(uci))))
 
 
 def test_a_clean_send_neither_aborts_nor_leaves_the_phase_open():
