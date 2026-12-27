@@ -4,7 +4,8 @@
 ;
 ; build/p384/verifiers.inc (tools/p384_verifiers.py) defines, in this order:
 ;   p384_vf_name    the file's name, NUL-terminated (VERIFIERS-<product>-<ver>.BIN)
-;   p384_vf_slot    word start, word size of LIB_NISTCURVES_P256_CODE
+;   p384_vf_slot    word start, word size of the slot: LIB_NISTCURVES_P256_CODE
+;                   plus its reserved tail (tools/p384_slot.py)
 ;   p384_vf_entry   word ring_phase_a, word ecdsa_verify_384 (absolute addresses)
 ;   p384_vf_table   four 36 B records: ring image, P-256 pristine slot image,
 ;                   P-384 slot image, anchor extent (the file's order is ring,
@@ -15,7 +16,7 @@
 ;                   the slot's length and SHA-256.
 ; Two links read different .inc files of the SAME size: pass 1 a placeholder
 ; (every hash $EE), pass 2 the real one. The table lives in TRUST_HOOK_CODE,
-; never in LIB_NISTCURVES_P256_CODE: the P-256 record is the hash of that very
+; never in the slot: the P-256 record is the hash of that very
 ; slot, so the table could not hold it from inside.
 .ifdef P384_CHAIN
 .export p384_vf_name, p384_vf_slot, p384_vf_entry, p384_vf_table

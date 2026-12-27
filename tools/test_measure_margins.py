@@ -22,6 +22,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import measure_margins as mm  # noqa: E402
+import p384_slot  # noqa: E402
 
 REPO = Path(__file__).resolve().parent.parent
 
@@ -361,6 +362,15 @@ def main() -> int:
     from _skip_policy import verdict
     return verdict(len(tests) - failed, failed,
                    certifies="tools/measure_margins.py's map/cfg parsing")
+
+
+def test_p384_slot_tail_counts_as_used_on_a_chain_build_only():
+    code = {"name": "LIB_NISTCURVES_P256_CODE", "start": 0x6000, "end": 0x6063, "size": 100}
+    drv = {"name": "P384_DRV_CODE", "start": 0x3C00, "end": 0x3C0F, "size": 16}
+    assert mm.reserved([code]) == [code]
+    tail = mm.reserved([code, drv])[-1]
+    assert (tail["start"], tail["end"]) == (0x6064, 0x6000 + p384_slot.P384_SLOT_MIN - 1)
+    assert tail["size"] == p384_slot.P384_SLOT_MIN - 100
 
 
 if __name__ == "__main__":

@@ -7,7 +7,9 @@
 ; onchip/comb build, i.e. the two shipped UCI products. Every other PRG is
 ; byte-identical to one built without this file.
 ;
-; verifier_slot -- what LIB_NISTCURVES_P256_CODE's slot holds right now. It is
+; The slot is LIB_NISTCURVES_P256_CODE plus, where that is shorter than the
+; P-384 module, a reserved tail of $00 behind it (tools/p384_slot.py).
+; verifier_slot -- what the slot holds right now. It is
 ; initialised DATA in the PRG (not BSS: boot zeroes $A000-$BFFF, and a reloaded
 ; PRG must come up as P-256). Values: VSLOT_P256 (the resident verifier, the
 ; only state in which ecdsa_verify may be entered), VSLOT_EMPTY (the slot's

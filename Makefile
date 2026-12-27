@@ -570,6 +570,7 @@ CA65FLAGS += -D P384_CHAIN=1 -D P384_VF_V1=$(word 1,$(subst ., ,$(VERIFIERS_VERS
     -D P384_VF_V2=$(word 2,$(subst ., ,$(VERIFIERS_VERSION))) -D P384_VF_V3=$(word 3,$(subst ., ,$(VERIFIERS_VERSION)))
 P384_DEPS := src/p384/verifiers.s $(wildcard src/ring/*) cfg/p384-module.cfg cfg/p384-ring.cfg \
     tools/p384_verifiers.py tools/p384_module_pack.py tools/p384_ring_pack.py tools/p384_ring_anchors.py \
+    tools/p384_slot.py tools/measure_margins.py \
     tools/integration/build_verifiers.sh tools/integration/build_nistcurves_p384_module.sh \
     tools/integration/build_p384_ring.sh $(wildcard tools/p384_ring/anchors/* tools/p384_ring/test/*)
 endif

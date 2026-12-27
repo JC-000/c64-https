@@ -47,6 +47,8 @@ $CA65 $CA65FLAGS -I "$P1" src/p384/verifiers.s -o "$P1/verifiers.o"
 # shellcheck disable=SC2086
 $LD65 $LD65_BASE -Ln "$P1/labels.txt" -m "$P1/c64-https.map" --dbgfile "$P1/c64-https.dbg" \
     -o "$P1/c64-https.prg" $OBJS "$P1/verifiers.o" $LIBS
+# Nothing else linked in the slot or its reserved tail (final PRG: step 5's check).
+python3 tools/p384_slot.py check "$P1/c64-https.map" "$P1/labels.txt" "$P1/c64-https.prg"
 
 # --- 2. module + ring against pass 1 -------------------------------------------
 bash tools/integration/build_nistcurves_p384_module.sh "$P1/c64-https.map" "$P1/mod"

@@ -4,8 +4,8 @@
     p384_module_pack.py <c64-https.prg> <c64-https.map> <outdir>
 
 Run after tools/integration/build_nistcurves_p384_module.sh has linked the
-module into <outdir>. Reads the slot (LIB_NISTCURVES_P256_CODE) from the map,
-cuts those bytes from the PRG FILE (they are the link-time bytes, before any
+module into <outdir>. Takes the slot's extent from the map (tools/p384_slot.py:
+the P-256 code plus any reserved tail), cuts those bytes from the PRG FILE (they are the link-time bytes, before any
 self-modification), and writes:
 
   p256-slot.pristine   the slot bytes as linked
@@ -22,22 +22,12 @@ import os
 import re
 import sys
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import p384_slot  # noqa: E402
+
 
 def sha256(b):
     return hashlib.sha256(b).hexdigest()
-
-
-def read_slot(map_path):
-    hits = []
-    for line in open(map_path):
-        f = line.split()
-        if (len(f) == 5 and f[0] == "LIB_NISTCURVES_P256_CODE"
-                and re.fullmatch(r"[0-9A-Fa-f]{6}", f[1])
-                and re.fullmatch(r"[0-9A-Fa-f]{6}", f[3])):
-            hits.append((int(f[1], 16), int(f[3], 16)))
-    if len(hits) != 1:
-        sys.exit("ERROR: expected one LIB_NISTCURVES_P256_CODE segment line in %s" % map_path)
-    return hits[0]
 
 
 def read_labels(path):
@@ -52,7 +42,7 @@ def read_labels(path):
 def build(prg_path, map_path, outdir):
     prg = open(prg_path, "rb").read()
     load = prg[0] | (prg[1] << 8)
-    start, size = read_slot(map_path)
+    start, code, size = p384_slot.check_segments(p384_slot.segments(map_path))
     off = start - load + 2
     if off < 2 or off + size > len(prg):
         sys.exit("ERROR: slot $%04X+%d is not inside the PRG file" % (start, size))
@@ -69,7 +59,7 @@ def build(prg_path, map_path, outdir):
     syms = {k: lbl[k] for k in want if k in lbl}
     info = {
         "prg_sha256": sha256(prg),
-        "slot": {"start": start, "size": size},
+        "slot": {"start": start, "size": size, "code_size": code},
         "ring": {"start": 0xC000},
         "images": {
             "p384_slot": {"file": "p384-module.slot", "load": start, "length": len(slot), "sha256": sha256(slot)},
@@ -97,7 +87,7 @@ def check(prg_path, map_path, json_path):
     info = json.load(open(json_path))
     prg = open(prg_path, "rb").read()
     load = prg[0] | (prg[1] << 8)
-    start, size = read_slot(map_path)
+    start, _, size = p384_slot.check_segments(p384_slot.segments(map_path))
     if (start, size) != (info["slot"]["start"], info["slot"]["size"]):
         sys.exit("SLOT MOVED: $%04X/%d, recorded $%04X/%d" % (
             start, size, info["slot"]["start"], info["slot"]["size"]))

@@ -21,6 +21,9 @@ import os
 import re
 import sys
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import p384_slot  # noqa: E402
+
 REC = 36                      # word off, word len, 32 B sha256
 PLACEHOLDER_BYTE = 0xEE
 COMB_STASH_MAX = 0x10000 - 0xB000   # REU bank 2 from $B000 (src/p384_driver.s) to the bank's end
@@ -127,18 +130,6 @@ def labels(path):
     return out
 
 
-def slot_from_map(path):
-    hits = []
-    for line in open(path):
-        f = line.split()
-        if (len(f) == 5 and f[0] == "LIB_NISTCURVES_P256_CODE" and re.fullmatch(r"[0-9A-Fa-f]{6}", f[1])
-                and re.fullmatch(r"[0-9A-Fa-f]{6}", f[3])):
-            hits.append((int(f[1], 16), int(f[3], 16)))
-    if len(hits) != 1:
-        die("expected one LIB_NISTCURVES_P256_CODE line in %s" % path)
-    return hits[0]
-
-
 def read_table(prg, lab):
     """The table, name and slot words as compiled into the PRG file."""
     load = prg[0] | (prg[1] << 8)
@@ -167,11 +158,12 @@ def cmd_check(a):
         die("PRG opens %r, expected %r" % (nm, full_path(a.store_dir, want)))
     if any(h == bytes([PLACEHOLDER_BYTE]) * 32 for _, _, h in recs):
         die("the PRG carries the PLACEHOLDER table: this is a first-pass link, not a finished build")
-    mslot = slot_from_map(a.map)
+    start, _, size = p384_slot.check(a.map, a.labels, a.prg)
+    mslot = (start, size)
     if slot != mslot:
-        die("PRG's slot words %s != the map's LIB_NISTCURVES_P256_CODE %s" % (slot, mslot))
+        die("PRG's slot words %s != the slot the map gives (tools/p384_slot.py) %s" % (slot, mslot))
     if lab["p384_vf_table"] < mslot[0] + mslot[1] and lab["p384_vf_table"] + 4 * REC > mslot[0]:
-        die("the hash table overlaps LIB_NISTCURVES_P256_CODE (it would hash itself)")
+        die("the hash table overlaps the slot (it would hash itself)")
     f = os.path.join(a.dir, want)
     blob = open(f, "rb").read()
     names = ("ring", "p256", "p384", "anchors")
