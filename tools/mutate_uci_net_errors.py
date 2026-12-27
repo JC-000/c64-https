@@ -61,7 +61,7 @@ MUTANTS = [
        "        jsr uci_drain_resp\n        jsr uci_ack\n")],
      "test_rejected_dhcp_probe_does_not_prefix_the_next_probe"),
     ("N06", "F03-1: a rejected close push is ignored",
-     [("        bcc @cl_sent\n", "        jmp @cl_sent\n")],
+     [("        bcs @cl_rejected\n", "")],
      "test_rejected_close_is_reported_and_leaves_no_bytes"),
     ("N07", "C09-3: a response drain timeout does not close",
      [("        bcs @tc_drain_to            ; drain wedged — surface as CONNECT_FAIL\n",

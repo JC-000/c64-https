@@ -1108,12 +1108,7 @@ net_tcp_close:
         ; FPGA wedged on close — skip the drains and abort (#221).
         bcs @cl_bail
         jsr uci_check_err
-        bcc @cl_sent
-        lda #UCI_ERR_CMD_FAILED     ; rejected: not closed
-        sta net_last_error
-        jsr uci_drain_status        ; keep the line (the slot is armed)
-        jmp @cl_bail                ; rewind the command buffer
-@cl_sent:
+        bcs @cl_rejected
         jsr uci_drain_resp
         bcs @cl_bail                ; drain wedged — abort (#221)
         jsr uci_drain_status
@@ -1122,6 +1117,11 @@ net_tcp_close:
         clc
         bcc @cl_closed
 
+@cl_rejected:
+        lda #UCI_ERR_CMD_FAILED     ; rejected: not closed
+        sta net_last_error
+        jsr uci_drain_status        ; keep the line (the slot is armed)
+                                    ; and fall into the abort, which rewinds
 @cl_bail:
         jsr uci_txn_bail            ; C=1, as every bail here returned
 @cl_closed:
