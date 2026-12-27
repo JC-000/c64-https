@@ -57,13 +57,12 @@ Fresh clone (ip65 backend; UCI needs none of the ip65 steps):
   - To test blob provenance, **flip a byte** — never move the blob aside.
     `make` regenerates it deterministically, reproducing the baseline hash,
     which reads exactly like a live trap. That false positive has been hit.
-  - **`libs/nistcurves` must be v0.17.x** — the wrapper's source probe
+  - **`libs/nistcurves` must be v0.18.x** — the wrapper's source probe
     refuses any other minor and `src/lib_contract_asserts.s` pins ABI 6.
     What the floor carries (`CONTRACT_ZP_DEFINES`,
     knob-staleness guard, the §8.2 REU DMA settle, the #148 comb
     fail-closed fix, the §6.1 `zp_aliases*.o` split the wrapper's
-    bare-export guard is written against, and v0.15.0's fp_sqr scratch,
-    which the KATs were taken against — full list in the
+    bare-export guard is written against, and v0.15.0's fp_sqr scratch — full list in the
     `CONTRACT_DEFINES` block of `tools/integration/build_nistcurves_p256.sh`).
     A stale checkout is caught in ~0.05 s by a source probe in that same
     script (#124); `tools/check_upstream_pins.py --worktree` reports
@@ -141,7 +140,9 @@ SHA-256s (`p384_vf_table`, `src/p384/verifiers.s`, in `TRUST_HOOK_CODE`, never i
 floats. Pass 1 uses a same-size placeholder under `build/p384/pass1/` (deleted on success; never the final PRG
 name); the final PRG is the only `build/c64-https.prg` and it is removed if any check fails. Writes
 `build/p384/VERIFIERS-<ONCHIP|COMB>-<VERIFIERS_VERSION>.BIN` = ring | anchor extent | P-256 pristine slot (onchip) | P-384 slot
-image (the PRG's `p384_vf_table` has four records: ring, P-256, P-384, extent); `make verifiers` re-checks it. `VERIFIERS_VERSION` (default 0.7.1, in the flags stamp) is the only build-side
+image (the PRG's `p384_vf_table` has four records: ring, P-256, P-384, extent). The slot is
+`LIB_NISTCURVES_P256_CODE`'s start, max(its size, `P384_SLOT_MIN` in `tools/p384_slot.py`) bytes: any tail is
+$00 fill, part of the P-256 image and hash, and nothing may be linked there (the build checks; `measure_margins.py` counts it used); `make verifiers` re-checks it. `VERIFIERS_VERSION` (default 0.7.1, in the flags stamp) is the only build-side
 version string; bump it together with `VERSION`/`VER` in the P-384 driver and verifier suites. The ring's build date is `P384_BUILD_DATE=YYYYMMDD`, else HEAD's commit date (needs git; outside a checkout the build fails loudly and says to set it). The effective date rides `build/flags.stamp` on these two products only: a new date relinks without `make clean`.
 `p384_verifier_slot` (`src/p384_chain.s`, initialised data: a reloaded PRG is P256; boot and `Q` never reset it) is
 what the slot holds; anything but P256 makes `ecdsa_verify` return C=1 without entering the slot, `do_https_get`
@@ -163,7 +164,7 @@ while the slot is not P256 must stay outside the slot, `$A000-$BFFF` and `$D000+
 DOS stand-ins `tools/p384_driver_test/dosstub.s` (driver) and `policystub.s` (policy: also serves/captures the store files; its `dos_info` is a stub). Both suites build with a fixed ring date (`P384_BUILD_DATE=20260101`; a reused build with another exits 2). `P384_DRIVER_NO_FULL=1` skips the ~75 min-emulated real verifies),
 `tools/mutate_p384_driver.py` (mutants, onchip; a run past the suite bound is HUNG, a call the suite's watchdog names is a kill unless a lost VICE connection is in the output).
 `make p384-module` (uci onchip/comb only; the same steps, re-run against the final PRG) links the P-384 verifier
-at the PRG's `LIB_NISTCURVES_P256_CODE` slot into `build/p384/` (slot image, ring image,
+at the PRG's slot into `build/p384/` (slot image, ring image,
 pristine slot, JSON); `tools/test_p384_module.py` swaps it in under VICE and checks both curves.
 `make p384-ring` (needs p384-module) adds chain-check phase A, `src/ring/`: strict DER walk,
 SPKI binding to `tp_got`, anchors, dates, SHA-384, signature parse, behind the module bytes at `$C000` (`build/p384/p384-ring.json`).
@@ -292,7 +293,7 @@ fixed buffers in crypto BSS.
                         (v0.1.1), not linked: exactly one `sha2.a(sha256.o)`
                         in the map. Scrub: `LIB_SHA2_SHA256_BSS` +
                         `tls_transcript_ctx` spans.
-  ECDSA P-256           sibling `libs/nistcurves@v0.17.0`:
+  ECDSA P-256           sibling `libs/nistcurves@v0.18.0`:
                         `ecdsa_verify_256`, `ec_scalar_mul_var` (plus the
                         `ec_base_x`, `ec_gx256` data — that is the whole
                         surface we import). Dispatcher:
@@ -309,7 +310,7 @@ fixed buffers in crypto BSS.
     fixed `reu_fetch_mul_row` to take the row index in A, v0.16.0 removed
     the bare `sqtab_lo/hi` exports, v0.17.0 moved SHA-384 out to c64-sha2 —
     and NONE reaches our call surface (every PRG was byte-identical across
-    v0.15.0 → v0.17.0). The counter moving is the gate telling you to
+    v0.15.0 → v0.17.0; v0.18.0 keeps 6 and changes P-256 code). The counter moving is the gate telling you to
     check, not a break. Onchip builds also assert `sqtab_lo` against the
     archive's `LIB_NISTCURVES_SHARED_SQTAB_BASE`.
   - v0.13.0 (upstream #148, reported from here) made the Lim-Lee comb
@@ -818,7 +819,7 @@ Model: `T(f) = D + C/f`. The REU profile has a ~42-56 s floor (row-fetch
 DMA anchored to the ~1 MHz bus, ~16 KB per `fp_mul`); onchip has none but
 ~1.9x the CPU work; comb halves the CPU work again but needs REU bank 2
 and a boot precompute. **Read the pin, not the commit** — almost every
-figure was taken at `libs/nistcurves` v0.6.0; the pin is v0.17.0 and the
+figure was taken at `libs/nistcurves` v0.6.0; the pin is v0.18.0 and the
 only re-measured points are 48 MHz UCI REU (80.8 → 82.1 → 82.4 s, n=1; the
 +1.6% is v0.7.0's public-key validation, worth paying) and comb.
 

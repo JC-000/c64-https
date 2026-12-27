@@ -141,7 +141,7 @@ AR65="${AR65:-ar65}"
 #
 # Probing for those two says exactly what the next 200 lines depend on, and
 # keeps saying it correctly if upstream renames a tag under us. It is
-# deliberately NOT the full requirement — the pin is v0.17.0, for
+# deliberately NOT the full requirement — the pin is v0.18.0, for
 # reasons this cannot see (the list is at the CONTRACT_DEFINES block below;
 # every one of them fails later and elsewhere, and one of them does not fail
 # at all — it changes what a signature check accepts). This gate exists to
@@ -251,10 +251,9 @@ grep -q 'CONTRACT_ZP_DEFINES' "$LIB_DIR/Makefile" \
   route for consumer ZP-slot overrides arrived in libs/nistcurves v0.10.0.
   Without it the -D flags below are silently discarded."
 
-# Pin markers. The pin's KAT evidence (onchip + comb) was taken against
-# v0.15.0's fp_sqr scratch (unchanged through v0.17.0); an older checkout
-# links fine and differs exactly there, around the poly_prod rendezvous that
-# only the KAT guards. Two independent features, so one renamed upstream file
+# Pin markers. v0.15.0 gave fp_sqr its own scratch (fp_diag_lo/hi); an older
+# checkout links fine and differs exactly there, around the poly_prod
+# rendezvous that only the KAT guards. Two independent features, so one renamed upstream file
 # does not hide the other. The third probe names the pin itself, so a
 # v0.16.0 checkout gets the "update the submodule" remedy here and not the
 # ABI assert's "bump the expected value".
@@ -262,12 +261,12 @@ grep -qE '^LIB_NISTCURVES_VERSION_MINOR[[:space:]]*=[[:space:]]*18[[:space:]]*$'
     "src/lib_version.s is not v0.18.x — this repo pins libs/nistcurves v0.18.0."
 grep -q 'LIB_NISTCURVES_SHARED_SQTAB_BASE' "$LIB_SRC/mul_8x8.s" || lib_preflight_fail \
     "src/mul_8x8.s exports no LIB_NISTCURVES_SHARED_SQTAB_BASE — the prefixed
-  sqtab base output arrived in libs/nistcurves v0.16.0; this repo pins v0.17.0."
+  sqtab base output arrived in libs/nistcurves v0.16.0; this repo pins v0.18.0."
 grep -qE '^fp_diag_lo:' "$LIB_SRC/data_p256.s" \
     || lib_preflight_fail \
     "src/data_p256.s defines no fp_diag_lo — fp_sqr's own diagonal scratch (in
   place of borrowing poly_prod_lo/hi) arrived in libs/nistcurves v0.15.0;
-  this repo pins v0.17.0."
+  this repo pins v0.18.0."
 
 # --- ZP-slot overrides (c64-https canonical map) ---
 # nistcurves_zp_ptr2 = $3D : library default $fd collides with c64-https
@@ -351,7 +350,7 @@ grep -qE '^fp_diag_lo:' "$LIB_SRC/data_p256.s" \
 #                                           and silently yields a WRONG
 #                                           address with no diagnostic.
 #
-# Requires libs/nistcurves v0.17.0 (the ABI assert refuses anything else):
+# Requires libs/nistcurves v0.18.0 (the source probe above refuses any other minor):
 #   v0.11.1 made SHARED_CT_MUL_8X8 assemble against the on-chip TU
 #           (c64-nist-curves#123) — before that this needed a glue TU.
 #   v0.11.2 added the knob-staleness guard: a changed CONTRACT_DEFINES used
@@ -399,8 +398,12 @@ grep -qE '^fp_diag_lo:' "$LIB_SRC/data_p256.s" \
 #   v0.16.0 (ABI 5) removed the bare sqtab_lo/hi exports and their member,
 #           and added LIB_NISTCURVES_SHARED_SQTAB_BASE (probed above, and
 #           asserted against our sqtab_lo on onchip builds).
-#   v0.17.0 (pinned; ABI 6) moved SHA-384 out to c64-sha2. No P-256 code
-#           changed and we link no SHA-384, so nothing is needed here.
+#   v0.17.0 (ABI 6) moved SHA-384 out to c64-sha2. No P-256 code changed
+#           and we link no SHA-384, so nothing is needed here.
+#   v0.18.0 (pinned; ABI 6) changed P-256/P-384 squaring, the P-256
+#           reduction and the no-comb ECDSA verify: no knob we pass changed,
+#           but code bytes and segment sizes did (the P-384 verifier's slot
+#           needs its reserve since then, tools/p384_slot.py).
 CONTRACT_DEFINES="-D SHARED_SQTAB_INIT -D SHARED_REU_MUL_INIT -D SHARED_REU_MUL_FETCH -D SHARED_CT_MUL_8X8 -D LIB_NO_BARE_EXPORTS=1 -D LIB_SHARED_SQTAB_BASE=0xBC00"
 # ZP-slot overrides go in the SEPARATE variable, not the one above: SPEC §6.2
 # splits them because a globally-delivered slot define collides with every
