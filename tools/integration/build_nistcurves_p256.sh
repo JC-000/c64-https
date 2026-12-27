@@ -258,8 +258,8 @@ grep -q 'CONTRACT_ZP_DEFINES' "$LIB_DIR/Makefile" \
 # does not hide the other. The third probe names the pin itself, so a
 # v0.16.0 checkout gets the "update the submodule" remedy here and not the
 # ABI assert's "bump the expected value".
-grep -qE '^LIB_NISTCURVES_VERSION_MINOR[[:space:]]*=[[:space:]]*17[[:space:]]*$' "$LIB_SRC/lib_version.s" || lib_preflight_fail \
-    "src/lib_version.s is not v0.17.x — this repo pins libs/nistcurves v0.17.0."
+grep -qE '^LIB_NISTCURVES_VERSION_MINOR[[:space:]]*=[[:space:]]*18[[:space:]]*$' "$LIB_SRC/lib_version.s" || lib_preflight_fail \
+    "src/lib_version.s is not v0.18.x — this repo pins libs/nistcurves v0.18.0."
 grep -q 'LIB_NISTCURVES_SHARED_SQTAB_BASE' "$LIB_SRC/mul_8x8.s" || lib_preflight_fail \
     "src/mul_8x8.s exports no LIB_NISTCURVES_SHARED_SQTAB_BASE — the prefixed
   sqtab base output arrived in libs/nistcurves v0.16.0; this repo pins v0.17.0."

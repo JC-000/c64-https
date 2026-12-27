@@ -79,8 +79,8 @@ fi
 # --- preflight: the pinned library, same probes as the P-256 wrapper --------
 fail() { echo "ERROR: $*" >&2; exit 1; }
 [ -f "$LIB_SRC/zp_config.s" ] || fail "libs/nistcurves is not checked out (git submodule update --init --recursive)"
-grep -qE '^LIB_NISTCURVES_VERSION_MINOR[[:space:]]*=[[:space:]]*17[[:space:]]*$' "$LIB_SRC/lib_version.s" \
-    || fail "libs/nistcurves is not v0.17.x"
+grep -qE '^LIB_NISTCURVES_VERSION_MINOR[[:space:]]*=[[:space:]]*18[[:space:]]*$' "$LIB_SRC/lib_version.s" \
+    || fail "libs/nistcurves is not v0.18.x"
 grep -q 'CONTRACT_ZP_DEFINES' "$LIB_DIR/Makefile" || fail "libs/nistcurves Makefile does not honour CONTRACT_ZP_DEFINES"
 grep -q 'LIB_NISTCURVES_SHARED_SQTAB_BASE' "$LIB_SRC/mul_8x8.s" || fail "mul_8x8.s exports no LIB_NISTCURVES_SHARED_SQTAB_BASE"
 
