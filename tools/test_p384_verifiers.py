@@ -46,6 +46,7 @@ from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _private_uci_build as pb  # noqa: E402
+import measure_margins  # noqa: E402
 import p384_slot  # noqa: E402
 from _pq_testlib import Tally  # noqa: E402
 from _skip_policy import verdict  # noqa: E402
@@ -56,6 +57,8 @@ ARGS = {
     "comb": ["BACKEND=uci", "USE_NISTCURVES_ONCHIP_COMB=1", "TRUST_STORE=1", "TRUST_RELEASE=1", "PQ_HYBRID=1"],
 }
 VER = "0.7.1"
+# Free bytes NET_CODE must keep with the longest TRUST_STORE_DIR the Makefile allows.
+NET_CODE_MARGIN = 16
 REC = 36
 
 
@@ -278,6 +281,14 @@ def run_product(prod, T):
                 f"links with a {len(longdir)}-character TRUST_STORE_DIR", (r.stdout + r.stderr)[-300:])
         if r.returncode == 0:
             consistent(T, root, prod, f"TRUST_STORE_DIR={longdir}", ver=VER)
+            # "links" alone let the margin run out unseen: the path's bytes come out of NET_CODE
+            build = root / "build"
+            cfg = measure_margins.cfg_from_stamp((build / "flags.stamp").read_text())
+            net = next(x for x in measure_margins.measure_files(build / "c64-https.map", root / cfg)
+                       if x["region"] == "NET_CODE")
+            T.check(net["tail"] >= NET_CODE_MARGIN,
+                    f"NET_CODE keeps >= {NET_CODE_MARGIN} B free with that TRUST_STORE_DIR", f"{net['tail']} B")
+            print(f"    NET_CODE tail at {len(longdir)} characters: {net['tail']} B")
     finally:
         shutil.rmtree(root, ignore_errors=True)
 

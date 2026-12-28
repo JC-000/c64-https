@@ -144,8 +144,8 @@ CFG_EDITS = [
     ("    LOADER_OVERFLOW: load = NET_CODE,     type = ro,  optional = yes;\n",
      "    LOADER_OVERFLOW: load = NET_CODE,     type = ro,  optional = yes;\n"
      "    # Cold bank: TRUST_STORE=1 renames it (src/loader_overflow.inc) and it\n"
-     "    # goes to CRYPTO_HOT, so the trust hook and its state fit NET_CODE on\n"
-     "    # the Wikipedia demo; images without the store keep it here.\n"
+     "    # goes to CRYPTO_HOT, so the trust hook fits NET_CODE; images without\n"
+     "    # the store keep it here.\n"
      "    LOADER_OVERFLOW_TS: load = CRYPTO_HOT, type = ro, optional = yes;\n"),
     (
      '    TRUST_POLICY_BSS: load = CRYPTO_HOT,     type = bss, optional = yes;\n'
@@ -160,14 +160,15 @@ CFG_EDITS = [
      '    P384_DRV_CODE:    load = NET_BSS_TAIL,   type = ro,  optional = yes;\n'
      '    P384_DRV_BSS:     load = NET_BSS_TAIL,   type = bss, optional = yes;\n'
      '    TRUST_DOS_CODE:   load = NET_CODE,       type = ro,  optional = yes;\n'
-     '    TRUST_POLICY_BSS: load = NET_CODE,       type = bss, optional = yes;\n'
+     '    TRUST_POLICY_BSS: load = CRYPTO_HOT,     type = bss, optional = yes;\n'
      '    TRUST_PROMPT_RES: load = CRYPTO_HOT,     type = ro,  optional = yes;\n'
      '    TRUST_PROMPT_CRES: load = CRYPTO_HOT,    type = ro,  optional = yes;   # P384_CHAIN\n'
      '    TRUST_POLICY_BSS_RES: load = CRYPTO_HOT, type = bss, optional = yes;\n'
      '    # (L3, cold bank) The prompts ride the TRUST group: only the policy\n'
      '    # calls them. TRUST_BUNDLE=1 fills that group and grows the state, so\n'
      '    # the source switches both to their _RES segments, here in CRYPTO_HOT.\n'
-     "    # The plain state is in NET_CODE: the demo's CRYPTO_HOT has no room.\n"),
+     "    # The plain state is in CRYPTO_HOT too, below the P-256 code (the\n"
+     "    # verifier slot): NET_CODE's tail is the TRUST_STORE_DIR budget.\n"),
 ]
 # The cold cfg also carries its own header block after the comb cfg's first
 # line, ending with this.
