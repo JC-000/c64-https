@@ -134,7 +134,11 @@ if ! "$LD65" -C "$CFG" -D SLOT_START="$SLOT_START" -D SLOT_SIZE="$SLOT_SIZE" \
         -o "$OUT/p384-module" -m "$OUT/p384-module.map" -Ln "$OUT/p384-module.lbl" \
         "$OUT/p384-module-stub.o" "$ARCHIVE" 2> "$OUT/ld65.err"; then
     cat "$OUT/ld65.err" >&2
-    fail "P-384 module does not fit the slot at \$$(printf '%04X' "$SLOT_START") ($SLOT_SIZE bytes: LIB_NISTCURVES_P256_CODE $CODE_SIZE B, reserve P384_SLOT_MIN in tools/p384_slot.py)"
+    AT="\$$(printf '%04X' "$SLOT_START")"
+    if grep -q "overflows memory area 'SLOT'" "$OUT/ld65.err"; then
+        fail "P-384 module does not fit the slot at $AT ($SLOT_SIZE bytes: LIB_NISTCURVES_P256_CODE $CODE_SIZE B, reserve P384_SLOT_MIN in tools/p384_slot.py)"
+    fi
+    fail "P-384 module does not link at $AT (see ld65 above)"
 fi
 cat "$OUT/ld65.err" >&2 || true
 [ -s "$OUT/p384-module.slot" ] && [ -s "$OUT/p384-module.ring" ] || fail "ld65 wrote no module images"

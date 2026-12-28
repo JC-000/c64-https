@@ -4616,3 +4616,20 @@ its `CRYPTO_OVERLAY` has 33 B. Re-measure rather than quote these.
 - `x509_extract_pubkey` reads the BIT STRING length and the 64 key bytes without
   a bound against the end of the certificate (noted in #343's review).
 - The `make -e` refusal (#349) has had no independent review.
+
+## libs/nistcurves v0.18.0: the P-384 verifier slot gets a reserved length
+
+v0.18.0 (ABI 6, minor 18) made the onchip P-256 verifier smaller than the
+P-384 verifier module (7,338 B against 8,074 B), so a slot that is exactly
+segment `LIB_NISTCURVES_P256_CODE` no longer links uci-onchip. The slot is now
+`max(segment, P384_SLOT_MIN)` bytes (`tools/p384_slot.py`, which also guards
+the reserved tail). On uci-comb the segment (8,431 B) is still the longer one.
+
+- A raw jump into the slot while it holds P-384 can return "valid" for any
+  P-256 input at this layout. At v0.17.0 the same raw entry happened to return
+  "invalid". The latch (`p384_verifier_slot`) is the only barrier;
+  `tools/test_p384_module.py` [E] pins it.
+- `tools/test_p384_driver.py` had the onchip DOS read count written out for the
+  longer slot; it now derives it from the P-256 record's length.
+- Verify speed was not timed at this pin, so the comb/onchip ratio quoted
+  elsewhere is from an earlier one.

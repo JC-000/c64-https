@@ -453,6 +453,12 @@ def check_after(R, T, tag, verdict_exp, reason_exp, *, latch_exp=P256, slot_clea
 
 
 # =============================================================================
+def onchip_reads(R):
+    """DOS reads of a complete onchip P-384 check: ring + extent + the pristine image streamed in
+    512 B parts (src/p384_driver.s PART; its length is the P-256 record) + module + restore."""
+    return 2 + (R.recs[1]["len"] + 511) // 512 + 2
+
+
 def boot_checks(R, T):
     print(f"\n[A] boot state ({R.prod})")
     T.check(R.info_slot_ok, "p384_vf_slot in the PRG names the linked slot")
@@ -563,11 +569,11 @@ def case_fast(R, T):
     r = R.run()
     check_after(R, T, "P-384 image one bit off", PV_NC, 0x64, res=r, expect_slot_wr=1 + (R.prod == "onchip"))
 
-    # read error mid-image (the P-384 image read: onchip read #N, comb read #2)
+    # read error mid-image (the P-384 image read: onchip the last but one of onchip_reads, comb read #3)
     R.reset(wiki)
     blob = R.fake_module(True)
     R.serve(blob)
-    R.sset("st_fail_read", 20 if R.prod == "onchip" else 3)
+    R.sset("st_fail_read", onchip_reads(R) - 1 if R.prod == "onchip" else 3)
     r = R.run()
     check_after(R, T, "read error mid-image (P-384 read)", PV_NC, 0x61, res=r, expect_slot_wr=1 + (R.prod == "onchip"))
 
@@ -848,8 +854,8 @@ def case_fake_swap(R, T):
         check_after(R, T, tag, PV_OK if accept else PV_FAIL, 0 if accept else 0x70, res=r, expect_slot_wr=1 + (R.prod == "onchip"))
         T.check(("CHAIN OK" if accept else "CHAIN FAIL") in r["screen"], f"{tag}: status line on screen")
         T.check("CHECKING CERTIFICATE" in r["screen"], f"{tag}: the 90 s notice is printed before the verify")
-        # onchip: ring + extent + 17 streamed parts + module + restore; comb: ring + extent + module (the restore is the REU)
-        T.check(R.sget("st_reads") == (21 if R.prod == "onchip" else 3), f"{tag}: the expected number of DOS reads",
+        # onchip: see onchip_reads; comb: ring + extent + module (the restore is the REU)
+        T.check(R.sget("st_reads") == (onchip_reads(R) if R.prod == "onchip" else 3), f"{tag}: the expected number of DOS reads",
                 str(R.sget("st_reads")))
     # twice in a row with no reset between: same result
     R.reset(wiki)

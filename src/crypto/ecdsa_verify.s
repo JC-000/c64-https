@@ -130,14 +130,11 @@ ecdsa_verify:
 
 
 ; =============================================================================
-; ec_scalar_mul - shim providing the symbol name the sibling's
-; ecdsa_verify_256 uses for fixed-base u1*G.  The sibling ships a real
-; Lim-Lee 8-way comb implementation that depends on a 16 KB REU bank-2
-; precompute table (built at boot by ec_precompute_256).  That precompute
-; is not wired into c64-https; we skip it by redirecting the fixed-base
-; call to the variable-base primitive with G pre-loaded as the base point.
-; Slower (double-and-add instead of windowed comb), but correct and avoids
-; dragging ~22 KB of Lim-Lee infrastructure into the PRG.
+; ec_scalar_mul - DEAD CODE, kept only in the non-comb builds: nothing calls it.
+; It is a fixed-base u1*G by the variable-base primitive (G loaded as the base
+; point). The ECDSA_NO_COMB archives those builds link do not import it
+; (src/lib_contract_asserts.s): their ecdsa_verify_256 does u1*G itself. It is
+; the only reference to ec_scalar_mul_var from this repo.
 ;
 ; ec_gx256/ec_gy256 and ec_base_x/ec_base_y are each declared as
 ; contiguous 32-byte slots (X then Y) in the sibling's data segments, so

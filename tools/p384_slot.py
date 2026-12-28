@@ -59,7 +59,8 @@ def check_segments(segs):
 
 
 def check(map_path, labels_path, prg_path):
-    """check_segments, plus: no symbol in the tail, and the tail is $00 in the PRG."""
+    """check_segments, plus: no label or exported symbol in the tail (a plain equate is not
+    in the label file), and the tail is $00 in the PRG."""
     start, code, size = check_segments(segments(map_path))
     tail, end = start + code, start + size
     bad = []

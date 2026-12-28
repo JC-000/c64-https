@@ -39,7 +39,7 @@ the release walks you through the choice:
 |---|---|---|
 | `c64-https-ip65-onchip` | bone-stock C64 + RR-Net cartridge | maximum compatibility: no REU, no turbo, nothing optional. If you are not sure what you have, this is the one that runs. ~36 min per handshake at 1 MHz. |
 | `c64-https-uci-onchip` | Ultimate 64 / C64 Ultimate at turbo, REU off | boots straight to the menu; offers the hybrid X25519MLKEM768 (post-quantum) key exchange. When the server picks it, it adds about 2.5 s to client Finished on a U64E at 48 MHz (n=3), or about 1.6 s by the end of the key exchange on a C64 Ultimate at 64 MHz (n=5, development firmware); if the server picks X25519, about 0.7 s on the latter |
-| `c64-https-uci-comb` | Ultimate 64 / C64 Ultimate at turbo, REU **on** | fastest — 1.73x quicker verify (16.4 s vs 28.4 s, U64E at 48 MHz). Builds a 16 KB table into REU bank 2 at each boot first: ~34 s at 64 MHz, ~45 s at 48 MHz. Also offers X25519MLKEM768, at the same extra cost as `uci-onchip`. |
+| `c64-https-uci-comb` | Ultimate 64 / C64 Ultimate at turbo, REU **on** | 1.73x quicker verify than `uci-onchip` when last measured (16.4 s vs 28.4 s, U64E at 48 MHz, at an earlier `libs/nistcurves` pin, v0.11; not re-timed since, so the ratio may not hold now). Builds a 16 KB table into REU bank 2 at each boot first: ~34 s at 64 MHz, ~45 s at 48 MHz. Also offers X25519MLKEM768, at the same extra cost as `uci-onchip`. |
 | `c64-https-uci-m3-demo` | Ultimate 64 with the M3 (ESP32 TLS) firmware | a secondary variant: TLS runs on the Ultimate's ESP32, not the 6510; needs M3 firmware. Its own README is in the release. |
 
 Every image carries **one** default host, baked in at build time (`make

@@ -296,7 +296,8 @@ fixed buffers in crypto BSS.
   ECDSA P-256           sibling `libs/nistcurves@v0.18.0`:
                         `ecdsa_verify_256`, `ec_scalar_mul_var` (plus the
                         `ec_base_x`, `ec_gx256` data — that is the whole
-                        surface we import). Dispatcher:
+                        surface we import; all but the first serve only the
+                        dead `ec_scalar_mul` shim). Dispatcher:
                         `src/crypto/ecdsa_verify.s`. Archive built by
                         `tools/integration/build_nistcurves_p256.sh`.
 
@@ -826,7 +827,7 @@ only re-measured points are 48 MHz UCI REU (80.8 → 82.1 → 82.4 s, n=1; the
   verify only (RFC 6979 vector)     16 MHz   48 MHz   64 MHz   crossover vs REU
   REU (U64E)                         81.6     59.2     n/a      —
   onchip, v0.6.0, unblanked (U64E)   87.6     30.5     n/a      ~18 MHz (C64U ~22)
-  comb, current pin, blanked (U64E)  47.0     16.4    ~12.8*    ~5 MHz (C64U ~7)
+  comb, v0.11 pin, blanked (U64E)    47.0     16.4    ~12.8*    ~5 MHz (C64U ~7)
   * extrapolated; C64U comb @64 measured 12.4 s at v0.6.0
 
   handshake + GET, local listener   1 MHz    48 MHz   64 MHz
@@ -840,9 +841,10 @@ only re-measured points are 48 MHz UCI REU (80.8 → 82.1 → 82.4 s, n=1; the
   measured on the retired in-tree X25519. The sibling that replaced it
   (#245) is slower: `bench_x25519.py` 366 s vs 242 s in-tree onchip.
 
-Best verify today: **16.4 s @ 48 MHz on the U64E (comb)**, 1.73x faster
-than *blanked* onchip at that clock (28.4 s, n=3 — README's figure; the
-table's 30.5 s is unblanked, at v0.6.0). The U64E's REU DMA is 10-13% slower than the
+Best measured verify: **16.4 s @ 48 MHz on the U64E (comb, v0.11 pin)**,
+1.73x faster than *blanked* onchip then (28.4 s, n=3 — README's figure; the
+table's 30.5 s is unblanked, at v0.6.0). Nothing has been timed at v0.18.0:
+do not quote the ratio or the crossovers as current without a hardware run. The U64E's REU DMA is 10-13% slower than the
 C64U's; the CPU path is at parity. `tools/uci/bench_ecdsa_u64e.py` is the
 protocol; n=1 rows bracket, n>=3 rows measure; 2-point fits are
 ill-conditioned. A "+12% comb gap" between devices recorded earlier closed
