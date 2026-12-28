@@ -118,6 +118,37 @@ def verdict_of(lines: list[str]) -> dict | None:
     return None
 
 
+#: every anchor built into the ring (src/p384_driver.s P_ANCHORS), by the CN of its certificate
+ANCHOR_BY_ISSUER_CN = {
+    "YE1": "LETSENCRYPT YE1",
+    "YE2": "LETSENCRYPT YE2",
+    "YE3": "LETSENCRYPT YE3",
+    "Sectigo Public Server Authentication CA DV E36": "SECTIGO E36",
+}
+ANCHORS = tuple(ANCHOR_BY_ISSUER_CN.values())
+
+
+def anchor_ok(verdict: dict | None, allowed: tuple[str, ...]) -> bool:
+    """The screen says CHAIN OK and names one of `allowed`."""
+    return verdict is not None and verdict["kind"] == "ok" and verdict["anchor"] in allowed
+
+
+def refused_key_faults(screen_rows: list[str], verdict: dict | None, handshake_done: bool,
+                       allowed: tuple[str, ...]) -> list[str]:
+    """For a follow-up fetch of a host that serves more than one leaf key and met another one
+    than the store's: what is wrong with it. The key must have been refused and then fetched
+    unpinned, and a verdict on the new key must be a CHAIN OK."""
+    text = " ".join(x.strip() for x in rows(screen_rows))
+    faults = []
+    if not anchor_ok(verdict, allowed):
+        faults.append(f"the new key's verdict is not CHAIN OK under {allowed}: {verdict}")
+    if "** UNPINNED" not in text:
+        faults.append("no UNPINNED redial")
+    if not handshake_done:
+        faults.append("the unpinned redial did not complete a handshake")
+    return faults
+
+
 def recorded_hash(lines: list[str]) -> str | None:
     m = _REC_RE.search(" ".join(rows(lines)))
     return m.group(1) if m else None
@@ -165,9 +196,12 @@ class Timeline:
         end_check = next((k for k in ("verdict", "prompt", "recorded") if k in self.t), None)
         start = "typed" if "typed" in self.t else "g"
         last = next((k for k in ("body", "answered", "recorded", "verdict", "done") if k in self.t), None)
+        check = self.span("closed", end_check) if end_check else None
+        if check is not None and check < 0:      # an unpinned redial closed after the refused key's verdict
+            check = None
         out = {
             "handshake_get": self.span(start, "closed"),
-            "check": self.span("closed", end_check) if end_check else None,
+            "check": check,
             "total": self.span("g", last) if last else None,
         }
         return out
