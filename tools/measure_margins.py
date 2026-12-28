@@ -21,7 +21,8 @@ Occupancy is by address, not by the cfg's `load =` names, so a region
 that another region overlaps (ip65's SCRATCH_UNION inside
 CRYPTO_COLD_SHADOW) counts the union's tenants as occupying it. A region
 with no segments at all is reported as EMPTY to ld65, which is NOT
-headroom: ip65's NET_BSS is the blob's own BSS.
+headroom: ip65's NET_BSS is the blob's own BSS. On a P-384 chain-check build
+the reserved tail of the verifier slot (tools/p384_slot.py) counts as used.
 
 Usage:
 
@@ -300,10 +301,24 @@ def measure(areas, segments, split=()):
     return out
 
 
+def reserved(segments):
+    """segments, plus the P-384 slot's reserved tail on a chain-check link
+    (P384_DRV_CODE is in it): ld65 does not know about the tail, but nothing
+    may be linked there (tools/p384_slot.py)."""
+    if not any(s["name"] == "P384_DRV_CODE" for s in segments):
+        return segments
+    from p384_slot import slot_extent
+    start, code, size = slot_extent(segments)
+    if size == code:
+        return segments
+    return segments + [{"name": "P384_SLOT_TAIL", "start": start + code,
+                        "end": start + size - 1, "size": size - code}]
+
+
 def measure_files(map_path, cfg_path):
     cfg = Path(cfg_path).read_text()
     return measure(parse_cfg_memory(cfg),
-                   parse_map_segments(Path(map_path).read_text()),
+                   reserved(parse_map_segments(Path(map_path).read_text())),
                    parse_cfg_split_segments(cfg))
 
 

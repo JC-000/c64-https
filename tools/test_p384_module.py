@@ -3,7 +3,8 @@
 
 Step 2 of the post-session chain check. Nothing here is linked into a PRG:
 `make ... p384-module` links the libs/nistcurves P-384 verifier at the address
-of LIB_NISTCURVES_P256_CODE (the slot) plus a small "ring image" at $C000, and
+of LIB_NISTCURVES_P256_CODE (the slot's start; tools/p384_slot.py gives the
+slot's length) plus a small "ring image" at $C000, and
 cuts the pristine P-256 slot bytes out of the PRG file. This test proves, in
 VICE, on both swapping products (uci-onchip and uci-comb, TRUST_STORE=1
 PQ_HYBRID=1):
@@ -19,11 +20,17 @@ PQ_HYBRID=1):
       before/after diff of $0002-$CFFF, never reasoned).
   [D] the PRISTINE bytes restored into the slot hash to the recorded value and
       the P-256 KAT (tools/test_ecdsa_kat_oracle.py vectors) passes again.
-  [E] red evidence: with the P-384 image back in the slot and NO restore, a
-      P-256 verify must not return "valid" (a hang or a wild jump counts).
+  [E] the latch (p384_verifier_slot) is what keeps the resident verify out of
+      the slot while it holds P-384: with a trap at ecdsa_verify_256's entry,
+      latch P256 enters it (the control), latch P384 or EMPTY returns C=1
+      without entering; with the whole P-384 image back and the latch P384, a
+      valid P-256 vector returns C=1. A raw entry into the P-384 image is not
+      safe (it can return "valid" for anything, depending on the layout), so
+      nothing here relies on it.
 
-The slot image is the P-384 code only (8,022 B); the bytes of the P-256 code
-beyond it stay in the slot while the module runs. They are never executed.
+The slot is max(LIB_NISTCURVES_P256_CODE's size, P384_SLOT_MIN) bytes. The
+P-384 image can be shorter than the slot; whatever is left behind it is never
+executed.
 
 Usage:
     python3 tools/test_p384_module.py [--product onchip|comb|both] [--verbose]
@@ -67,6 +74,8 @@ PRODUCTS = {
 }
 
 STRUCT_ADDR = 0xCE00     # 240 B BE r|s|h|Qx|Qy; inside the (dead) TCP ring, past the ring image
+TRAP_MARK = 0xCF00       # [E]: incremented by the trap planted at ecdsa_verify_256
+VSLOT_EMPTY, VSLOT_P384, VSLOT_P256 = 0x00, 0x5A, 0xA5   # src/p384_chain.s
 VERBOSE = False
 NTSC_JIFFY_HZ = 60.0
 
@@ -475,19 +484,32 @@ def run_product(name, report_dir, quick):
             f"nothing reads its old contents.")
         report["mul_dma_scratch_bytes_different_after_kat"] = len(redo)
 
-        # ---- [E] red: no restore ------------------------------------------
-        log("\n[E] red evidence: P-384 image in the slot, NO restore, P-256 verify")
-        wr(t, slot_start, slot_img)
+        # ---- [E] the latch keeps the resident verify out of the slot -----
+        log("\n[E] the latch: no entry into the slot unless it says P256")
         v = p256_all[0]
-        verdict_txt = None
+        assert v["expect_carry"] == 0, "[E] needs a valid vector"
+        latch = labels["p384_verifier_slot"]
+        entry256 = labels["ecdsa_verify_256"]
+        trap = bytes([0xEE, TRAP_MARK & 0xFF, TRAP_MARK >> 8, 0x18, 0x60])   # inc; clc; rts
+        res.check(read_bytes(t, latch, 1)[0] == VSLOT_P256, "latch is P256 before [E]")
+        for state, byte, enter in (("P256 (control)", VSLOT_P256, True),
+                                   ("P384", VSLOT_P384, False), ("EMPTY", VSLOT_EMPTY, False)):
+            wr(t, entry256, trap)
+            wr(t, TRAP_MARK, b"\0")
+            wr(t, latch, bytes([byte]))
+            c, _, _ = p256(v, timeout=180.0)
+            n = read_bytes(t, TRAP_MARK, 1)[0]
+            res.check((c, n) == ((0, 1) if enter else (1, 0)),
+                      f"latch {state}: ecdsa_verify {'enters the slot' if enter else 'refuses, slot not entered'}",
+                      f"C={c}, entries={n}")
+        wr(t, slot_start, slot_img)
+        wr(t, latch, bytes([VSLOT_P384]))
         try:
-            c, wall, emu = p256(v, timeout=180.0)
-            verdict_txt = f"returned C={c}"
-            ok = c != 0
+            c, _, _ = p256(v, timeout=180.0)
+            res.check(c == 1, "P-384 image in the slot, latch P384: a valid P-256 vector is refused", f"C={c}")
         except TimeoutError:
-            verdict_txt = "never returned (hang/wild jump) within 180 s"
-            ok = True
-        res.check(ok, "P-256 valid vector does NOT verify while the slot holds P-384", verdict_txt)
+            res.check(False, "P-384 image in the slot, latch P384: a valid P-256 vector is refused",
+                      "never returned within 180 s")
 
         mgr.release(inst)
 

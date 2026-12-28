@@ -43,6 +43,35 @@ def test_prompt_wrapped_over_two_rows():
     assert cs.open_prompt(scr("CA NOT VERIFIED 41", "TRUST THIS", "KEY? Y/N ")) == "nv_trust"
 
 
+def test_no_negative_check_time():
+    tl = cs.Timeline()
+    for name, when in (("g", 0.0), ("typed", 1.0), ("verdict", 60.0), ("closed", 180.0)):
+        tl.mark(name, when)
+    assert tl.durations()["check"] is None
+    assert tl.durations()["handshake_get"] == 179.0
+
+
+def test_anchor_ok():
+    ye2 = cs.verdict_of(scr("CHAIN OK LETSENCRYPT YE2"))
+    assert cs.anchor_ok(ye2, ("LETSENCRYPT YE2",))
+    assert cs.anchor_ok(ye2, cs.ANCHORS)
+    assert not cs.anchor_ok(ye2, ("LETSENCRYPT YE1",))
+    for bad in ("CHAIN OK SOMEONE ELSE", "CHAIN FAIL 70", "CA NOT VERIFIED 42"):
+        assert not cs.anchor_ok(cs.verdict_of(scr(bad)), cs.ANCHORS), bad
+    assert not cs.anchor_ok(None, cs.ANCHORS)
+
+
+def test_refused_key_faults():
+    ok = cs.verdict_of(scr("CHAIN OK LETSENCRYPT YE2"))
+    good = scr("NEW KEY IS CA-SIGNED. ACCEPT? Y/N N", "** UNPINNED: KEY NOT CHECKED **")
+    assert cs.refused_key_faults(good, ok, True, cs.ANCHORS) == []
+    fail = cs.verdict_of(scr("CHAIN FAIL 70"))
+    assert len(cs.refused_key_faults(good, fail, True, cs.ANCHORS)) == 1
+    assert len(cs.refused_key_faults(good, None, True, cs.ANCHORS)) == 1
+    assert len(cs.refused_key_faults(scr("CONTINUE UNPINNED? Y/N N"), ok, True, cs.ANCHORS)) == 1
+    assert len(cs.refused_key_faults(good, ok, False, cs.ANCHORS)) == 1
+
+
 def test_verdicts():
     v = cs.verdict_of(scr("CHAIN OK LETSENCRYPT YE2"))
     assert v["kind"] == "ok" and v["anchor"] == "LETSENCRYPT YE2" and not v["clock_not_set"]

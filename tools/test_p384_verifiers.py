@@ -12,6 +12,9 @@ for each, from the bytes alone (own parser, own hashlib; not the build's check):
     (table order: ring, P-256, P-384, extent);
   - the P-256 pristine image is the FINAL PRG's own slot bytes, and the table
     lies outside the slot (it holds the hash of the slot it would otherwise be in);
+  - the slot is max(P-256 code, P384_SLOT_MIN) with a $00 tail; a reserve too small
+    for the module and a segment or symbol in the tail fail by name (tools/p384_slot.py);
+    comb's PRG is the same with and without the reserve;
   - p384-module.json and p384-ring.json name the FINAL PRG's sha256, and the slot
     in them is the one in the map; no build/p384/pass1 is left behind;
   - a PRG with the first-pass PLACEHOLDER table, with one table hash bit flipped,
@@ -43,6 +46,7 @@ from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _private_uci_build as pb  # noqa: E402
+import p384_slot  # noqa: E402
 from _pq_testlib import Tally  # noqa: E402
 from _skip_policy import verdict  # noqa: E402
 
@@ -96,7 +100,8 @@ def table(root):
     return name, (sl[0] | sl[1] << 8, sl[2] | sl[3] << 8), recs, prg, lab, load
 
 
-def map_slot(root):
+def map_code(root):
+    """(start, size) of the P-256 code segment, parsed here."""
     for line in open(root / "build" / "c64-https.map"):
         f = line.split()
         if len(f) == 5 and f[0] == "LIB_NISTCURVES_P256_CODE" and re.fullmatch(r"[0-9A-F]{6}", f[1]):
@@ -112,7 +117,11 @@ def consistent(T, root, prod, tag, ver=VER):
     bin_ = root / "build" / "p384" / name
     T.check(bin_.exists(), f"{tag}: {name} exists")
     blob = bin_.read_bytes()
-    T.check(slot == map_slot(root), f"{tag}: slot words {slot[0]:04X}/{slot[1]} == the map's")
+    start, code = map_code(root)
+    T.check(slot == (start, max(code, p384_slot.P384_SLOT_MIN)),
+            f"{tag}: slot words {slot[0]:04X}/{slot[1]} == (P-256 code start, max({code}, P384_SLOT_MIN))")
+    tail = prg[start + code - load + 2: start + slot[1] - load + 2]
+    T.check(tail == bytes(slot[1] - code), f"{tag}: the reserved tail ({slot[1] - code} B) is $00 in the PRG")
     rj = json.load(open(root / "build/p384/p384-ring.json"))
     mj = json.load(open(root / "build/p384/p384-module.json"))
     T.check(table.entry == (rj["images"]["prod"]["symbols"]["ring_phase_a"], mj["symbols"]["ecdsa_verify_384"]),
@@ -202,6 +211,8 @@ def run_product(prod, T):
         T.check(rc != 0, "check refuses when the file behind the table changed")
         f.write_bytes(orig)
 
+        reserve_guards(T, root, prod)
+
         # -n / -q / -t write nothing
         before = tree_state(root)
         for flag in ("-n", "-q"):
@@ -271,11 +282,83 @@ def run_product(prod, T):
         shutil.rmtree(root, ignore_errors=True)
 
 
+def reserve_guards(T, root, prod):
+    """The slot reserve (tools/p384_slot.py), on real links in the private copy."""
+    prgp = root / "build/c64-https.prg"
+    h0 = sha(prgp.read_bytes())
+    tool = root / "tools/p384_slot.py"
+    cfg = root / "cfg/c64-https-uci.cfg"
+    tool0, cfg0 = tool.read_text(), cfg.read_text()
+    line = "P384_SLOT_MIN = %d\n" % p384_slot.P384_SLOT_MIN
+    assert tool0.count(line) == 1
+
+    def relink(**kw):
+        prgp.unlink(missing_ok=True)        # same-second relinks: make 3.81
+        r = make(root, ARGS[prod], **kw)
+        return r, r.stdout + r.stderr
+
+    if prod == "comb":
+        # the module fits comb's own P-256 segment: no tail, so the reserve changes no byte
+        tool.write_text(tool0.replace(line, "P384_SLOT_MIN = 0\n"))
+        relink()
+        T.check(sha(prgp.read_bytes()) == h0, "comb: the PRG with the reserve is byte-identical to one without it")
+        tool.write_text(tool0)
+    else:
+        mod = json.load(open(root / "build/p384/p384-module.json"))["images"]["p384_slot"]["length"]
+        tool.write_text(tool0.replace(line, "P384_SLOT_MIN = %d\n" % (mod - 1)))
+        r, out = relink(check=False)
+        T.check(r.returncode != 0 and "does not fit the slot" in out and "P384_SLOT_MIN" in out and not prgp.exists(),
+                f"a reserve one byte short of the {mod} B module: the build fails by name and leaves no PRG", out[-300:])
+        tool.write_text(tool0)
+        moved = "    LIB_SHA2_SHA256_RODATA: load = CRYPTO_HOT, type = ro;\n"
+        anchor = "    LIB_NISTCURVES_P256_CODE:   load = CRYPTO_HOT, type = ro, optional = yes;\n"
+        assert cfg0.count(moved) == 1 and cfg0.count(anchor) == 1
+        cfg.write_text(cfg0.replace(moved, "").replace(anchor, anchor + moved))
+        r, out = relink(check=False)
+        T.check(r.returncode != 0 and "segment LIB_SHA2_SHA256_RODATA" in out and "nothing else may be linked there" in out
+                and not prgp.exists(), "a segment placed behind the P-256 code: the build fails, names it, leaves no PRG",
+                out[-300:])
+        cfg.write_text(cfg0)
+    relink()
+    T.check(sha(prgp.read_bytes()) == h0, "reserve guards undone: the first PRG again")
+
+
+def unit_slot(T, d):
+    """p384_slot.check on a made-up link: each refusal, and the layout it accepts."""
+    start, code, size = 0x6000, 100, p384_slot.P384_SLOT_MIN
+    mp, lb, pr = d / "u.map", d / "u.lbl", d / "u.prg"
+
+    def run(segs=(), labs=(), poke=None, at=start, csize=code):
+        rows = [("LIB_NISTCURVES_P256_CODE", at, csize)] + list(segs)
+        mp.write_text("Segment list:\n-------------\nName  Start  End  Size  Align\n" + "-" * 30 + "\n" + "".join(
+            "%s %06X %06X %06X 00001\n" % (n, a, a + z - 1, z) for n, a, z in rows) + "\n")
+        lb.write_text("".join("al %06X .%s\n" % (a, n) for n, a in labs))
+        body = bytearray(0x4000)
+        if poke is not None:
+            body[poke - 0x6000] = 1
+        pr.write_bytes(b"\x00\x60" + bytes(body))
+        try:
+            return p384_slot.check(str(mp), str(lb), str(pr)), ""
+        except SystemExit as e:
+            return None, str(e)
+
+    got, why = run(segs=[("OTHER", start + size, 4)], labs=[("behind", start + size), ("__X_LAST__", start + code)])
+    T.check(got == (start, code, size), "slot check accepts a segment right behind the slot, and ld65's own markers", why)
+    for what, kw, word in (
+            ("a segment in the tail", dict(segs=[("OTHER", start + size - 1, 1)]), "segment OTHER"),
+            ("a symbol in the tail", dict(labs=[("stray", start + size - 1)]), "stray="),
+            ("a nonzero tail byte", dict(poke=start + code), "tail byte"),
+            ("a slot that runs past $9FFF", dict(at=0xA000 - size + 1), "runs past")):
+        got, why = run(**kw)
+        T.check(got is None and word in why, f"slot check refuses {what}", why)
+
+
 def unit(T):
     print("\n=== unit ===")
     tool = REPO / "tools/p384_verifiers.py"
     d = Path(tempfile.mkdtemp(prefix="c64-https-p384vf-u-"))
     try:
+        unit_slot(T, d)
         ph = d / "ph.inc"
         r = subprocess.run([sys.executable, str(tool), "inc", "--placeholder", "--product", "ONCHIP",
                             "--version", VER, "--store-dir", "/USB1/C64-HTTPS", "--out-inc", str(ph)],

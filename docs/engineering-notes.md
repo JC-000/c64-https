@@ -4616,3 +4616,97 @@ its `CRYPTO_OVERLAY` has 33 B. Re-measure rather than quote these.
 - `x509_extract_pubkey` reads the BIT STRING length and the 64 key bytes without
   a bound against the end of the certificate (noted in #343's review).
 - The `make -e` refusal (#349) has had no independent review.
+
+## libs/nistcurves v0.18.0: the P-384 verifier slot gets a reserved length
+
+v0.18.0 (ABI 6, minor 18) made the onchip P-256 verifier smaller than the
+P-384 verifier module (7,338 B against 8,074 B), so a slot that is exactly
+segment `LIB_NISTCURVES_P256_CODE` no longer links uci-onchip. The slot is now
+`max(segment, P384_SLOT_MIN)` bytes (`tools/p384_slot.py`, which also guards
+the reserved tail). On uci-comb the segment (8,431 B) is still the longer one.
+
+- A raw jump into the slot while it holds P-384 can return "valid" for a
+  P-256 input at this layout: it did for all three inputs tried on each
+  product. At v0.17.0 the same raw entry happened to return "invalid"
+  (measured on onchip only). The latch (`p384_verifier_slot`) is the only barrier;
+  `tools/test_p384_module.py` [E] pins it.
+- `tools/test_p384_driver.py` had the onchip DOS read count written out for the
+  longer slot; it now derives it from the P-256 record's length.
+
+### Hardware timing at this pin, 2026-12-28
+
+Ultimate 64 Elite, firmware 3.15a (git b0aef6add), FPGA 126, core 1.51: a
+bench image, not a stock release. v0.17.0 = e4419fb (libs/nistcurves a6eba1b),
+v0.18.0 = e29adbf (f430068). All images `BACKEND=uci <product> TRUST_STORE=1
+PQ_HYBRID=1 P384_BUILD_DATE=20261226`. PRG sha256 prefixes, v0.17.0 / v0.18.0:
+
+| image | extra make argument | onchip | comb |
+|---|---|---|---|
+| shipped | none | bfa472bc / f5cc49fb | 553744c6 / 2ab1a054 |
+| SNI | `HTTPS_SNI=www.foo.invalid` | d8369cf0 / 89c167f2 | 701232af / 74451c58 |
+| store | `TRUST_STORE_DIR` (test folder) | aa75d50c / 73492c67 | c6281ec1 / f4e0fb89 |
+
+P-256 verify alone (`bench_ecdsa_u64e.py`, shipped images, vector
+`pos_rfc6979_sample`, screen blanked, one sample per boot, pins alternated;
+`ECDSA_POLL_S=0.1`), seconds:
+
+| clock | product | pin | samples | mean |
+|---|---|---|---|---|
+| 48 | onchip | v0.17.0 | 27.589 27.604 27.596 | 27.596 |
+| 48 | onchip | v0.18.0 | 11.648 11.660 11.591 | 11.633 |
+| 48 | comb | v0.17.0 | 15.564 15.466 15.472 | 15.501 |
+| 48 | comb | v0.18.0 | 10.898 10.833 10.889 | 10.873 |
+| 16 | onchip | v0.17.0 | 81.027 82.513 81.015 | 81.518 |
+| 16 | onchip | v0.18.0 | 34.076 34.069 34.076 | 34.074 |
+| 16 | comb | v0.17.0 | 45.481 45.421 45.485 | 45.462 |
+| 16 | comb | v0.18.0 | 31.802 31.719 31.771 | 31.764 |
+
+All four images also accepted or rejected four further vectors (two valid, two
+tampered) correctly at both clocks.
+
+Handshake + GET at 48 MHz, local listener (`rig_https_local.py`, SNI images,
+SYS to `progress=0x05`, about 0.6 s resolution; all PASS, kex $EC,
+`net_last_error` $00):
+
+| product | pin | samples | mean |
+|---|---|---|---|
+| onchip | v0.17.0 | 48.9 49.0 50.0 | 49.30 |
+| onchip | v0.18.0 | 34.5 34.6 34.0 | 34.37 |
+| comb | v0.17.0 | 39.2 38.6 38.7 | 38.83 |
+| comb | v0.18.0 | 33.5 33.5 34.0 | 33.67 |
+
+P-384 chain check at 48 MHz, en.wikipedia.org (`rig_chain_check.py first-use`,
+store images, `CHAIN OK LETSENCRYPT YE1` on every sample, about 0.3 s
+resolution):
+
+| product | pin | verifier sha256 | samples | mean |
+|---|---|---|---|---|
+| onchip | v0.17.0 | 34d5ea88 | 97.68 97.80 | 97.74 |
+| onchip | v0.18.0 | 42b993ef | 47.19 47.20 47.32 | 47.24 |
+| comb | v0.17.0 | a8f42f21 | 92.54 92.55 | 92.55 |
+| comb | v0.18.0 | 86b4f2ae | 42.18 42.17 41.92 | 42.09 |
+
+One v0.18.0 onchip sample had a 4.27 s gap between screen polls; its value
+agrees with the others. **One red run**, v0.17.0 comb: the first-use fetch
+ended after 12.12 s with `TCP CONNECT FAILED`, so no handshake and no check;
+the follow-up fetch in the same boot completed but took 120.49 s for handshake
++ GET against 39.6-39.9 s elsewhere (its 92.70 s check is not in the mean).
+Neither cause was found. An extra run passed and supplies the second sample.
+
+Live handshake + GET from the same runs, `https://en.wikipedia.org/`:
+onchip 50.5-52.4 s -> 35.3-35.7 s (n=4 each); comb 39.6-39.9 s -> 34.4-35.3 s
+(n=4 each, without the outlier above).
+
+Comb boot at 48 MHz, shipped images (screen and border polled every 0.2 s):
+SYS to main menu 44.18 -> 35.26 s, precompute (border $0B) 42.22 -> 33.52 s
+(n=2 each).
+
+Onchip handshake + GET at 1 MHz, v0.18.0 SNI image: 1,603.3 s (n=1, PASS).
+v0.17.0 was not run at 1 MHz.
+
+Ratios v0.17.0 / v0.18.0 (onchip, comb): verify 2.37, 1.43 at 48 MHz and 2.39,
+1.43 at 16 MHz; local handshake + GET 1.43, 1.15; chain check 2.07, 2.20.
+comb / onchip time at v0.18.0: verify 0.93, handshake 0.98, chain check 0.89.
+
+Not measured: 64 MHz, C64 Ultimate, ip65, the REU profiles, any crossover
+clock. github.com's chain check was run but is not in these tables.

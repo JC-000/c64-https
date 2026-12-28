@@ -17,7 +17,7 @@ on shipped code with a real certificate.
 
     RUN:   U64_HOST=<device> TURBO_MHZ=48 BUILD_LINE='<the make line>' \\
            python3 tools/uci/rig_chain_check.py \\
-           SCENARIO [--host NAME] [--answer y|n] [--path /]
+           SCENARIO [--host NAME] [--answer y|n] [--path /] [--leaf FILE]
 
 SCENARIOS (the verifier file of the image under test is uploaded to the test
 directory first, its sha256 read back, except where a scenario removes or
@@ -27,7 +27,9 @@ handshake, which proves the P-256 slot was restored, and reads the
 
   first-use        empty store. Expect CHAIN OK LETSENCRYPT YE2 for lwn.net,
                    LETSENCRYPT YE1 for en.wikipedia.org, browserleaks.com (P-384 anchors: slot swap) and CHAIN OK
-                   SECTIGO E36 for github.com (P-256 anchor: no swap). Any other host
+                   under any built-in anchor for github.com, which changes CA and serves more than one
+                   leaf key: if its follow-up meets KEY CHANGED, the rig refuses the key and fetches
+                   unpinned (second-use and the key-change scenarios do not allow for that). Any other host
                    (letsencrypt.org at 2026-12-14) expects the NOT CHECKED prompt
                    "CA NOT VERIFIED nn" (nn = the reason, hex; recorded as p384_reason) then
                    "TRUST THIS KEY? Y/N", answered by --answer (default n). A CHAIN FAIL nn
@@ -59,6 +61,11 @@ handshake, which proves the P-256 slot was restored, and reads the
                    The listener signs CertificateVerify with a throwaway key; the client
                    stops at the pin check, before it is verified. Port: $HTTPS_PORT
                    (default 4433, the build's). --host names the real leaf.
+                   --leaf FILE presents a saved PEM leaf instead, and expects the anchor its
+                   issuer names. No live host with a P-256 anchor is known, so this is how that
+                   path (no slot swap) is run:  key-change-local --host github.com
+                   --leaf tools/p384_ring/fixtures/leaf-github.com.pem  (Sectigo E36; expired
+                   after 2027-01-27, when the right verdict is CHAIN FAIL 09 and this run fails).
   no-file          the verifier file is absent: NOT CHECKED prompt on first use, then a
                    second-use fetch succeeds.
   (VERIFIER_ALSO_AT=<dir> also places a copy of the file in another directory of the
@@ -157,13 +164,17 @@ EXIT_INCONCLUSIVE = 78
 NEEDED = ("p384_chain_check", "p384_vf_name", "p384_verifier_slot", "p384_verdict", "tp_mode", "tls_hostname",
             "tls_hostname_len", "http_resp_buf", "net_tcp_state", "tls_state", "tls_reached_connected") + tuple(CLOCK_NEEDED)
 
-#: host -> the anchor its verdict names at capture time (issuers rotate)
+#: host -> the anchors its verdict may name (issuers rotate). github.com moved from Sectigo E36
+#: to Let's Encrypt on 2026-12-27, so any built-in anchor passes for it: no scenario tests
+#: which CA github uses. The P-256 anchor path is key-change-local --leaf.
 EXPECT_ANCHOR = {
-    "en.wikipedia.org": "LETSENCRYPT YE1",
-    "lwn.net": "LETSENCRYPT YE2",
-    "browserleaks.com": "LETSENCRYPT YE2",
-    "github.com": "SECTIGO E36",
+    "en.wikipedia.org": ("LETSENCRYPT YE1",),
+    "lwn.net": ("LETSENCRYPT YE2",),
+    "browserleaks.com": ("LETSENCRYPT YE2",),
+    "github.com": cs.ANCHORS,
 }
+#: hosts seen serving more than one leaf key: a follow-up may meet KEY CHANGED
+MULTI_KEY_HOSTS = ("github.com",)
 PR_NAMES = {0x60: "no file", 0x61: "io", 0x62: "ring hash", 0x63: "p256 hash", 0x64: "p384 hash",
             0x65: "slot", 0x66: "not checked (name)", 0x67: "no stash", 0x68: "anchor extent hash", 0x70: "verify"}
 VSLOT_P256 = 0xA5
@@ -373,7 +384,14 @@ def fetch(run, store, typed_host, path, answers, *, label, patch=None):
 
 def followup(run, host, path, answers, why):
     """The next fetch must complete a handshake: P-256 verify ran, so the slot is back."""
+    multi = host in MULTI_KEY_HOSTS
+    if multi:       # another leaf key: refuse it, then fetch unpinned so a handshake still completes
+        answers = {**answers, "signed": "n", "nv_accept": "n", "unpinned": "y"}
     rec = yield spec(host, path, answers, label="follow-up")
+    if multi and any(p[0] == "unpinned" for p in rec["prompts"]):
+        faults = cs.refused_key_faults(rec["after_close_rows"] + rec["final_screen"], rec["verdict"],
+                                       rec["tls_reached_connected"] != 0, EXPECT_ANCHOR[host])
+        run.check(not faults, f"{why}: {host} served another key: refused, then fetched unpinned {faults or ''}")
     run.check(rec["latch_p384_verifier_slot"] == VSLOT_P256,
               f"{why}: the verifier-slot latch reads P256 (${rec['latch_p384_verifier_slot']:02X})")
     run.check(rec["tls_reached_connected"] != 0 or "CONNECTION CLOSED" in " ".join(rec["final_screen"]),
@@ -385,10 +403,10 @@ def checking_shown(rec):
     return "CHECKING CERTIFICATE" in " ".join(rec["after_close_rows"] + rec["final_screen"])
 
 
-def expect_verdict(run, rec, host, *, label):
-    anchor = EXPECT_ANCHOR.get(host)
+def expect_verdict(run, rec, host, *, label, allowed=None):
+    allowed = EXPECT_ANCHOR.get(host) if allowed is None else allowed
     v = rec["verdict"]
-    if anchor is None:
+    if not allowed:
         run.check(v is not None and v["kind"] == "not_checked",
                   f"{label}: {host} issuer is not pinned -> NOT CHECKED prompt (got {rec['verdict_text']!r})")
         return
@@ -399,8 +417,8 @@ def expect_verdict(run, rec, host, *, label):
         print(f"  INCONCLUSIVE  {msg}")
         run.inconclusive.append(msg)
         return
-    run.check(v is not None and v["kind"] == "ok" and v["anchor"] == anchor,
-              f"{label}: CHAIN OK {anchor} (got {rec['verdict_text']!r})")
+    run.check(cs.anchor_ok(v, allowed),
+              f"{label}: CHAIN OK {' | '.join(allowed)} (got {rec['verdict_text']!r})")
     run.check(checking_shown(rec), f"{label}: CHECKING CERTIFICATE was printed (a verify ran)")
 
 
@@ -410,10 +428,9 @@ def expect_clock_verdict(run, rec, host, exp):
     print(f"  expected from the date rules: {cm.format_expected(exp)}")
     run.notes["clock_expected"] = cm.format_expected(exp)
     if exp.kind == "ok":
-        anchor = EXPECT_ANCHOR[host]
-        run.check(v is not None and v["kind"] == "ok" and v["anchor"] == anchor
-                  and bool(v.get("clock_not_set")) == bool(exp.suffix),
-                  f"{label}: CHAIN OK {anchor}{exp.suffix} (got {rec['verdict_text']!r})")
+        allowed = EXPECT_ANCHOR[host]
+        run.check(cs.anchor_ok(v, allowed) and bool(v.get("clock_not_set")) == bool(exp.suffix),
+                  f"{label}: CHAIN OK {' | '.join(allowed)}{exp.suffix} (got {rec['verdict_text']!r})")
         run.check(checking_shown(rec), f"{label}: CHECKING CERTIFICATE was printed (a verify ran)")
         run.check(rec["p384_clockf"] == exp.clockf, f"{label}: p384_clockf == {exp.clockf} (got {rec['p384_clockf']})")
     else:
@@ -511,11 +528,22 @@ def sc_key_change_local(run, store, a):
     s.close()
     port = int(os.environ.get("HTTPS_PORT", "4433"))
     work = Path(tempfile.mkdtemp(prefix="chain-local-"))
-    (work / "leaf.pem").write_bytes(leaf_pem(a.host))
+    allowed = None
+    if a.leaf:                      # a saved leaf: its own issuer fixes the anchor
+        from cryptography import x509
+        from cryptography.x509.oid import NameOID
+        pem = Path(a.leaf).read_bytes()
+        cn = x509.load_pem_x509_certificate(pem).issuer.get_attributes_for_oid(NameOID.COMMON_NAME)[0].value
+        allowed = tuple(filter(None, [cs.ANCHOR_BY_ISSUER_CN.get(cn)]))
+        source = f"{Path(a.leaf).name}, issuer {cn}"
+    else:
+        pem = leaf_pem(a.host)
+        source = issuer_of(a.host)
+    (work / "leaf.pem").write_bytes(pem)
     key = ec.generate_private_key(ec.SECP256R1())
     (work / "throwaway.key").write_bytes(key.private_bytes(
         serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))
-    print(f"  listener {ip}:{port} presents {a.host}'s real leaf ({issuer_of(a.host)})")
+    print(f"  listener {ip}:{port} presents {a.host}'s real leaf ({source})")
     fake = hashlib.sha256(b"the key the store remembers").digest()
     seed_record(store, ip, fake)
     patience = float(os.environ.get("LISTENER_PATIENCE", str(150 * SCALE + 300)))
@@ -546,7 +574,7 @@ def sc_key_change_local(run, store, a):
     run.check(rec["tls_hostname_patched"], f"the name was patched to {a.host} after TCP CONNECTED")
     run.check(rec["listener"]["client_hello_seen"], "the client sent its ClientHello to the listener")
     run.check(not run.r8("tls_reached_connected"), "the handshake was refused at the pin check (never completed)")
-    expect_verdict(run, rec, a.host, label="key change (local)")
+    expect_verdict(run, rec, a.host, label="key change (local)", allowed=allowed)
     # the client was refused before any request: nothing to follow up on this listener
 
 
@@ -772,6 +800,7 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("scenario", choices=SCENARIOS)
     ap.add_argument("--host", default=os.environ.get("TARGET_HOST", "lwn.net"))
+    ap.add_argument("--leaf", help="key-change-local only: present this PEM leaf instead of --host's current one")
     ap.add_argument("--path", default=os.environ.get("TARGET_PATH", "/"))
     ap.add_argument("--answer", choices=("y", "n"), default=None)
     ap.add_argument("--unpinned", choices=("y", "n"), default="n",
@@ -784,6 +813,9 @@ def main() -> int:
         a.clock_mode = cm.parse_clock_arg(a.clock)
     except cm.ClockError as exc:
         print(f"[fatal] {exc}", file=sys.stderr)
+        return 2
+    if a.leaf and a.scenario != "key-change-local":
+        print("[fatal] --leaf is for key-change-local only", file=sys.stderr)
         return 2
     if a.answer is None:
         a.answer = "n" if a.scenario == "first-use" else "y"

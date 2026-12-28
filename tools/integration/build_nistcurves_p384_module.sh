@@ -6,10 +6,9 @@
 #   build_nistcurves_p384_module.sh <c64-https.map> <outdir>
 #
 # The module is swapped over the P-256 verifier's slot after a TLS session,
-# so its code is linked AT the slot: the address and length of
-# LIB_NISTCURVES_P256_CODE in the PRG's own link map, read here, never
-# hardcoded (it floats per product). cfg/p384-module.cfg places the
-# rest. A module that does not fit the slot is an ld65 area overflow, and the
+# so its code is linked AT the slot: the start of LIB_NISTCURVES_P256_CODE in
+# the PRG's own link map (it floats per product) and the length
+# tools/p384_slot.py gives it. cfg/p384-module.cfg places the rest. A module that does not fit the slot is an ld65 area overflow, and the
 # script fails without emitting images.
 #
 # Built like build_nistcurves_p256.sh builds the resident archive (member names
@@ -47,17 +46,13 @@ mkdir -p "$OUT"
 OUT="$(cd "$OUT" && pwd)"
 LIB_BUILD="$OUT/nc-build"   # private: the resident archive's build dir is not touched
 
-# --- the slot, from the PRG's own map --------------------------------------
-# Segment-list line: NAME START END SIZE ALIGN (hex). Module-list lines carry
-# "Offs=" and are skipped by the 6-hex-digit test on field 2.
-read -r SLOT_HEX SIZE_HEX < <(awk '
-    $1=="LIB_NISTCURVES_P256_CODE" && $2 ~ /^[0-9A-Fa-f]{6}$/ && $4 ~ /^[0-9A-Fa-f]{6}$/ {
-        print $2, $4; found++ }
-    END { if (found != 1) exit 1 }' "$MAP") \
-    || { echo "ERROR: $MAP has no single LIB_NISTCURVES_P256_CODE segment line" >&2; exit 1; }
-SLOT_START=$((16#$SLOT_HEX)); SLOT_SIZE=$((16#$SIZE_HEX))
-[ "$SLOT_SIZE" -gt 0 ] || { echo "ERROR: empty slot in $MAP" >&2; exit 1; }
-printf '[p384-module] slot = $%04X, %d bytes (LIB_NISTCURVES_P256_CODE in %s)\n' "$SLOT_START" "$SLOT_SIZE" "$MAP"
+# --- the slot, from the PRG's own map and the reserve --------------------------
+# tools/p384_slot.py: from LIB_NISTCURVES_P256_CODE's start, for max(its size,
+# P384_SLOT_MIN) bytes; it refuses anything else linked inside that extent.
+EXTENT="$(python3 "$PROJECT_ROOT/tools/p384_slot.py" extent "$MAP")" || exit 1
+read -r SLOT_START CODE_SIZE SLOT_SIZE <<< "$EXTENT"
+printf '[p384-module] slot = $%04X, %d bytes (LIB_NISTCURVES_P256_CODE %d B, reserved tail %d B)\n' \
+    "$SLOT_START" "$SLOT_SIZE" "$CODE_SIZE" "$((SLOT_SIZE - CODE_SIZE))"
 
 # --- which products may swap -------------------------------------------------
 # The module's BSS lives at $B100-$BA92 and its tables at $A000-$A1FF. Those
@@ -79,8 +74,8 @@ fi
 # --- preflight: the pinned library, same probes as the P-256 wrapper --------
 fail() { echo "ERROR: $*" >&2; exit 1; }
 [ -f "$LIB_SRC/zp_config.s" ] || fail "libs/nistcurves is not checked out (git submodule update --init --recursive)"
-grep -qE '^LIB_NISTCURVES_VERSION_MINOR[[:space:]]*=[[:space:]]*17[[:space:]]*$' "$LIB_SRC/lib_version.s" \
-    || fail "libs/nistcurves is not v0.17.x"
+grep -qE '^LIB_NISTCURVES_VERSION_MINOR[[:space:]]*=[[:space:]]*18[[:space:]]*$' "$LIB_SRC/lib_version.s" \
+    || fail "libs/nistcurves is not v0.18.x"
 grep -q 'CONTRACT_ZP_DEFINES' "$LIB_DIR/Makefile" || fail "libs/nistcurves Makefile does not honour CONTRACT_ZP_DEFINES"
 grep -q 'LIB_NISTCURVES_SHARED_SQTAB_BASE' "$LIB_SRC/mul_8x8.s" || fail "mul_8x8.s exports no LIB_NISTCURVES_SHARED_SQTAB_BASE"
 
@@ -139,7 +134,11 @@ if ! "$LD65" -C "$CFG" -D SLOT_START="$SLOT_START" -D SLOT_SIZE="$SLOT_SIZE" \
         -o "$OUT/p384-module" -m "$OUT/p384-module.map" -Ln "$OUT/p384-module.lbl" \
         "$OUT/p384-module-stub.o" "$ARCHIVE" 2> "$OUT/ld65.err"; then
     cat "$OUT/ld65.err" >&2
-    fail "P-384 module does not link at \$$(printf '%04X' "$SLOT_START") (slot $SLOT_SIZE bytes)"
+    AT="\$$(printf '%04X' "$SLOT_START")"
+    if grep -q "overflows memory area 'SLOT'" "$OUT/ld65.err"; then
+        fail "P-384 module does not fit the slot at $AT ($SLOT_SIZE bytes: LIB_NISTCURVES_P256_CODE $CODE_SIZE B, reserve P384_SLOT_MIN in tools/p384_slot.py)"
+    fi
+    fail "P-384 module does not link at $AT (see ld65 above)"
 fi
 cat "$OUT/ld65.err" >&2 || true
 [ -s "$OUT/p384-module.slot" ] && [ -s "$OUT/p384-module.ring" ] || fail "ld65 wrote no module images"

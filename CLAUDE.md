@@ -57,13 +57,12 @@ Fresh clone (ip65 backend; UCI needs none of the ip65 steps):
   - To test blob provenance, **flip a byte** — never move the blob aside.
     `make` regenerates it deterministically, reproducing the baseline hash,
     which reads exactly like a live trap. That false positive has been hit.
-  - **`libs/nistcurves` must be v0.17.x** — the wrapper's source probe
+  - **`libs/nistcurves` must be v0.18.x** — the wrapper's source probe
     refuses any other minor and `src/lib_contract_asserts.s` pins ABI 6.
     What the floor carries (`CONTRACT_ZP_DEFINES`,
     knob-staleness guard, the §8.2 REU DMA settle, the #148 comb
     fail-closed fix, the §6.1 `zp_aliases*.o` split the wrapper's
-    bare-export guard is written against, and v0.15.0's fp_sqr scratch,
-    which the KATs were taken against — full list in the
+    bare-export guard is written against, and v0.15.0's fp_sqr scratch — full list in the
     `CONTRACT_DEFINES` block of `tools/integration/build_nistcurves_p256.sh`).
     A stale checkout is caught in ~0.05 s by a source probe in that same
     script (#124); `tools/check_upstream_pins.py --worktree` reports
@@ -141,7 +140,9 @@ SHA-256s (`p384_vf_table`, `src/p384/verifiers.s`, in `TRUST_HOOK_CODE`, never i
 floats. Pass 1 uses a same-size placeholder under `build/p384/pass1/` (deleted on success; never the final PRG
 name); the final PRG is the only `build/c64-https.prg` and it is removed if any check fails. Writes
 `build/p384/VERIFIERS-<ONCHIP|COMB>-<VERIFIERS_VERSION>.BIN` = ring | anchor extent | P-256 pristine slot (onchip) | P-384 slot
-image (the PRG's `p384_vf_table` has four records: ring, P-256, P-384, extent); `make verifiers` re-checks it. `VERIFIERS_VERSION` (default 0.7.1, in the flags stamp) is the only build-side
+image (the PRG's `p384_vf_table` has four records: ring, P-256, P-384, extent). The slot is
+`LIB_NISTCURVES_P256_CODE`'s start, max(its size, `P384_SLOT_MIN` in `tools/p384_slot.py`) bytes: any tail is
+$00 fill, part of the P-256 image and hash, and nothing may be linked there (the build checks; `measure_margins.py` counts it used); `make verifiers` re-checks it. `VERIFIERS_VERSION` (default 0.7.1, in the flags stamp) is the only build-side
 version string; bump it together with `VERSION`/`VER` in the P-384 driver and verifier suites. The ring's build date is `P384_BUILD_DATE=YYYYMMDD`, else HEAD's commit date (needs git; outside a checkout the build fails loudly and says to set it). The effective date rides `build/flags.stamp` on these two products only: a new date relinks without `make clean`.
 `p384_verifier_slot` (`src/p384_chain.s`, initialised data: a reloaded PRG is P256; boot and `Q` never reset it) is
 what the slot holds; anything but P256 makes `ecdsa_verify` return C=1 without entering the slot, `do_https_get`
@@ -163,7 +164,7 @@ while the slot is not P256 must stay outside the slot, `$A000-$BFFF` and `$D000+
 DOS stand-ins `tools/p384_driver_test/dosstub.s` (driver) and `policystub.s` (policy: also serves/captures the store files; its `dos_info` is a stub). Both suites build with a fixed ring date (`P384_BUILD_DATE=20260101`; a reused build with another exits 2). `P384_DRIVER_NO_FULL=1` skips the ~75 min-emulated real verifies),
 `tools/mutate_p384_driver.py` (mutants, onchip; a run past the suite bound is HUNG, a call the suite's watchdog names is a kill unless a lost VICE connection is in the output).
 `make p384-module` (uci onchip/comb only; the same steps, re-run against the final PRG) links the P-384 verifier
-at the PRG's `LIB_NISTCURVES_P256_CODE` slot into `build/p384/` (slot image, ring image,
+at the PRG's slot into `build/p384/` (slot image, ring image,
 pristine slot, JSON); `tools/test_p384_module.py` swaps it in under VICE and checks both curves.
 `make p384-ring` (needs p384-module) adds chain-check phase A, `src/ring/`: strict DER walk,
 SPKI binding to `tp_got`, anchors, dates, SHA-384, signature parse, behind the module bytes at `$C000` (`build/p384/p384-ring.json`).
@@ -185,12 +186,15 @@ Variables:
     `tools/check_m3_client.py`, `tools/mutate_m3_client.py` (standalone,
     need an m3 build); hardware: `rig_https_banner.py`, `rig_https_m3.py`.
   - `USE_NISTCURVES_ONCHIP=1` — libs/nistcurves FP_ONCHIP_MUL profile: no
-    REU row-fetch DMA, wins above ~18-22 MHz. Keeps the **base**
+    REU row-fetch DMA (beat the REU profile above ~18-22 MHz at
+    `libs/nistcurves` v0.6.0; not re-measured since). Keeps the **base**
     `cfg/c64-https-$(BACKEND).cfg` — it only adds a `-D` and swaps the
     archive.
   - `USE_NISTCURVES_ONCHIP_COMB=1` — implies ONCHIP; Lim-Lee comb + boot
-    precompute into REU bank 2 (**needs an REU**; ~45 s boot at 48 MHz,
-    ~36 min at 1 MHz — rigs need `C64_INIT_WAIT`). Fastest above ~5-7 MHz.
+    precompute into REU bank 2 (**needs an REU**; boot precompute 33.5 s at
+    48 MHz, v0.18.0; ~36 min at 1 MHz at an older pin — rigs need
+    `C64_INIT_WAIT`). Its gain over onchip at 48 MHz is now small, see
+    "ECDSA P-256 verify wall-clock".
     This is the **only** flag that retargets `$(CFG)`, to
     `cfg/c64-https-$(BACKEND)-onchip-cold.cfg` (the cold-code bank,
     `src/net/uci/cold_bank.s`; `COLD_BANK=0` = `-onchip.cfg`, resident,
@@ -292,10 +296,11 @@ fixed buffers in crypto BSS.
                         (v0.1.1), not linked: exactly one `sha2.a(sha256.o)`
                         in the map. Scrub: `LIB_SHA2_SHA256_BSS` +
                         `tls_transcript_ctx` spans.
-  ECDSA P-256           sibling `libs/nistcurves@v0.17.0`:
+  ECDSA P-256           sibling `libs/nistcurves@v0.18.0`:
                         `ecdsa_verify_256`, `ec_scalar_mul_var` (plus the
                         `ec_base_x`, `ec_gx256` data — that is the whole
-                        surface we import). Dispatcher:
+                        surface we import; all but the first serve only the
+                        dead `ec_scalar_mul` shim). Dispatcher:
                         `src/crypto/ecdsa_verify.s`. Archive built by
                         `tools/integration/build_nistcurves_p256.sh`.
 
@@ -309,7 +314,7 @@ fixed buffers in crypto BSS.
     fixed `reu_fetch_mul_row` to take the row index in A, v0.16.0 removed
     the bare `sqtab_lo/hi` exports, v0.17.0 moved SHA-384 out to c64-sha2 —
     and NONE reaches our call surface (every PRG was byte-identical across
-    v0.15.0 → v0.17.0). The counter moving is the gate telling you to
+    v0.15.0 → v0.17.0; v0.18.0 keeps 6 and changes P-256 code). The counter moving is the gate telling you to
     check, not a break. Onchip builds also assert `sqtab_lo` against the
     archive's `LIB_NISTCURVES_SHARED_SQTAB_BASE`.
   - v0.13.0 (upstream #148, reported from here) made the Lim-Lee comb
@@ -664,8 +669,8 @@ never exercised:
   - Cloudflare is out of scope: ignores MFL and enforces a ~15 s deadline.
   - A failed handshake prints `TLS HANDSHAKE FAILED`, plus `SERVER CLOSED
     CONNECTION` when `net_tcp_state` is CLOSED (the peer closed the connection).
-    browserleaks.com closes a handshake at 45 s, so uci-onchip needs 64 MHz
-    or comb for it. Deadlines and provenance: engineering-notes.
+    browserleaks.com closes a handshake at 45 s; at older pins uci-onchip
+    needed 64 MHz or comb for it (not re-tried on uci-onchip at v0.18.0). Deadlines and provenance: engineering-notes.
 
 PQ_HYBRID (P5): X25519MLKEM768 handshakes complete on the U64E against a local
 OpenSSL 3.6.5 `s_server`, onchip and comb images. Live at release (2026-10-18):
@@ -814,34 +819,53 @@ sweep tables in engineering-notes.
 
 ### ECDSA P-256 verify wall-clock
 
-Model: `T(f) = D + C/f`. The REU profile has a ~42-56 s floor (row-fetch
-DMA anchored to the ~1 MHz bus, ~16 KB per `fp_mul`); onchip has none but
-~1.9x the CPU work; comb halves the CPU work again but needs REU bank 2
-and a boot precompute. **Read the pin, not the commit** — almost every
-figure was taken at `libs/nistcurves` v0.6.0; the pin is v0.17.0 and the
-only re-measured points are 48 MHz UCI REU (80.8 → 82.1 → 82.4 s, n=1; the
-+1.6% is v0.7.0's public-key validation, worth paying) and comb.
+Model: `T(f) = D + C/f`. The REU profile has a row-fetch DMA floor anchored
+to the ~1 MHz bus (~16 KB per `fp_mul`; ~42-56 s at v0.6.0); onchip and comb
+have none, and comb needs REU bank 2 and a boot precompute.
 
-  verify only (RFC 6979 vector)     16 MHz   48 MHz   64 MHz   crossover vs REU
-  REU (U64E)                         81.6     59.2     n/a      —
-  onchip, v0.6.0, unblanked (U64E)   87.6     30.5     n/a      ~18 MHz (C64U ~22)
-  comb, current pin, blanked (U64E)  47.0     16.4    ~12.8*    ~5 MHz (C64U ~7)
-  * extrapolated; C64U comb @64 measured 12.4 s at v0.6.0
+At the pin (`libs/nistcurves` v0.18.0), U64E, fw 3.15a bench image
+(b0aef6add, core 1.51), 2026-12-28, means in seconds, v0.17.0 -> v0.18.0:
 
-  handshake + GET, local listener   1 MHz    48 MHz   64 MHz
-  U64E REU                          1157.7   80.8     n/a
-  U64E onchip                       2120.7   45.5     n/a
-  C64U onchip (post-#74)            —        44.6     33.7
-  C64U comb (v0.6.0)                —        38.4     31.0
+  | measure (n)                              | onchip          | comb           |
+  |---|---|---|
+  | verify only, 48 MHz (3)                  | 27.60 -> 11.63  | 15.50 -> 10.87 |
+  | verify only, 16 MHz (3)                  | 81.52 -> 34.07  | 45.46 -> 31.76 |
+  | handshake + GET, local listener, 48 (3)  | 49.30 -> 34.37  | 38.83 -> 33.67 |
+  | P-384 chain check, wikipedia, 48 (2 / 3) | 97.74 -> 47.24  | 92.55 -> 42.09 |
+  | boot precompute, 48 MHz (2)              | —               | 42.22 -> 33.52 |
 
-  ip65 + onchip, no REU, VICE honest 1 MHz: **2,159.7 s (36.0 min)**,
-  verify stretch 1,416.7 s (+1.4% vs the model), X25519 ~326 s each —
-  measured on the retired in-tree X25519. The sibling that replaced it
-  (#245) is slower: `bench_x25519.py` 366 s vs 242 s in-tree onchip.
+Verify = shipped images, RFC 6979 vector, screen blanked. The handshake rows
+are `HTTPS_SNI` test images and the chain rows `TRUST_STORE_DIR` test images,
+not the shipped ones. Onchip handshake + GET at 1 MHz: 1,603.3 s (n=1,
+v0.18.0 only).
 
-Best verify today: **16.4 s @ 48 MHz on the U64E (comb)**, 1.73x faster
-than *blanked* onchip at that clock (28.4 s, n=3 — README's figure; the
-table's 30.5 s is unblanked, at v0.6.0). The U64E's REU DMA is 10-13% slower than the
+**What comb buys at 48 MHz now**: verify 1.07x faster than onchip (also at
+16 MHz), handshake + GET 1.02x, chain check 1.12x. It costs an REU and the
+33.5 s precompute at every boot (35.3 s from SYS to the menu).
+
+Not re-measured at v0.18.0; each row is at the pin it names, and none of them
+is current. No crossover clock has been re-measured: at the pin only 16 and
+48 MHz were timed (comb faster at both).
+
+  | verify only, older pins            | 16 MHz | 48 MHz | 64 MHz |
+  |---|---|---|---|
+  | REU profile (U64E), v0.6.0         | 81.6   | 59.2   | n/a    |
+  | C64U comb, v0.6.0                  | —      | —      | 12.4   |
+
+  | handshake + GET, older pins   | 1 MHz  | 48 MHz | 64 MHz |
+  |---|---|---|---|
+  | U64E REU, v0.6.0              | 1157.7 | 80.8   | n/a    |
+  | C64U onchip (post-#74)        | —      | 44.6   | 33.7   |
+  | C64U comb, v0.6.0             | —      | 38.4   | 31.0   |
+
+  The 48 MHz REU handshake was carried to 82.1 s (v0.9.1) and 82.4 s
+  (v0.10.1), n=1; the +1.6% from v0.6.0 is v0.7.0's public-key validation.
+  ip65 + onchip, no REU, VICE honest 1 MHz, older pin: **2,159.7 s
+  (36.0 min)**, verify stretch 1,416.7 s, X25519 ~326 s each, measured on the
+  retired in-tree X25519. The sibling that replaced it (#245) is slower:
+  `bench_x25519.py` 366 s vs 242 s in-tree onchip.
+
+The U64E's REU DMA is 10-13% slower than the
 C64U's; the CPU path is at parity. `tools/uci/bench_ecdsa_u64e.py` is the
 protocol; n=1 rows bracket, n>=3 rows measure; 2-point fits are
 ill-conditioned. A "+12% comb gap" between devices recorded earlier closed
@@ -988,12 +1012,14 @@ between each, matrix in `tools/package/_common.sh`:
 
   c64-https-ip65-onchip.prg   stock C64 + RR-Net, no REU, no turbo
   c64-https-uci-onchip.prg    turbo, no REU                          (TRUST_STORE=1 PQ_HYBRID=1)
-  c64-https-uci-comb.prg      turbo + REU, fastest (needs bank 2 + boot precompute; TRUST_STORE=1 PQ_HYBRID=1)
+  c64-https-uci-comb.prg      turbo + REU (needs bank 2 + boot precompute; TRUST_STORE=1 PQ_HYBRID=1)
 
 Since v0.6.0 both UCI products are `PQ_HYBRID=1`; no classic UCI image ships
 any more (build one by omitting `PQ_HYBRID=1`). `ip65-onchip` stays classic.
 
-REU-profile images were retired (curation: still fastest below ~18 MHz,
+REU-profile images were retired (curation; they were fastest below ~18 MHz at
+v0.6.0, not re-measured, and onchip at 16 MHz now verifies in 34.1 s against
+that profile's old 81.6 s;
 one line in `PACKAGE_VARIANTS` to restore). **That line is a
 security-relevant decision, not just a curation one.** Measured
 `LIB_NISTCURVES_REU_BANKS_USED`: `$0000` for both shipped onchip products,
