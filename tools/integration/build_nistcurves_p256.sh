@@ -251,10 +251,11 @@ grep -q 'CONTRACT_ZP_DEFINES' "$LIB_DIR/Makefile" \
   route for consumer ZP-slot overrides arrived in libs/nistcurves v0.10.0.
   Without it the -D flags below are silently discarded."
 
-# Pin markers. v0.15.0 gave fp_sqr its own scratch (fp_diag_lo/hi); an older
-# checkout links fine and differs exactly there, around the poly_prod
-# rendezvous that only the KAT guards. Two independent features, so one renamed upstream file
-# does not hide the other. The third probe names the pin itself, so a
+# Pin markers. An older checkout can still link. It differs from the pin in
+# fp_sqr's scratch (own fp_diag_lo/hi since v0.15.0, around the poly_prod
+# rendezvous that only the KAT guards) and, before v0.18.0, also in the
+# squaring, the P-256 reduction and the no-comb verify. Two independent
+# features, so one renamed upstream file does not hide the other. The third probe names the pin itself, so a
 # v0.16.0 checkout gets the "update the submodule" remedy here and not the
 # ABI assert's "bump the expected value".
 grep -qE '^LIB_NISTCURVES_VERSION_MINOR[[:space:]]*=[[:space:]]*18[[:space:]]*$' "$LIB_SRC/lib_version.s" || lib_preflight_fail \

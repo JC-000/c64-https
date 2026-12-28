@@ -28,9 +28,10 @@ COLD_E_TB_CHECK = 6             ; trust_bundle            (COLD_G_UI, TRUST_BUND
 
 ; Where the images live in the REU: bank 2 from $A000, laid out as the PRG
 ; carries them at COLD_IMAGE. Bank 2 $0000-$3FFF is comb's P-256 Lim-Lee
-; table and $4000-$9F9F the library's P-384 one (libs/nistcurves API.md's
-; REU map, "$9FA0-$FFFF safe for consumer use"; c64-https retired P-384 and
-; never builds it, but the library still declares it, so it is avoided).
+; table and $4000-$9FFF the library's P-384 one (256 x 96 B, free from $A000;
+; libs/nistcurves API.md at this pin says $9F9F, one entry short; c64-https
+; retired P-384 and never builds that table, but the library still declares
+; it, so it is avoided).
 ; cold_bank.s asserts at link time that the images miss
 ; the LINKED library's tables (its exported bank/offset symbols) and stay
 ; below the HTTP body sink's banks.

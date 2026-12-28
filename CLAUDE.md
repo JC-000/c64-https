@@ -186,12 +186,15 @@ Variables:
     `tools/check_m3_client.py`, `tools/mutate_m3_client.py` (standalone,
     need an m3 build); hardware: `rig_https_banner.py`, `rig_https_m3.py`.
   - `USE_NISTCURVES_ONCHIP=1` — libs/nistcurves FP_ONCHIP_MUL profile: no
-    REU row-fetch DMA, wins above ~18-22 MHz. Keeps the **base**
+    REU row-fetch DMA (beat the REU profile above ~18-22 MHz at
+    `libs/nistcurves` v0.6.0; not re-measured since). Keeps the **base**
     `cfg/c64-https-$(BACKEND).cfg` — it only adds a `-D` and swaps the
     archive.
   - `USE_NISTCURVES_ONCHIP_COMB=1` — implies ONCHIP; Lim-Lee comb + boot
-    precompute into REU bank 2 (**needs an REU**; ~45 s boot at 48 MHz,
-    ~36 min at 1 MHz — rigs need `C64_INIT_WAIT`). Fastest above ~5-7 MHz.
+    precompute into REU bank 2 (**needs an REU**; boot precompute 33.5 s at
+    48 MHz, v0.18.0; ~36 min at 1 MHz at an older pin — rigs need
+    `C64_INIT_WAIT`). Its gain over onchip at 48 MHz is now small, see
+    "ECDSA P-256 verify wall-clock".
     This is the **only** flag that retargets `$(CFG)`, to
     `cfg/c64-https-$(BACKEND)-onchip-cold.cfg` (the cold-code bank,
     `src/net/uci/cold_bank.s`; `COLD_BANK=0` = `-onchip.cfg`, resident,
@@ -666,8 +669,8 @@ never exercised:
   - Cloudflare is out of scope: ignores MFL and enforces a ~15 s deadline.
   - A failed handshake prints `TLS HANDSHAKE FAILED`, plus `SERVER CLOSED
     CONNECTION` when `net_tcp_state` is CLOSED (the peer closed the connection).
-    browserleaks.com closes a handshake at 45 s, so uci-onchip needs 64 MHz
-    or comb for it. Deadlines and provenance: engineering-notes.
+    browserleaks.com closes a handshake at 45 s; at older pins uci-onchip
+    needed 64 MHz or comb for it (not re-tried on uci-onchip at v0.18.0). Deadlines and provenance: engineering-notes.
 
 PQ_HYBRID (P5): X25519MLKEM768 handshakes complete on the U64E against a local
 OpenSSL 3.6.5 `s_server`, onchip and comb images. Live at release (2026-10-18):
@@ -816,35 +819,53 @@ sweep tables in engineering-notes.
 
 ### ECDSA P-256 verify wall-clock
 
-Model: `T(f) = D + C/f`. The REU profile has a ~42-56 s floor (row-fetch
-DMA anchored to the ~1 MHz bus, ~16 KB per `fp_mul`); onchip has none but
-~1.9x the CPU work; comb halves the CPU work again but needs REU bank 2
-and a boot precompute. **Read the pin, not the commit** — almost every
-figure was taken at `libs/nistcurves` v0.6.0; the pin is v0.18.0 and the
-only re-measured points are 48 MHz UCI REU (80.8 → 82.1 → 82.4 s, n=1; the
-+1.6% is v0.7.0's public-key validation, worth paying) and comb.
+Model: `T(f) = D + C/f`. The REU profile has a row-fetch DMA floor anchored
+to the ~1 MHz bus (~16 KB per `fp_mul`; ~42-56 s at v0.6.0); onchip and comb
+have none, and comb needs REU bank 2 and a boot precompute.
 
-  verify only (RFC 6979 vector)     16 MHz   48 MHz   64 MHz   crossover vs REU
-  REU (U64E)                         81.6     59.2     n/a      —
-  onchip, v0.6.0, unblanked (U64E)   87.6     30.5     n/a      ~18 MHz (C64U ~22)
-  comb, v0.11 pin, blanked (U64E)    47.0     16.4    ~12.8*    ~5 MHz (C64U ~7)
-  * extrapolated; C64U comb @64 measured 12.4 s at v0.6.0
+At the pin (`libs/nistcurves` v0.18.0), U64E, fw 3.15a bench image
+(b0aef6add, core 1.51), 2026-12-28, means in seconds, v0.17.0 -> v0.18.0:
 
-  handshake + GET, local listener   1 MHz    48 MHz   64 MHz
-  U64E REU                          1157.7   80.8     n/a
-  U64E onchip                       2120.7   45.5     n/a
-  C64U onchip (post-#74)            —        44.6     33.7
-  C64U comb (v0.6.0)                —        38.4     31.0
+  | measure (n)                              | onchip          | comb           |
+  |---|---|---|
+  | verify only, 48 MHz (3)                  | 27.60 -> 11.63  | 15.50 -> 10.87 |
+  | verify only, 16 MHz (3)                  | 81.52 -> 34.07  | 45.46 -> 31.76 |
+  | handshake + GET, local listener, 48 (3)  | 49.30 -> 34.37  | 38.83 -> 33.67 |
+  | P-384 chain check, wikipedia, 48 (2 / 3) | 97.74 -> 47.24  | 92.55 -> 42.09 |
+  | boot precompute, 48 MHz (2)              | —               | 42.22 -> 33.52 |
 
-  ip65 + onchip, no REU, VICE honest 1 MHz: **2,159.7 s (36.0 min)**,
-  verify stretch 1,416.7 s (+1.4% vs the model), X25519 ~326 s each —
-  measured on the retired in-tree X25519. The sibling that replaced it
-  (#245) is slower: `bench_x25519.py` 366 s vs 242 s in-tree onchip.
+Verify = shipped images, RFC 6979 vector, screen blanked. The handshake rows
+are `HTTPS_SNI` test images and the chain rows `TRUST_STORE_DIR` test images,
+not the shipped ones. Onchip handshake + GET at 1 MHz: 1,603.3 s (n=1,
+v0.18.0 only).
 
-Best measured verify: **16.4 s @ 48 MHz on the U64E (comb, v0.11 pin)**,
-1.73x faster than *blanked* onchip then (28.4 s, n=3 — README's figure; the
-table's 30.5 s is unblanked, at v0.6.0). Nothing has been timed at v0.18.0:
-do not quote the ratio or the crossovers as current without a hardware run. The U64E's REU DMA is 10-13% slower than the
+**What comb buys at 48 MHz now**: verify 1.07x faster than onchip (also at
+16 MHz), handshake + GET 1.02x, chain check 1.12x. It costs an REU and the
+33.5 s precompute at every boot (35.3 s from SYS to the menu).
+
+Not re-measured at v0.18.0; each row is at the pin it names, and none of them
+is current. No crossover clock has been re-measured: at the pin only 16 and
+48 MHz were timed (comb faster at both).
+
+  | verify only, older pins            | 16 MHz | 48 MHz | 64 MHz |
+  |---|---|---|---|
+  | REU profile (U64E), v0.6.0         | 81.6   | 59.2   | n/a    |
+  | C64U comb, v0.6.0                  | —      | —      | 12.4   |
+
+  | handshake + GET, older pins   | 1 MHz  | 48 MHz | 64 MHz |
+  |---|---|---|---|
+  | U64E REU, v0.6.0              | 1157.7 | 80.8   | n/a    |
+  | C64U onchip (post-#74)        | —      | 44.6   | 33.7   |
+  | C64U comb, v0.6.0             | —      | 38.4   | 31.0   |
+
+  The 48 MHz REU handshake was carried to 82.1 s (v0.9.1) and 82.4 s
+  (v0.10.1), n=1; the +1.6% from v0.6.0 is v0.7.0's public-key validation.
+  ip65 + onchip, no REU, VICE honest 1 MHz, older pin: **2,159.7 s
+  (36.0 min)**, verify stretch 1,416.7 s, X25519 ~326 s each, measured on the
+  retired in-tree X25519. The sibling that replaced it (#245) is slower:
+  `bench_x25519.py` 366 s vs 242 s in-tree onchip.
+
+The U64E's REU DMA is 10-13% slower than the
 C64U's; the CPU path is at parity. `tools/uci/bench_ecdsa_u64e.py` is the
 protocol; n=1 rows bracket, n>=3 rows measure; 2-point fits are
 ill-conditioned. A "+12% comb gap" between devices recorded earlier closed
@@ -991,12 +1012,14 @@ between each, matrix in `tools/package/_common.sh`:
 
   c64-https-ip65-onchip.prg   stock C64 + RR-Net, no REU, no turbo
   c64-https-uci-onchip.prg    turbo, no REU                          (TRUST_STORE=1 PQ_HYBRID=1)
-  c64-https-uci-comb.prg      turbo + REU, fastest (needs bank 2 + boot precompute; TRUST_STORE=1 PQ_HYBRID=1)
+  c64-https-uci-comb.prg      turbo + REU (needs bank 2 + boot precompute; TRUST_STORE=1 PQ_HYBRID=1)
 
 Since v0.6.0 both UCI products are `PQ_HYBRID=1`; no classic UCI image ships
 any more (build one by omitting `PQ_HYBRID=1`). `ip65-onchip` stays classic.
 
-REU-profile images were retired (curation: still fastest below ~18 MHz,
+REU-profile images were retired (curation; they were fastest below ~18 MHz at
+v0.6.0, not re-measured, and onchip at 16 MHz now verifies in 34.1 s against
+that profile's old 81.6 s;
 one line in `PACKAGE_VARIANTS` to restore). **That line is a
 security-relevant decision, not just a curation one.** Measured
 `LIB_NISTCURVES_REU_BANKS_USED`: `$0000` for both shipped onchip products,
