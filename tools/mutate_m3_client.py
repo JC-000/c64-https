@@ -51,6 +51,24 @@ MUTANTS = [
      "cmp #M3_SWEEP_HANDLES", "cmp #15", ["test_startup_sequence"]),
     ("sweep-0..15", "ER-2/ER-9 CLOSE sweep 0..31", NET,
      "cmp #M3_SWEEP_HANDLES", "cmp #16", ["test_startup_sequence"]),
+    ("sweep-rejected-skipped", "ER-2 a refused sweep CLOSE is retried", NET,
+     "        cmp #M3_EXEC_WEDGED\n        beq @init_fail\n"
+     "        cmp #M3_EXEC_REJECTED\n        beq @sweep_rejected\n"
+     "        bne @sweep_next             ; an ABORTed CLOSE completed (S 1.1)\n"
+     "@sweep_rejected:\n        dec m3_tries\n        bne @sweep_again\n"
+     "        lda #UCI_ERR_CMD_FAILED\n        sta net_last_error\n"
+     "        bne @init_fail              ; always\n",
+     "        cmp #M3_EXEC_WEDGED\n        beq @init_fail\n"
+     "        bne @sweep_next             ; an ABORTed CLOSE completed (S 1.1)\n",
+     ["test_sweep_retries_a_rejected_close",
+      "test_sweep_retries_each_rejected_close",
+      "test_sweep_fails_after_two_rejected_closes"]),
+    ("sweep-tries-not-reset", "ER-2 the sweep's retry budget is per handle", NET,
+     "        lda #0\n        sta m3_sweep\n@sweep:\n"
+     "        lda #2\n        sta m3_tries\n@sweep_again:\n",
+     "        lda #0\n        sta m3_sweep\n        lda #2\n        sta m3_tries\n"
+     "@sweep:\n@sweep_again:\n",
+     ["test_sweep_retries_each_rejected_close"]),
     ("no-presence-check", "ER-2 presence check", NET,
      "        cmp #(UCI_ID_VALUE & $7F)\n        beq @present",
      "        jmp @present", ["test_no_uci_writes_nothing"]),
@@ -358,6 +376,12 @@ MUTANTS = [
      "        jsr m3_abort_wait\n        bcs @x_wedged\n",
      "        lda #$FF\n        ldx #$FF\n"
      "        jsr m3_abort_wait\n        bcs @x_wedged\n",
+     ["test_rejected_push_abort_never_wedges"]),
+    ("rejected-abort-12s", "the refused PUSH's ABORT wait is 45 s", CMD,
+     "        lda #<M3_B_UNKNOWN_PUSH\n        ldx #>M3_B_UNKNOWN_PUSH\n"
+     "        jsr m3_abort_wait\n        bcs @x_wedged",
+     "        lda #<M3_B_POST_ABORT\n        ldx #>M3_B_POST_ABORT\n"
+     "        jsr m3_abort_wait\n        bcs @x_wedged",
      ["test_rejected_push_abort_never_wedges"]),
 ]
 

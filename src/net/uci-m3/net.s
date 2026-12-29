@@ -197,10 +197,15 @@ net_init:
         ; firmware now has 32 connection slots (MEMP_NUM_NETCONN 32; it was
         ; 16 at #997 6271e7e2), and an older 16-slot firmware answers that
         ; same 12 for the rest, so the extra handles are harmless. No
-        ; `03 25` at boot (ER-2, porting item 7).
+        ; `03 25` at boot (ER-2, porting item 7). A refused PUSH never ran
+        ; the CLOSE: it is pushed again for the same handle, twice in all
+        ; (as net_tcp_close); refused twice, net_init fails.
         lda #0
         sta m3_sweep
 @sweep:
+        lda #2
+        sta m3_tries
+@sweep_again:
         lda #M3_CMD_CLOSE
         jsr m3_begin
         bcs @init_fail
@@ -212,7 +217,15 @@ net_init:
         bcc @sweep_reply
         cmp #M3_EXEC_WEDGED
         beq @init_fail
+        cmp #M3_EXEC_REJECTED
+        beq @sweep_rejected
         bne @sweep_next             ; an ABORTed CLOSE completed (S 1.1)
+@sweep_rejected:
+        dec m3_tries
+        bne @sweep_again
+        lda #UCI_ERR_CMD_FAILED
+        sta net_last_error
+        bne @init_fail              ; always
 @sweep_reply:
         jsr m3_finish               ; 00,OK or 12,ERROR ON CLOSE: 9
 @sweep_next:

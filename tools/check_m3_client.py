@@ -83,8 +83,11 @@ ST_IDLE, ST_BUSY, ST_LAST, ST_MORE = 0, 1, 2, 3
 NET_TCP_CLOSED, NET_TCP_CONNECTED = 0x00, 0x01
 NET_TCP_ERROR, NET_TCP_CONNECT_FAIL = 0x02, 0x03
 ERR_NOT_PRESENT, ERR_CONNECT_FAIL, ERR_WAIT_TIMEOUT = 0x81, 0x84, 0x89
+ERR_CMD_FAILED = 0x82
 ERR_OPEN_REFUSED, ERR_CMD_UNKNOWN = 0x8D, 0x8E   # c64-wireguard's, mirrored
 ERR_BAD_READ_HDR, ERR_SHORT_READ, ERR_STREAM_LOST = 0x8B, 0x8F, 0x90
+M3_EXEC_REPLY, M3_EXEC_REJECTED, M3_EXEC_ABORTED, M3_EXEC_WEDGED = 0, 1, 2, 3
+M3_B_TLS = 1200                 # 12 s in 10 ms units (m3.inc)
 
 
 def _code(m, want, what):
@@ -156,6 +159,7 @@ class M3Device:
         self.ctrl_writes = []           # (units, value)
         self.violations = []
         self.pushes_rejected = 0
+        self.pushes_accepted = 0        # only the real _push increments this
         self.accepts = 0
         self.accepts_on_more = 0
         self.aborts = 0
@@ -267,20 +271,21 @@ class M3Device:
             self.abort_pending = True
             self.abort_due = None
         if value & CTRL_PUSH:
-            rejected = self.pushes_rejected
             if self.state != ST_IDLE or self.new_command:
                 self.error_busy = True
                 self.pushes_rejected += 1
             else:
+                accepted = self.pushes_accepted
                 self._push(bytes(self.cmd), now)
-                # A test wrapper can refuse inside _push as well.  Only an
-                # accepted PUSH rewinds the command buffer; a refused one
-                # leaves its bytes for the next command to append to.
-                if self.pushes_rejected == rejected:
+                # A test wrapper can refuse inside _push as well.  Only the
+                # real _push accepts the command and rewinds the buffer; a
+                # refused PUSH leaves its bytes for the next command.
+                if self.pushes_accepted != accepted:
                     self.cmd = bytearray()
 
     # ----------------------------------------------------------------- Nios --
     def _push(self, cmd, now):
+        self.pushes_accepted += 1
         self.state = ST_BUSY
         self.new_command = True
         self.log.append((now, cmd))
@@ -733,6 +738,70 @@ def test_sweep_continues_after_an_aborted_close(prg=None, labels=None):
            "CLOSE's" % m.dev.aborts)
     _check(31 not in m.dev.sessions,
            "the leftover session on handle 31 survived the sweep")
+    m.no_violations()
+
+
+def test_sweep_retries_a_rejected_close(prg=None, labels=None):
+    """ER-2: a refused startup CLOSE never ran: it is pushed again for the
+    same handle, freeing the leftover session; net_init succeeds."""
+    m = Machine(prg, labels)
+    m.dev.sessions[0] = {"rx": [], "claimed": True}
+    _reject_close_handle(m, 0, 1)
+    _check(m.init() is False, "net_init failed after one refused sweep CLOSE "
+           "(net_last_error $%02X)" % m.peek("net_last_error"))
+    _check(m.dev.pushes_rejected == 1, "the handle 0 CLOSE PUSH was not refused")
+    _check(0 not in m.dev.sessions, "the leftover session on handle 0 survived "
+           "a refused-then-retried sweep CLOSE")
+    cmds = m.dev.commands()
+    _check(cmds.count(b"\x03\x09\x00") == 1, "the handle 0 CLOSE reached the "
+           "model %d times, expected once" % cmds.count(b"\x03\x09\x00"))
+    sweep = [bytes([3, 9, h]) for h in range(32)]
+    _check(cmds == sweep + [b"\x03\x23\xff"], "startup commands were %r, "
+           "expected the 0..31 sweep then INFO"
+           % [c.hex() for c in cmds])
+    m.no_violations()
+
+
+def test_sweep_retries_each_rejected_close(prg=None, labels=None):
+    """ER-2: the two-attempt budget is per handle: a refusal at each of two
+    different handles still gets its own retry."""
+    m = Machine(prg, labels)
+    m.dev.sessions[2] = {"rx": [], "claimed": True}
+    m.dev.sessions[9] = {"rx": [], "claimed": True}
+    _reject_close_handle(m, 2, 1)
+    _reject_close_handle(m, 9, 1)
+    _check(m.init() is False, "net_init failed after one refused CLOSE at each "
+           "of two handles (net_last_error $%02X)" % m.peek("net_last_error"))
+    _check(m.dev.pushes_rejected == 2, "%d sweep CLOSE PUSHes were refused, "
+           "expected 2" % m.dev.pushes_rejected)
+    _check(not m.dev.sessions, "leftover sessions survived: %r"
+           % sorted(m.dev.sessions))
+    cmds = m.dev.commands()
+    sweep = [bytes([3, 9, h]) for h in range(32)]
+    _check(cmds == sweep + [b"\x03\x23\xff"], "startup commands were %r, "
+           "expected the 0..31 sweep then INFO"
+           % [c.hex() for c in cmds])
+    m.no_violations()
+
+
+def test_sweep_fails_after_two_rejected_closes(prg=None, labels=None):
+    """ER-2: refused twice at one handle, the CLOSE never ran: net_init fails
+    with $82 and nothing further is sent."""
+    m = Machine(prg, labels)
+    m.dev.sessions[3] = {"rx": [], "claimed": True}
+    _reject_close_handle(m, 3, 2)
+    _check(m.init() is True, "net_init returned C=0 though both CLOSE "
+           "attempts were refused")
+    _check(m.dev.pushes_rejected == 2, "%d handle 3 CLOSE PUSHes were refused, "
+           "expected 2" % m.dev.pushes_rejected)
+    _code(m, ERR_CMD_FAILED, "two refused sweep CLOSEs")
+    _check(3 in m.dev.sessions, "model: the handle 3 session should still be "
+           "open")
+    cmds = m.dev.commands()
+    sweep = [bytes([3, 9, h]) for h in range(3)]
+    _check(cmds == sweep, "commands sent were %r, expected only the CLOSE "
+           "sweep up to handle 2 and nothing after"
+           % [c.hex() for c in cmds])
     m.no_violations()
 
 
@@ -1371,6 +1440,20 @@ def _reject_ops(m, op, times):
     m.dev._push = push
 
 
+def _reject_close_handle(m, handle, times):
+    """Make the FPGA refuse the next `times` PUSHes of CLOSE for `handle`."""
+    real, left = m.dev._push, [times]
+    def push(cmd, now):
+        if cmd == bytes([0x03, 0x09, handle]) and left[0] > 0:
+            left[0] -= 1
+            m.dev.error_busy = True
+            m.dev.pushes_rejected += 1
+            m.dev.state = ST_IDLE
+            return
+        real(cmd, now)
+    m.dev._push = push
+
+
 def test_rejected_push_clears_error_bit(prg=None, labels=None):
     """A refused PUSH latches the ERROR bit; after m3_exec returns it is
     already clear (not only at the next exec's pre-PUSH clear)."""
@@ -1398,6 +1481,11 @@ def test_rejected_push_abort_never_wedges(prg=None, labels=None):
     _check(m.peek("m3_wedged") & 0x80, "m3_wedged is not set after a refused "
            "push whose ABORT never completed")
     _code(m, ERR_WAIT_TIMEOUT, "a refused push whose ABORT never completed")
+    t_abort = m.dev.abort_times[-1]
+    t_ret = m.mem.units()
+    _check(45 * SECOND <= t_ret - t_abort < 47 * SECOND,
+           "the refused PUSH's ABORT wait returned after %.1f s, expected "
+           "ABORT + 45 s" % ((t_ret - t_abort) / SECOND))
     n = (len(m.dev.ctrl_writes), len(m.dev.log), len(m.dev.cmd))
     m.call("net_tcp_close")
     m.call("net_poll")
@@ -1405,6 +1493,38 @@ def test_rejected_push_abort_never_wedges(prg=None, labels=None):
     _check((len(m.dev.ctrl_writes), len(m.dev.log), len(m.dev.cmd)) == n,
            "the client kept writing to a wedged interface (ER-11)")
     m.no_violations()
+
+    # m3_exec itself: A = M3_EXEC_WEDGED (3) with C=1 when the ABORT never
+    # completes...
+    m2 = Machine(prg, labels)
+    _check(m2.init() is False, "net_init failed")
+    _reject_ops(m2, 0x09, 1)
+    m2.dev.abort_never = True
+    _check(m2.call("m3_begin", a=0x09) is False, "m3_begin refused a CLOSE")
+    m2.call("m3_put", a=5)
+    _check(m2.call("m3_exec", a=M3_B_TLS & 0xFF, x=M3_B_TLS >> 8) is True,
+           "m3_exec returned C=0 over a wedged abort")
+    _check(m2.cpu.a == M3_EXEC_WEDGED, "m3_exec returned A=%d over a wedged "
+           "abort, expected M3_EXEC_WEDGED (%d)"
+           % (m2.cpu.a, M3_EXEC_WEDGED))
+    t_abort = m2.dev.abort_times[-1]
+    t_ret = m2.mem.units()
+    _check(45 * SECOND <= t_ret - t_abort < 47 * SECOND,
+           "m3_exec's refused PUSH ABORT wait returned after %.1f s, expected "
+           "ABORT + 45 s" % ((t_ret - t_abort) / SECOND))
+
+    # ...and A = M3_EXEC_REJECTED (1) with C=1 when the ABORT completes.
+    m3 = Machine(prg, labels)
+    _check(m3.init() is False, "net_init failed")
+    _reject_ops(m3, 0x09, 1)
+    _check(m3.call("m3_begin", a=0x09) is False, "m3_begin refused a CLOSE")
+    m3.call("m3_put", a=5)
+    _check(m3.call("m3_exec", a=M3_B_TLS & 0xFF, x=M3_B_TLS >> 8) is True,
+           "m3_exec returned C=0 for a refused PUSH")
+    _check(m3.cpu.a == M3_EXEC_REJECTED, "m3_exec returned A=%d for a refused "
+           "PUSH, expected M3_EXEC_REJECTED (%d)"
+           % (m3.cpu.a, M3_EXEC_REJECTED))
+    _check(not (m3.peek("m3_wedged") & 0x80), "a completed ABORT wedged")
 
 
 def test_rejected_close_bytes_are_not_duplicated(prg=None, labels=None):
@@ -1450,6 +1570,23 @@ def test_abort_resets_command_buffer(prg=None, labels=None):
     now[0] += 1
     dev._advance()                      # service the reset
     _check(dev.cmd == b"", "the ABORT reset did not empty the command buffer")
+
+
+def test_refused_push_without_counter_keeps_bytes(prg=None, labels=None):
+    """A refused PUSH keeps its command bytes even when a test wrapper
+    refuses without touching pushes_rejected or calling the real _push."""
+    now = [0]
+    dev = M3Device(lambda: now[0])
+    dev.write(0xDF1D, 0x03)
+    dev.write(0xDF1D, 0x09)
+    def refuse(cmd, when):
+        dev.error_busy = True
+        dev.state = ST_IDLE
+    dev._push = refuse
+    dev.write(0xDF1C, CTRL_PUSH)
+    _check(dev.cmd == b"\x03\x09", "a refused PUSH dropped its command bytes "
+           "(cmd %r)" % bytes(dev.cmd))
+    _check(dev.pushes_rejected == 0, "the wrapper touched pushes_rejected")
 
 
 def test_rejected_close_is_retried(prg=None, labels=None):
@@ -1915,12 +2052,16 @@ TESTS = (
     test_wedge_halts_the_ui,
     test_sweep_stops_at_a_wedge,
     test_sweep_continues_after_an_aborted_close,
+    test_sweep_retries_a_rejected_close,
+    test_sweep_retries_each_rejected_close,
+    test_sweep_fails_after_two_rejected_closes,
     test_release_is_retried_once,
     test_rejected_close_bytes_are_not_duplicated,
     test_rejected_open_bytes_are_not_prefixed,
     test_rejected_push_clears_error_bit,
     test_rejected_push_abort_never_wedges,
     test_abort_resets_command_buffer,
+    test_refused_push_without_counter_keeps_bytes,
     test_rejected_close_is_retried,
     test_unclosed_handle_stays_owned,
     test_short_open_reply_is_released,
