@@ -542,7 +542,7 @@ tp_bundle_msg:
 ; The policy's resident state: it outlives the cold calls that set and
 ; read it (src/net/uci/trust_policy.s) and the handshake in between.
 .ifdef TRUST_BUNDLE
-.segment "TRUST_POLICY_BSS_RES" ; the bundle's larger state: comb has no NET_CODE for it
+.segment "TRUST_POLICY_BSS_RES" ; the bundle's larger state: its own segment, in CRYPTO_HOT like the rest
 .else
 .segment "TRUST_POLICY_BSS"
 .endif

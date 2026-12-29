@@ -360,8 +360,9 @@ boot_zbss_first:
 
         ; Comb profile (SPEC §8.5): build the P-256 Lim-Lee anchor table
         ; into REU bank 2 $0000-$3FFF. Needs sqtab (built above) + the
-        ; onchip row generator; runs once per boot. ~45 s at 48 MHz
-        ; (U64E, measured via boot_check) and ~34 min at a stock 1 MHz —
+        ; onchip row generator; runs once per boot. 33.5 s at 48 MHz
+        ; (U64E, n=2, libs/nistcurves v0.18.0). At a stock 1 MHz the figure
+        ; is ~34 min with an older library pin, not re-measured at v0.18.0 —
         ; which is why every comb rig needs C64_INIT_WAIT and why the
         ; shipped comb image is turbo-only. This comment used to say
         ; "~seconds at turbo, ~25 s at stock 1 MHz"; the 1 MHz half was
@@ -372,12 +373,12 @@ boot_zbss_first:
         ; The precompute is by far the longest CPU-bound stretch of boot
         ; and prints nothing of its own, so the badline DMA it pays is
         ; pure loss — exactly the shape src/vic.s says to blank. At the
-        ; measured 6.3-6.8% that is a PREDICTED ~3 s of the ~45 s pass at
+        ; measured 6.3-6.8% that is a PREDICTED ~2 s of the ~34 s pass at
         ; 48 MHz. Nobody has measured it on this call site yet; see the
         ; PR for the bench_ecdsa_u64e-style A/B that would confirm it.
         ;
         ; UX: the border is the liveness indicator, not the banner.
-        ; vic_blank clears DEN only, so for the whole 45 s the display
+        ; vic_blank clears DEN only, so for the whole pass the display
         ; area is solid BORDER colour and anything printed first is
         ; invisible — reading a banner in the instant before the screen
         ; dies is not a design, and a press-a-key acknowledgement would
@@ -1651,18 +1652,19 @@ banner_msg_tail:
         .byte $0d, 0
 
 ; Comb profile only: printed immediately before the boot precompute. It is
-; NOT the liveness indicator -- the blank hides it for the whole 45 s and
+; NOT the liveness indicator -- the blank hides it for the whole pass and
 ; the border colour carries that job (see the call site). It is here so the
 ; boot log on screen says what the machine went quiet for, and so a run
 ; captured after the fact (rigs read $0400 over DMA, which the blank does
 ; not affect) explains itself. 30 columns, so it does not wrap. The
 ; duration is the 48 MHz figure because the shipped comb image
-; (c64-https-uci-comb) is turbo-only; a stock 1 MHz machine takes ~34 min
-; and no one-line banner is going to make that look healthy. No `~` -- $7E
-; is not a printable PETSCII character.
+; (c64-https-uci-comb) is turbo-only; a stock 1 MHz machine took ~34 min
+; with an older library pin (not re-measured at v0.18.0), and no one-line
+; banner is going to make that look healthy. No `~` -- $7E is not a printable
+; PETSCII character.
         .ifdef USE_NISTCURVES_COMB
 comb_precompute_msg:
-        .byte "COMB PRECOMPUTE - 45S AT 48MHZ"
+        .byte "COMB PRECOMPUTE - 34S AT 48MHZ"
         .byte $0d, 0
         .endif
 
