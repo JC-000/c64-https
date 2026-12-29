@@ -70,6 +70,8 @@ def sha(b):
 def make(root, args, *extra, check=True, date="20260101"):
     # the private copy has no .git: the ring's build date must be given (date=None: not given)
     env = dict(os.environ)
+    # the suite rewrites tools/p384_slot.py same-size; within one second Python would import stale bytecode
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
     env.pop("P384_BUILD_DATE", None)
     if date:
         env["P384_BUILD_DATE"] = date
