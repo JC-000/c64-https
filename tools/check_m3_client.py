@@ -1537,6 +1537,7 @@ def test_rejected_close_bytes_are_not_duplicated(prg=None, labels=None):
     _check(m.dev.commands()[n:] == [b"\x03\x09\x05"],
            "commands after the refused CLOSE were %r, expected exactly "
            "`03 09 05`" % [c.hex() for c in m.dev.commands()[n:]])
+    m.no_violations()
 
 
 def test_rejected_open_bytes_are_not_prefixed(prg=None, labels=None):
@@ -1553,6 +1554,7 @@ def test_rejected_open_bytes_are_not_prefixed(prg=None, labels=None):
            "commands after the refused OPEN were %r, expected exactly %r"
            % ([c.hex() for c in m.dev.commands()[n:]],
               [c.hex() for c in want]))
+    m.no_violations()
 
 
 def test_abort_resets_command_buffer(prg=None, labels=None):
@@ -1570,6 +1572,21 @@ def test_abort_resets_command_buffer(prg=None, labels=None):
     now[0] += 1
     dev._advance()                      # service the reset
     _check(dev.cmd == b"", "the ABORT reset did not empty the command buffer")
+
+
+def test_model_keeps_bytes_of_any_refused_command(prg=None, labels=None):
+    """The FPGA's own refusal keeps the bytes whatever the command: the
+    model must not special-case one opcode."""
+    for cmd in (b"\x03\x09\x05", b"\x03\x21\xbb\x01", b"\x03\x10\x05\x7d\x03",
+                b"\x03\x11\x05x", b"\x03\x25", b"\x03\x23\xff"):
+        dev = M3Device(lambda: 0)
+        dev.state = ST_BUSY
+        for b in cmd:
+            dev.write(0xDF1D, b)
+        dev.write(0xDF1C, CTRL_PUSH)
+        _check(dev.pushes_rejected == 1, "the PUSH was not refused")
+        _check(dev.cmd == cmd, "a refused PUSH of %s left %s in the buffer"
+               % (cmd.hex(), dev.cmd.hex()))
 
 
 def test_refused_push_without_counter_keeps_bytes(prg=None, labels=None):
@@ -2062,6 +2079,7 @@ TESTS = (
     test_rejected_push_abort_never_wedges,
     test_abort_resets_command_buffer,
     test_refused_push_without_counter_keeps_bytes,
+    test_model_keeps_bytes_of_any_refused_command,
     test_rejected_close_is_retried,
     test_unclosed_handle_stays_owned,
     test_short_open_reply_is_released,
