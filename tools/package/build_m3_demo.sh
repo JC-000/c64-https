@@ -30,7 +30,7 @@
 #   - a second clean build reproduces the PRG byte for byte;
 #   - c1541 reads the PRG back out of the .d64, byte for byte.
 # Any failure exits non-zero and leaves no README, so a half-made demo never
-# looks finished.
+# looks finished: an older README.txt and SHA256SUMS are removed first.
 #
 # It refuses while a value of the measured run (the MEASURED_* block) is
 # UNSET or the figures are not that run's; M3_DEMO_MEASURE=1 builds only the
@@ -43,6 +43,10 @@ set -euo pipefail
 
 PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$PROJECT_ROOT"
+
+# Before any check can refuse: a refused run must not leave an older run's
+# README looking like this one's.
+rm -f dist/m3-demo/README.txt dist/m3-demo/SHA256SUMS
 
 C1541="${C1541:-c1541}"
 OUT="dist/m3-demo"
@@ -72,11 +76,11 @@ PRERELEASE="https://github.com/JC-000/1541ultimate/releases/tag/tls-preview-f3df
 # MEASURED_DATE (the day of the run on the image named here): new provenance
 # cannot carry old figures. M3_DEMO_MEASURE=1 builds the PRG and .d64 alone,
 # which is what the run needs.
-MEASURED_DEVICE="C64 Ultimate"
-MEASURED_CLOCK="48 MHz"
-MEASURED_FAST_CLOCK="64 MHz"
-MEASURED_REU="disabled"
-MEASURED_FW_PR="1095"
+MEASURED_DEVICE="UNSET"
+MEASURED_CLOCK="UNSET"
+MEASURED_FAST_CLOCK="UNSET"
+MEASURED_REU="UNSET"
+MEASURED_FW_PR="UNSET"
 MEASURED_DATE="UNSET"
 # The image measured. The README says THIS image only when the PRG just
 # built is that one; otherwise it names the measured PRG and says this one
@@ -89,13 +93,13 @@ MEASURED_COMMIT_NOTE="UNSET"
 MEASURED_BUILT="UNSET"
 # The figures. URL 1-4 are the README's "Four URLs to try", at MEASURED_CLOCK;
 # FAST is URL 1 again at MEASURED_FAST_CLOCK.
-MEASURED_FIGURES_DATE="2026-10-31"
-MEASURED_URL1_BYTES="760,692"
-MEASURED_URL1_SECS="17"
-MEASURED_URL2_BYTES="14,540"
-MEASURED_URL2_SECS="4"
-MEASURED_URL3_STATUS="94,CERTIFICATE NAME MISMATCH: 0x00000004"
-MEASURED_URL4_STATUS="14,TLS ALERT RECEIVED: 40"
+MEASURED_FIGURES_DATE="UNSET"
+MEASURED_URL1_BYTES="UNSET"
+MEASURED_URL1_SECS="UNSET"
+MEASURED_URL2_BYTES="UNSET"
+MEASURED_URL2_SECS="UNSET"
+MEASURED_URL3_STATUS="UNSET"
+MEASURED_URL4_STATUS="UNSET"
 MEASURED_FAST_BYTES="UNSET"
 MEASURED_FAST_SECS="UNSET"
 MEASURED_FW="a work-in-progress build of GideonZ/1541ultimate#$MEASURED_FW_PR"
@@ -124,7 +128,7 @@ command -v "$C1541" >/dev/null 2>&1 \
 rm -rf "$OUT"
 mkdir -p "$OUT"
 tmp="$(mktemp -d)"
-trap 'rm -rf "$tmp"' EXIT
+trap 'rc=$?; rm -rf "$tmp"; [ "$rc" = 0 ] || rm -f "$OUT/README.txt" "$OUT/SHA256SUMS"' EXIT
 
 scrubbed_make() {
     env -i PATH="$PATH" HOME="$HOME" ${TMPDIR:+TMPDIR="$TMPDIR"} make "$@"
@@ -275,17 +279,24 @@ What it needs
         U64 Elite II and C64 Ultimate
     Upstream status:
       $UPSTREAM_STATUS
-  - Prebuilt firmware: the only public prebuilt image is the prerelease
-    tls-preview-f3df8261 (2026-10-15) of a fork, for the Ultimate 64 / U64
-    Elite only:
+  - Prebuilt firmware: the only public prebuilt image with these commands is
+    the prerelease tls-preview-f3df8261 (2026-10-15) of a fork, for the
+    Ultimate 64 / U64 Elite only:
       $PRERELEASE
     It is an older experimental image that predates later protocol changes,
     and this demo image has NOT been tested on it; do not count on the demo
-    working there. There is no public prebuilt image for the C64 Ultimate
-    (or the Elite II): build the firmware from the pull request's branch.
+    working there. The demo of c64-https v0.5.1 is the one that was run on
+    that prerelease:
+      https://github.com/JC-000/c64-https/releases/tag/v0.5.1
+    There is no public prebuilt image with these commands for the C64
+    Ultimate (or the Elite II): build the firmware from the pull request's
+    branch.
   - $this_run
-  - Its WiFi module up (the ESP32 does the TLS), the network connected, and
-    the clock set by SNTP (certificate dates are checked).
+  - The ESP32 WiFi module running (it does the TLS), the network connected,
+    and the clock set by SNTP (certificate dates are checked). On an
+    Ultimate 64 / U64 Elite, enable WiFi. On the U64 Elite II and C64
+    Ultimate, #1095's documentation says the TLS commands also work over
+    Ethernet with WiFi disabled.
   - The Ultimate's Command Interface enabled.
   - No REU. Turbo is optional. An earlier build of this adapter, with the
     body stored in the REU, fetched en.wikipedia.org /robots.txt (28,275 B)
@@ -354,9 +365,10 @@ hardware with this image.)
     firmware's answer, 21,UNKNOWN COMMAND.
   - No Command Interface (a plain C64, or the interface disabled): NETWORK
     INIT FAILED.
-  - M3 firmware but no usable TLS module (WiFi off, no ESP32, a build without
-    TLS): G waits up to 30 s for the module, then prints TLS HANDSHAKE FAILED
-    and 90,TLS NOT AVAILABLE (or 87 no entropy / 92 no trusted time).
+  - M3 firmware but no usable TLS module (no ESP32, a build without TLS, or,
+    on an Ultimate 64 / U64 Elite, WiFi off): G waits up to 30 s for the
+    module, then prints TLS HANDSHAKE FAILED and 90,TLS NOT AVAILABLE (or 87
+    no entropy / 92 no trusted time).
   - Any refusal prints the firmware's own status line, e.g. 93 (certificate
     not trusted), 94 (name mismatch), 95 (expired).
   - NETWORK INTERFACE NOT RESPONDING - PRESS RESET means the interface
