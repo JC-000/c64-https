@@ -44,8 +44,11 @@ M3_STATUS_MAX       = 40        ; every M3 status line is <= 40 B (ER-8);
                                 ; <= 3 digits (40 B: "13,...PEER RESET: <errno>",
                                 ; "94,...NAME MISMATCH: 0xFFFFFFFF"). The rest
                                 ; of a longer line is read out and dropped.
-M3_SWEEP_HANDLES    = 16        ; this firmware's handle range 0..15 (ER-9;
-                                ; MEMP_NUM_NETCONN 16 at #997 6271e7e2)
+M3_SWEEP_HANDLES    = 32        ; the handle range 0..31 (ER-9): the firmware
+                                ; now has 32 connection slots (MEMP_NUM_NETCONN
+                                ; 32; it was 16 at #997 6271e7e2). An older
+                                ; 16-slot firmware answers 12,ERROR ON CLOSE: 9
+                                ; for the rest, which touches nothing.
 
 ; --- The deadline clock (ER-1 "Clock") ------------------------------------
 ; CIA2 timer A divides PHI2 by M3_UNIT_CYCLES; timer B counts its underflows.

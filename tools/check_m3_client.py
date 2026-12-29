@@ -678,14 +678,17 @@ def _connected(m, handle=5):
 # ---------------------------------------------------------------------------
 
 def test_startup_sequence(prg=None, labels=None):
-    """ER-2: $0C (ABORT + clear error), bit-2 wait, CLOSE 0..15, then INFO.
+    """ER-2: $0C (ABORT + clear error), bit-2 wait, CLOSE 0..31, then INFO.
 
-    A leftover session at handle 3 (an earlier program that exited without a
-    reset) must be closed by the sweep; no `03 25` at boot; INFO is exactly
-    `03 23 FF` (ER-4).
+    Leftover sessions at handles 3, 16 and 31 (an earlier program that exited
+    without a reset) must be closed by the sweep: the firmware now has 32
+    connection slots (MEMP_NUM_NETCONN 32), so 16..31 must be swept too. No
+    `03 25` at boot; INFO is exactly `03 23 FF` (ER-4).
     """
     m = Machine(prg, labels)
-    m.dev.sessions[3] = {"rx": [], "claimed": True}
+    leftovers = (3, 16, 31)
+    for h in leftovers:
+        m.dev.sessions[h] = {"rx": [], "claimed": True}
     m.dev.error_busy = True                     # survives a C64 reset (ER-2)
     _check(m.init() is False, "net_init failed (net_last_error $%02X)"
            % m.peek("net_last_error"))
@@ -693,14 +696,43 @@ def test_startup_sequence(prg=None, labels=None):
     _check(first == 0x0C, "the first $DF1C write was %r, not $0C (ABORT + "
            "clear error, ER-2)" % first)
     cmds = m.dev.commands()
-    sweep = [bytes([3, 9, h]) for h in range(16)]
-    _check(cmds[:16] == sweep, "the startup CLOSE sweep is not `03 09 h` for "
-           "h = 0..15 in order (ER-2): %r" % [c.hex() for c in cmds[:17]])
-    _check(cmds[16:] == [b"\x03\x23\xff"], "after the sweep: %r, expected "
+    n = 32
+    sweep = [bytes([3, 9, h]) for h in range(n)]
+    _check(cmds[:n] == sweep, "the startup CLOSE sweep is not `03 09 h` for "
+           "h = 0..31 in order (ER-2): %r" % [c.hex() for c in cmds[:n + 1]])
+    _check(cmds[n:] == [b"\x03\x23\xff"], "after the sweep: %r, expected "
            "exactly `03 23 FF` (ER-4) and no `03 25` (ER-2)"
-           % [c.hex() for c in cmds[16:]])
-    _check(3 not in m.dev.sessions, "the leftover session survived the sweep")
+           % [c.hex() for c in cmds[n:]])
+    for h in leftovers:
+        _check(h not in m.dev.sessions,
+               "the leftover session on handle %d survived the sweep" % h)
     _check(m.dev.idle, "the interface is not idle after net_init")
+    m.no_violations()
+
+
+def test_sweep_continues_after_an_aborted_close(prg=None, labels=None):
+    """ER-2/S 1.1: an ABORTed CLOSE completed, so the sweep moves on to the
+    next handle (and still reaches handle 31 and INFO)."""
+    m = Machine(prg, labels)
+    m.dev.sessions[31] = {"rx": [], "claimed": True}
+    real = m.dev._execute
+    def execute(cmd, now):
+        blocks, status, delay = real(cmd, now)
+        if cmd[:3] == b"\x03\x09\x00":
+            delay = 15 * SECOND                 # past the 12 s CLOSE bound
+        return blocks, status, delay
+    m.dev._execute = execute
+    _check(m.init() is False, "net_init failed after an ABORTed CLOSE")
+    cmds = m.dev.commands()
+    sweep = [bytes([3, 9, h]) for h in range(32)]
+    _check(cmds[:32] == sweep, "the sweep did not continue past the ABORTed "
+           "CLOSE on handle 0: %r" % [c.hex() for c in cmds[:33]])
+    _check(cmds[32:] == [b"\x03\x23\xff"], "after the sweep: %r, expected "
+           "exactly `03 23 FF`" % [c.hex() for c in cmds[32:]])
+    _check(m.dev.aborts == 2, "%d ABORTs, expected the startup one and the "
+           "CLOSE's" % m.dev.aborts)
+    _check(31 not in m.dev.sessions,
+           "the leftover session on handle 31 survived the sweep")
     m.no_violations()
 
 
@@ -1882,6 +1914,7 @@ TESTS = (
     test_ffff_other_errno_stops,
     test_wedge_halts_the_ui,
     test_sweep_stops_at_a_wedge,
+    test_sweep_continues_after_an_aborted_close,
     test_release_is_retried_once,
     test_rejected_close_bytes_are_not_duplicated,
     test_rejected_open_bytes_are_not_prefixed,

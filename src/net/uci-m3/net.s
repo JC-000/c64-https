@@ -7,7 +7,7 @@
 ;
 ;   net_init          ER-2 startup: presence check ($DF1D = $C9/$49), $0C
 ;                     (ABORT + clear error) and a bit-2 wait of up to 45 s,
-;                     a CLOSE sweep of handles 0..15, then `03 23 FF` to
+;                     a CLOSE sweep of handles 0..31, then `03 23 FF` to
 ;                     detect TLS firmware (21,UNKNOWN COMMAND = none).
 ;   net_dhcp_acquire  GET_IPADDR per interface, as the plain UCI adapter.
 ;   net_dns_resolve   stages the host; the firmware resolves it inside
@@ -191,9 +191,12 @@ net_init:
         jsr m3_abort_wait_ctl
         bcs @init_fail
 
-        ; CLOSE sweep 0..15: frees every socket and session the network
+        ; CLOSE sweep 0..31: frees every socket and session the network
         ; target still holds from an earlier program; an unowned number
-        ; answers 12,ERROR ON CLOSE: 9 and touches nothing (ER-2). No
+        ; answers 12,ERROR ON CLOSE: 9 and touches nothing (ER-2). The
+        ; firmware now has 32 connection slots (MEMP_NUM_NETCONN 32; it was
+        ; 16 at #997 6271e7e2), and an older 16-slot firmware answers that
+        ; same 12 for the rest, so the extra handles are harmless. No
         ; `03 25` at boot (ER-2, porting item 7).
         lda #0
         sta m3_sweep
