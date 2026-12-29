@@ -653,8 +653,8 @@ def _crypto_path_rigs():
     The rule: a module that boots the PRG on the device (``client.run_prg``,
     or since #199 ``load_verified_and_run(client``) AND knows about the comb
     profile. Those two together are exactly the
-    exposure — comb needs REU bank 2, and its boot precompute is ~45 s at
-    48 MHz against ~36 min at 1 MHz, so such a rig depends on both the REU
+    exposure — comb needs REU bank 2, and its boot precompute is ~34 s at
+    48 MHz against ~34 min at 1 MHz, so such a rig depends on both the REU
     state and the clock whether or not it manages them.
 
     Discovery rather than an allowlist because an allowlist cannot find a

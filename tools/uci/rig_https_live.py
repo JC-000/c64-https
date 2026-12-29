@@ -39,7 +39,7 @@ Environment variables:
                           by 48/TURBO_MHZ exactly like rig_https_local
   C64_INIT_WAIT         — boot/auto-init wait seconds. Default is derived
                           from build/labels.txt: 75 for a comb build (the
-                          ec_precompute_256 boot pass is ~45 s at 48 MHz —
+                          ec_precompute_256 boot pass is ~34 s at 48 MHz —
                           the local rig's 22 s default would poll a machine
                           still precomputing), 22 otherwise.
   SENTINEL_POLL_TIMEOUT — C64-side completion budget (default 900 * scale;
@@ -171,7 +171,7 @@ def _load_labels() -> dict[str, int]:
 def default_init_wait(labels: dict[str, int]) -> float:
     """Boot-wait default for the *linked* build.
 
-    A comb build runs ``ec_precompute_256`` at boot (~45 s at 48 MHz), so
+    A comb build runs ``ec_precompute_256`` at boot (~34 s at 48 MHz), so
     the local rig's 22 s default would start driving a machine that is
     still precomputing. Detection is a union, mirroring _reu_preflight's
     philosophy: the manifest equate's bank-2 bit OR the precompute symbol —
