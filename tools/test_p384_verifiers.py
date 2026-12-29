@@ -57,8 +57,9 @@ ARGS = {
     "comb": ["BACKEND=uci", "USE_NISTCURVES_ONCHIP_COMB=1", "TRUST_STORE=1", "TRUST_RELEASE=1", "PQ_HYBRID=1"],
 }
 VER = "0.7.1"
-# Free bytes NET_CODE must keep with the longest TRUST_STORE_DIR the Makefile allows.
-NET_CODE_MARGIN = 16
+# Free bytes every region the store folder's characters land in must keep at the
+# longest TRUST_STORE_DIR trust_store.s accepts (33 characters).
+STORE_DIR_MARGIN = 16
 REC = 36
 
 
@@ -101,6 +102,14 @@ def table(root):
              bytes(tb[i * REC + 4:(i + 1) * REC])) for i in range(4)]
     table.entry = (sl[4] | sl[5] << 8, sl[6] | sl[7] << 8)
     return name, (sl[0] | sl[1] << 8, sl[2] | sl[3] << 8), recs, prg, lab, load
+
+
+def regions(root):
+    """{region: measure_margins row} of the PRG linked in root/build."""
+    build = root / "build"
+    cfg = measure_margins.cfg_from_stamp((build / "flags.stamp").read_text())
+    return {r["region"]: r for r in measure_margins.measure_files(build / "c64-https.map", root / cfg)
+            if not r["empty"]}
 
 
 def map_code(root):
@@ -187,6 +196,7 @@ def run_product(prod, T):
         pb._sync(root)
         make(root, ARGS[prod])
         name, recs, final = consistent(T, root, prod, "fresh build")
+        short = regions(root)       # default store folder, for the margin check below
         rc, out = run_check(root, prod)
         T.check(rc == 0, "tools/p384_verifiers.py check accepts the final PRG", out.strip()[-200:])
 
@@ -281,14 +291,17 @@ def run_product(prod, T):
                 f"links with a {len(longdir)}-character TRUST_STORE_DIR", (r.stdout + r.stderr)[-300:])
         if r.returncode == 0:
             consistent(T, root, prod, f"TRUST_STORE_DIR={longdir}", ver=VER)
-            # "links" alone let the margin run out unseen: the path's bytes come out of NET_CODE
-            build = root / "build"
-            cfg = measure_margins.cfg_from_stamp((build / "flags.stamp").read_text())
-            net = next(x for x in measure_margins.measure_files(build / "c64-https.map", root / cfg)
-                       if x["region"] == "NET_CODE")
-            T.check(net["tail"] >= NET_CODE_MARGIN,
-                    f"NET_CODE keeps >= {NET_CODE_MARGIN} B free with that TRUST_STORE_DIR", f"{net['tail']} B")
-            print(f"    NET_CODE tail at {len(longdir)} characters: {net['tail']} B")
+            # "links" alone let a margin run out unseen. The path's bytes land in more than one
+            # region, and not the same ones on the two products: take them from the two maps.
+            long_ = regions(root)
+            shrunk = [n for n, r in long_.items()
+                      if n not in short or r["tail"] < short[n]["tail"] or r["used"] > short[n]["used"]]
+            T.check(bool(shrunk), "the longer TRUST_STORE_DIR takes room from some region (the margin check has a subject)")
+            for n in shrunk:
+                was = short[n]["tail"] if n in short else None
+                T.check(long_[n]["tail"] >= STORE_DIR_MARGIN,
+                        f"{n} keeps >= {STORE_DIR_MARGIN} B free with that TRUST_STORE_DIR", f"{long_[n]['tail']} B")
+                print(f"    {n} tail: {was} B at the default folder, {long_[n]['tail']} B at {len(longdir)} characters")
     finally:
         shutil.rmtree(root, ignore_errors=True)
 

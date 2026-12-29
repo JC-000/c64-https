@@ -361,7 +361,8 @@ boot_zbss_first:
         ; Comb profile (SPEC §8.5): build the P-256 Lim-Lee anchor table
         ; into REU bank 2 $0000-$3FFF. Needs sqtab (built above) + the
         ; onchip row generator; runs once per boot. 33.5 s at 48 MHz
-        ; (U64E, n=2, libs/nistcurves v0.18.0) and ~34 min at a stock 1 MHz —
+        ; (U64E, n=2, libs/nistcurves v0.18.0). At a stock 1 MHz the figure
+        ; is ~34 min with an older library pin, not re-measured at v0.18.0 —
         ; which is why every comb rig needs C64_INIT_WAIT and why the
         ; shipped comb image is turbo-only. This comment used to say
         ; "~seconds at turbo, ~25 s at stock 1 MHz"; the 1 MHz half was
@@ -1657,9 +1658,10 @@ banner_msg_tail:
 ; captured after the fact (rigs read $0400 over DMA, which the blank does
 ; not affect) explains itself. 30 columns, so it does not wrap. The
 ; duration is the 48 MHz figure because the shipped comb image
-; (c64-https-uci-comb) is turbo-only; a stock 1 MHz machine takes ~34 min
-; and no one-line banner is going to make that look healthy. No `~` -- $7E
-; is not a printable PETSCII character.
+; (c64-https-uci-comb) is turbo-only; a stock 1 MHz machine took ~34 min
+; with an older library pin (not re-measured at v0.18.0), and no one-line
+; banner is going to make that look healthy. No `~` -- $7E is not a printable
+; PETSCII character.
         .ifdef USE_NISTCURVES_COMB
 comb_precompute_msg:
         .byte "COMB PRECOMPUTE - 34S AT 48MHZ"

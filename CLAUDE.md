@@ -192,7 +192,7 @@ Variables:
     archive.
   - `USE_NISTCURVES_ONCHIP_COMB=1` — implies ONCHIP; Lim-Lee comb + boot
     precompute into REU bank 2 (**needs an REU**; boot precompute 33.5 s at
-    48 MHz, v0.18.0; ~36 min at 1 MHz at an older pin — rigs need
+    48 MHz, v0.18.0; ~36 min at 1 MHz at an older pin, not re-measured — rigs need
     `C64_INIT_WAIT`). Its gain over onchip at 48 MHz is now small, see
     "ECDSA P-256 verify wall-clock".
     This is the **only** flag that retargets `$(CFG)`, to

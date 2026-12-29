@@ -944,7 +944,7 @@ _ := $(shell mkdir -p build; \
                  rm -f $(FLAGS_STAMP).tmp; \
              else \
                  mv $(FLAGS_STAMP).tmp $(FLAGS_STAMP); \
-                 rm -f $(ALL_OBJS) $(LINK_OUTPUTS); \
+                 rm -rf $(ALL_OBJS) $(LINK_OUTPUTS); \
              fi)
 else
 # -n / -q / -t: compare and report, mutate nothing. See MAKE_DRY_RUN above.
@@ -1089,7 +1089,7 @@ HTTPS_INC_STATUS := $(shell mkdir -p build && \
              if cmp -s build/https_host.inc.tmp build/https_host.inc; then \
                  rm -f build/https_host.inc.tmp; \
              else \
-                 rm -f build/boot.o build/http.o build/cert_pin.o build/net/uci/trust_store.o $(LINK_OUTPUTS) && \
+                 rm -rf build/boot.o build/http.o build/cert_pin.o build/net/uci/trust_store.o $(LINK_OUTPUTS) && \
                  mv build/https_host.inc.tmp build/https_host.inc; \
              fi && echo ok)
 ifneq ($(HTTPS_INC_STATUS),ok)
@@ -1133,7 +1133,7 @@ ifeq ($(MAKE_DRY_RUN),)
 _ := $(shell mkdir -p build; \
              if ! cmp -s '$(TRUST_BUNDLE_KEY_INC)' build/trust_key.inc; then \
                  cp '$(TRUST_BUNDLE_KEY_INC)' build/trust_key.inc; \
-                 rm -f build/net/uci/trust_bundle.o $(LINK_OUTPUTS); \
+                 rm -rf build/net/uci/trust_bundle.o $(LINK_OUTPUTS); \
              fi)
 endif
 endif
