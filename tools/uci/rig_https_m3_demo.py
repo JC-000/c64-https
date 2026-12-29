@@ -25,6 +25,12 @@ off when it was off, and the result compared with what was read. The
 upload (/Temp/cache/upload/image[_N].d64) is left alone: that is the
 U64E firmware's own managed upload directory, and deleting from it behind
 the firmware's back risks its tracking (c64-test-harness's note).
+The LOAD is waited out without touching the machine: a REST memory read
+halts the 6510 and can break serial-bus timing, which ends a load early with
+READY. and no error (GideonZ/1541ultimate#1120). So after typing LOAD the
+rig sleeps LOAD_QUIET_S seconds (default 45), then reads the screen once and
+checks that VARTAB holds the end of the PRG (_load_end.py).
+
 Device prep, the REU preflight, the DeviceLock, the init wait and the
 refusal verdict are rig_https_m3.py's.
 
@@ -51,6 +57,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from _device_lock_helper import LockTimeoutConfigError, acquire_device_lock  # noqa: E402
 from _device_prep import DevicePrepError, prepare_device  # noqa: E402
+from _load_end import VARTAB, check_load_end  # noqa: E402
 from _reu_preflight import ReuPreflightError, preflight_reu  # noqa: E402
 from _rig_lifecycle import guard_socket_teardown  # noqa: E402
 from _petscii_keys import push_keys, target_keys  # noqa: E402
@@ -70,6 +77,7 @@ LABELS = REPO / "build" / "labels.txt"
 SECOND_HOST, SECOND_PATH = "github.com", "/robots.txt"
 NEGATIVE_HOST = os.environ.get("NEGATIVE_HOST", "208-80-153-224.nip.io")
 TURBO_MHZ = int(os.environ.get("TURBO_MHZ", "48"))
+LOAD_QUIET_S = float(os.environ.get("LOAD_QUIET_S", "45"))
 FETCH_TIMEOUT = float(os.environ.get("FETCH_TIMEOUT", "900"))
 RUN_DIR = Path(os.environ.get("UCI_DEBUG_DIR", "/tmp/uci_https_debug"))
 C1541 = os.environ.get("C1541", "c1541")
@@ -198,20 +206,18 @@ def main() -> int:
                 dump(lines, "after reset")
                 raise Fail("no READY. after reset")
             client.send_text('LOAD"*",8,1')
-            m, lines = wait_for(client, ["LOADING"], 60)
-            if not m:
+            # No REST access from here until the load must be over (#1120).
+            time.sleep(LOAD_QUIET_S)
+            lines, text = screen(client)
+            if text.count("READY.") < 2:
                 dump(lines, "load")
-                raise Fail("the drive never started LOADING")
-            time.sleep(1.0)
-            end = time.monotonic() + 180
-            while time.monotonic() < end:
-                lines, text = screen(client)
-                if text.count("READY.") >= 2:
-                    break
-                time.sleep(1.0)
-            else:
+                raise Fail(f"LOAD not finished after {LOAD_QUIET_S:.0f} s "
+                           "(raise LOAD_QUIET_S)")
+            ok, reason = check_load_end(on_disk, bytes(client.read_mem(VARTAB, 2)))
+            print(f"  {reason}")
+            if not ok:
                 dump(lines, "load")
-                raise Fail("LOAD never finished")
+                raise Fail(f"short LOAD: {reason}")
             print("  loaded from drive 8; typing RUN")
             client.send_text("RUN")
             m, lines = wait_for(client, ["Q=QUIT"], 120)
