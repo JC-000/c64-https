@@ -76,33 +76,35 @@ PRERELEASE="https://github.com/JC-000/1541ultimate/releases/tag/tls-preview-f3df
 # MEASURED_DATE (the day of the run on the image named here): new provenance
 # cannot carry old figures. M3_DEMO_MEASURE=1 builds the PRG and .d64 alone,
 # which is what the run needs.
-MEASURED_DEVICE="UNSET"
-MEASURED_CLOCK="UNSET"
-MEASURED_FAST_CLOCK="UNSET"
-MEASURED_REU="UNSET"
-MEASURED_FW_PR="UNSET"
-MEASURED_DATE="UNSET"
+MEASURED_DEVICE="C64 Ultimate"
+MEASURED_CLOCK="48 MHz"
+MEASURED_FAST_CLOCK="64 MHz"
+MEASURED_REU="disabled"
+MEASURED_FW_PR="1095"
+MEASURED_DATE="2026-12-29"
 # The image measured. The README says THIS image only when the PRG just
 # built is that one; otherwise it names the measured PRG and says this one
 # was not run, so a rebuild after an unrelated change cannot inherit the
 # claim. MEASURED_COMMIT reproduces that PRG (the adapter diff below runs
 # from it); MEASURED_BUILT is where the measured image itself was built.
-MEASURED_PRG_SHA="UNSET"
-MEASURED_COMMIT="UNSET"
-MEASURED_COMMIT_NOTE="UNSET"
-MEASURED_BUILT="UNSET"
+MEASURED_PRG_SHA="984f6cbf1061688a6c4b3868f0d14a4434fb5d7ee44bb26be11442765b0a1fbd"
+MEASURED_COMMIT="7c4416683580cd2555a685217e25d12c67c43bb4"
+MEASURED_COMMIT_NOTE="the last commit before these figures were written into the package script"
+MEASURED_BUILT="commit 7c44166 on 2026-12-29"
 # The figures. URL 1-4 are the README's "Four URLs to try", at MEASURED_CLOCK;
-# FAST is URL 1 again at MEASURED_FAST_CLOCK.
-MEASURED_FIGURES_DATE="UNSET"
-MEASURED_URL1_BYTES="UNSET"
-MEASURED_URL1_SECS="UNSET"
-MEASURED_URL2_BYTES="UNSET"
-MEASURED_URL2_SECS="UNSET"
-MEASURED_URL3_STATUS="UNSET"
-MEASURED_URL4_STATUS="UNSET"
-MEASURED_FAST_BYTES="UNSET"
-MEASURED_FAST_SECS="UNSET"
-MEASURED_FW="a work-in-progress build of GideonZ/1541ultimate#$MEASURED_FW_PR"
+# FAST is URL 1 again at MEASURED_FAST_CLOCK. A SECS value lists every sample.
+# The README text around these figures states how many runs there were: check
+# it too when the figures change.
+MEASURED_FIGURES_DATE="2026-12-29"
+MEASURED_URL1_BYTES="772,969"
+MEASURED_URL1_SECS="15, 15 and 15"
+MEASURED_URL2_BYTES="30,190"
+MEASURED_URL2_SECS="4, 5 and 3"
+MEASURED_URL3_STATUS="94,CERTIFICATE NAME MISMATCH: 0x00000004"
+MEASURED_URL4_STATUS="14,TLS ALERT RECEIVED: 40"
+MEASURED_FAST_BYTES="772,969"
+MEASURED_FAST_SECS="14"
+MEASURED_FW="a work-in-progress build from the branch of GideonZ/1541ultimate#$MEASURED_FW_PR, RAM-loaded for the test"
 die() { echo "[m3-demo] ERROR: $*" >&2; exit 1; }
 sha() { shasum -a 256 "$1" | cut -d' ' -f1; }
 
@@ -210,7 +212,9 @@ while IFS= read -r f; do adapter_files+=("$f"); done < <(
 [ "${#adapter_files[@]}" -gt 1 ] || die "cannot list the adapter's sources"
 
 if [ "$prg_sha" = "$MEASURED_PRG_SHA" ]; then
-    measured_with="Measured with THIS image (PRG sha256 above)"
+    measured_with="Measured with THIS image: the PRG that was run, built from
+$MEASURED_BUILT, is byte-identical to the one packaged here
+(PRG sha256 above)"
     this_run="The run recorded for this image is described after the four URLs."
 else
     # Whether the adapter's sources moved since the measured commit, from
@@ -298,11 +302,9 @@ What it needs
     Ultimate, #1095's documentation says the TLS commands also work over
     Ethernet with WiFi disabled.
   - The Ultimate's Command Interface enabled.
-  - No REU. Turbo is optional. An earlier build of this adapter, with the
-    body stored in the REU, fetched en.wikipedia.org /robots.txt (28,275 B)
-    on a U64E in 17.5 s from G to the whole body at 1 MHz (turbo off), the
-    handshake done at 5.8 s (2026-10-15), and in 6 s from G at 48 MHz
-    (2026-10-13). Large pages were not timed at 1 MHz.
+  - No REU. No turbo is required by design, but at 1 MHz (turbo off) this
+    image has only been loaded from disk and started up to its menu: no page
+    was fetched or timed with it at that clock.
   Interface implemented: doc/uci_tls.md of GideonZ/1541ultimate#997
   (\$21 OPEN_TLS, \$23 TLS_INFO, \$25 TLS_RELEASE), including status 18
   (TLS VERSION REFUSED).
@@ -342,20 +344,28 @@ $measured_with.
 The run: a $MEASURED_DEVICE with
 $MEASURED_FW,
 CPU at $MEASURED_CLOCK, REU $MEASURED_REU, $MEASURED_DATE.
-URLs 1-3: the .d64 mounted on drive 8 and loaded with LOAD"*",8,1
-(tools/uci/rig_https_m3_demo.py):
-  1. HTTP 200, $MEASURED_URL1_BYTES B consumed == Content-Length, $MEASURED_URL1_SECS s from G to
-     CONNECTION CLOSED (the page size changes as the article is edited).
-  2. HTTP 200, $MEASURED_URL2_BYTES B consumed == Content-Length, $MEASURED_URL2_SECS s.
-  3. Refused: $MEASURED_URL3_STATUS.
-URL 4: the same PRG written into memory over the Ultimate's REST interface
-instead of loaded from the disk (tools/uci/rig_https_m3.py refuse):
-  4. Refused: $MEASURED_URL4_STATUS, then THE SERVER DOES NOT DO
-     TLS 1.3.
-At $MEASURED_FAST_CLOCK, URL 1 only: HTTP 200, $MEASURED_FAST_BYTES B consumed ==
-Content-Length, $MEASURED_FAST_SECS s.
-  Other Ultimate models, and other clock speeds, have not been tested
-  with this image.
+Times are from G to CONNECTION CLOSED, the screen read once a second.
+URLs 1-3, three runs, each with the .d64 mounted on drive 8 and loaded with
+LOAD"*",8,1 (tools/uci/rig_https_m3_demo.py):
+  1. HTTP 200, $MEASURED_URL1_BYTES B consumed == Content-Length, in all three;
+     $MEASURED_URL1_SECS s (the page size changes as the article is edited).
+  2. HTTP 200, $MEASURED_URL2_BYTES B consumed == Content-Length, in all three;
+     $MEASURED_URL2_SECS s.
+  3. Refused in all three: $MEASURED_URL3_STATUS.
+URL 4, three runs, with the same PRG written into memory over the Ultimate's
+REST interface instead of loaded from the disk
+(tools/uci/rig_https_m3.py refuse):
+  4. Refused in all three: $MEASURED_URL4_STATUS,
+     then THE SERVER DOES NOT DO TLS 1.3.
+At $MEASURED_FAST_CLOCK, one run of URLs 1-3 (all as expected). URL 1: HTTP 200,
+$MEASURED_FAST_BYTES B consumed == Content-Length, $MEASURED_FAST_SECS s (a single sample).
+
+Not exercised on hardware:
+  - the recovery from a command the Ultimate's interface rejects, and from a
+    close that is aborted (tested against a software model only);
+  - any Ultimate 64, U64 Elite or Elite II;
+  - the older prerelease image tls-preview-f3df8261;
+  - a page fetch at any clock other than $MEASURED_CLOCK and $MEASURED_FAST_CLOCK.
 
 What an unsupported device shows
 --------------------------------
