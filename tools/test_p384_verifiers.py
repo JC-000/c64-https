@@ -56,7 +56,7 @@ ARGS = {
     "onchip": ["BACKEND=uci", "USE_NISTCURVES_ONCHIP=1", "TRUST_STORE=1", "TRUST_RELEASE=1", "PQ_HYBRID=1"],
     "comb": ["BACKEND=uci", "USE_NISTCURVES_ONCHIP_COMB=1", "TRUST_STORE=1", "TRUST_RELEASE=1", "PQ_HYBRID=1"],
 }
-VER = "0.7.1"
+VER = "0.8.0"
 # Free bytes every region the store folder's characters land in must keep at the
 # longest TRUST_STORE_DIR trust_store.s accepts (33 characters).
 STORE_DIR_MARGIN = 16
