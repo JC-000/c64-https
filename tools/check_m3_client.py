@@ -154,6 +154,16 @@ class M3Device:
         self.next_handle = 5
         self.release_delays = []        # per-`03 25` delays, then FAST
         self.abort_never = False        # an ABORT that is never serviced
+        # network_target.cc at 2ec4680a8: commands run on a worker task, an
+        # ABORT ends a running OPEN (and closes what it had begun), and a
+        # command aborted while still queued is never started. False = the
+        # older, synchronous shape: the OPEN runs to its end.
+        self.abort_cancels_open = True
+        self.worker_busy_until = 0      # units: the worker is held until then
+        self.queued = None              # a command waiting for the worker
+        self.opening = set()            # sessions of the OPEN in progress
+        self.released = []              # the count each `03 25` answered
+        self.last_data_at = None        # units: the last READ that had data
         # observation
         self.log = []                   # (units, command bytes)
         self.ctrl_writes = []           # (units, value)
@@ -170,6 +180,12 @@ class M3Device:
     # ---------------------------------------------------------------- time --
     def _advance(self):
         now = self.clock()
+        if self.abort_pending and not self.abort_never:
+            self._cancel(now)
+        if (self.queued is not None and self.done_at is not None
+                and now >= self.done_at):
+            cmd, self.queued = self.queued, None
+            self._start(cmd, now)
         if self.done_at is not None and now >= self.done_at:
             self.done_at = None
             blocks, status = self.pending
@@ -194,6 +210,21 @@ class M3Device:
                 self.rp = self.sp = 0
                 self.cmd = bytearray()
                 self.last_abort_cleared = now
+
+    def _cancel(self, now):
+        """cancel_job(): a queued command is dropped unstarted; a running
+        OPEN ends within about 100 ms and leaves no session. Any other
+        running command goes on to its end (the reset waits for it here)."""
+        running_open = (self.abort_cancels_open and self.pending is not None
+                        and self.opening)
+        if self.queued is None and not running_open:
+            return
+        if running_open:
+            for h in self.opening:
+                self.sessions.pop(h, None)
+            self.abort_due = now + 10
+        self.opening = set()
+        self.queued = self.pending = self.done_at = None
 
     def _load_block(self):
         self.response = self.blocks.pop(0) if self.blocks else b""
@@ -289,7 +320,17 @@ class M3Device:
         self.state = ST_BUSY
         self.new_command = True
         self.log.append((now, cmd))
+        # GET_IPADDR is answered on the UCI Server task: it never queues.
+        if now < self.worker_busy_until and cmd[1:2] != b"\x05":
+            self.queued, self.pending = cmd, None
+            self.done_at = self.worker_busy_until
+            return
+        self._start(cmd, now)
+
+    def _start(self, cmd, now):
+        before = set(self.sessions)
         blocks, status, delay = self._execute(cmd, now)
+        self.opening = (set(self.sessions) - before) if cmd[1:2] == b"\x21" else set()
         self.pending = (blocks, status)
         self.done_at = None if delay is NEVER else now + delay
         if delay is NEVER:
@@ -353,6 +394,7 @@ class M3Device:
             for h in [h for h, s in self.sessions.items() if not s["claimed"]]:
                 del self.sessions[h]
                 n += 1
+            self.released.append(n)
             return [bytes([n])], OK, delay
         if op == 0x21:                                  # OPEN_TLS
             if not self.tls:
@@ -402,6 +444,15 @@ class M3Device:
                 blocks, status = self.forced_blocks
                 self.forced_blocks = None
                 return blocks, status, d
+            while s["rx"] and s["rx"][0][0] == "stall":
+                # ("stall", units): every READ answers empty, at once, until
+                # that long after the first one; then the next event.
+                ev = s["rx"][0]
+                if len(ev) == 2:
+                    ev = s["rx"][0] = ("stall", ev[1], now + ev[1])
+                if now < ev[2]:
+                    return [b"\xff\xff"], IDLE, d
+                s["rx"].pop(0)
             if not s["rx"]:
                 return [b"\xff\xff"], IDLE, d
             ev = s["rx"][0]
@@ -412,6 +463,7 @@ class M3Device:
                     s["rx"][0] = ("data", rest)
                 else:
                     s["rx"].pop(0)
+                self.last_data_at = now
                 return [bytes([len(chunk) & 0xFF, len(chunk) >> 8]) + chunk], OK, d
             if ev[0] == "idle":
                 s["rx"].pop(0)
@@ -716,8 +768,9 @@ def test_startup_sequence(prg=None, labels=None):
 
 
 def test_sweep_continues_after_an_aborted_close(prg=None, labels=None):
-    """ER-2/S 1.1: an ABORTed CLOSE completed, so the sweep moves on to the
-    next handle (and still reaches handle 31 and INFO)."""
+    """ER-2: an ABORTed CLOSE is pushed once more (it may never have
+    started), and a handle whose CLOSE is ABORTed twice is left: the sweep
+    goes on to the next one, and still reaches handle 31 and INFO."""
     m = Machine(prg, labels)
     m.dev.sessions[31] = {"rx": [], "claimed": True}
     real = m.dev._execute
@@ -729,13 +782,13 @@ def test_sweep_continues_after_an_aborted_close(prg=None, labels=None):
     m.dev._execute = execute
     _check(m.init() is False, "net_init failed after an ABORTed CLOSE")
     cmds = m.dev.commands()
-    sweep = [bytes([3, 9, h]) for h in range(32)]
-    _check(cmds[:32] == sweep, "the sweep did not continue past the ABORTed "
-           "CLOSE on handle 0: %r" % [c.hex() for c in cmds[:33]])
-    _check(cmds[32:] == [b"\x03\x23\xff"], "after the sweep: %r, expected "
-           "exactly `03 23 FF`" % [c.hex() for c in cmds[32:]])
-    _check(m.dev.aborts == 2, "%d ABORTs, expected the startup one and the "
-           "CLOSE's" % m.dev.aborts)
+    sweep = [b"\x03\x09\x00"] + [bytes([3, 9, h]) for h in range(32)]
+    _check(cmds[:33] == sweep, "expected handle 0 CLOSEd twice and then "
+           "1..31 in order: %r" % [c.hex() for c in cmds[:34]])
+    _check(cmds[33:] == [b"\x03\x23\xff"], "after the sweep: %r, expected "
+           "exactly `03 23 FF`" % [c.hex() for c in cmds[33:]])
+    _check(m.dev.aborts == 3, "%d ABORTs, expected the startup one and one "
+           "per CLOSE of handle 0" % m.dev.aborts)
     _check(31 not in m.dev.sessions,
            "the leftover session on handle 31 survived the sweep")
     m.no_violations()
@@ -871,6 +924,7 @@ def test_open_timeout_aborts_then_releases(prg=None, labels=None):
     command. The Open completes at 50 s, after the ABORT: its session is
     unclaimed and `03 25` must close it."""
     m = Machine(prg, labels)
+    m.dev.abort_cancels_open = False        # the Open runs to its end
     m.dev.open_delay = 50 * SECOND
     _check(m.init() is False, "net_init failed")
     _check(m.connect() is True, "a 50 s Open returned C=0")
@@ -900,6 +954,7 @@ def test_wedge_writes_nothing_more(prg=None, labels=None):
     never serviced; a later CLOSE must not touch the interface."""
     m = Machine(prg, labels)
     _check(m.init() is False, "net_init failed")
+    m.dev.abort_cancels_open = False
     m.dev.never.add(0x21)
     _check(m.connect() is True, "a never-answering Open returned C=0")
     _check(m.peek("m3_wedged") & 0x80, "m3_wedged is not set after bit 2 "
@@ -1388,6 +1443,7 @@ def test_wedge_halts_the_ui(prg=None, labels=None):
     return to the menu, where a key would write to the UCI again."""
     m = Machine(prg, labels)
     m.call("do_net_init")
+    m.dev.abort_cancels_open = False
     m.dev.never.add(0x21)
     m.mem.keys.extend(b"\r\r")
     halted = False
@@ -1424,6 +1480,218 @@ def test_release_is_retried_once(prg=None, labels=None):
            % len(rel))
     _check(not m.dev.sessions, "the ABORTed Open's session survived")
     m.no_violations()
+
+
+def test_wedged_abort_is_89_through_every_caller(prg=None, labels=None):
+    """A refused PUSH whose ABORT never completes is the wedge ($89), not the
+    refusal ($84 at Open, $86 at READ, $85 at WRITE)."""
+    for op, what in ((0x21, "Open"), (0x10, "READ"), (0x11, "WRITE")):
+        m = Machine(prg, labels)
+        if op == 0x21:
+            _check(m.init() is False, "net_init failed")
+        else:
+            _connected(m)
+        _reject_ops(m, op, 1)
+        m.dev.abort_never = True
+        if op == 0x21:
+            _check(m.connect() is True, "a wedged Open returned C=0")
+        elif op == 0x10:
+            m.call("net_poll")
+            _check(m.peek("net_tcp_state") == NET_TCP_ERROR, "a wedged READ "
+                   "left the connection open")
+        else:
+            _check(m.send(b"GET /") is True, "a wedged WRITE returned C=0")
+        _check(m.dev.pushes_rejected == 1, "%s: the PUSH was not refused" % what)
+        _check(m.peek("m3_wedged") & 0x80, "%s: m3_wedged not set" % what)
+        _code(m, ERR_WAIT_TIMEOUT, "a wedged ABORT at %s" % what)
+        m.no_violations()
+
+
+def test_aborted_queued_close_is_sent_again(prg=None, labels=None):
+    """network_target.cc 2ec4680a8, worker_task: a command aborted while it
+    waits for the worker is never started. So an ABORTed CLOSE is not known
+    to have run: it is sent again."""
+    m = _connected(Machine(prg, labels))
+    m.dev.worker_busy_until = m.mem.units() + 14 * SECOND
+    _check(m.call("net_tcp_close") is False, "net_tcp_close C=1")
+    _check(not m.dev.sessions, "the session is still open: the ABORTed CLOSE "
+           "never ran and was not sent again")
+    _check(m.peek("m3_owned") == 0, "still owned after the CLOSE ran")
+    m.no_violations()
+
+
+def test_aborted_close_that_ran_is_confirmed(prg=None, labels=None):
+    """An ABORTed CLOSE that had run: the second one answers 12 (not ours,
+    touching nothing), and that ends ownership."""
+    m = _connected(Machine(prg, labels))
+    real = m.dev._execute
+    def execute(cmd, now):
+        blocks, status, delay = real(cmd, now)
+        if cmd[1] == 0x09 and status == OK:
+            delay = 15 * SECOND
+        return blocks, status, delay
+    m.dev._execute = execute
+    n = len(m.dev.commands())
+    _check(m.call("net_tcp_close") is False, "net_tcp_close C=1")
+    _check(m.dev.commands()[n:] == [b"\x03\x09\x05"] * 2, "expected the CLOSE "
+           "twice, got %r" % [c.hex() for c in m.dev.commands()[n:]])
+    _check(m.peek("m3_owned") == 0, "still owned")
+    _check(m.status_line() == CLOSE_UNOWNED, "status %r" % m.status_line())
+    m.no_violations()
+
+
+def test_twice_aborted_close_stays_owned(prg=None, labels=None):
+    """ABORTed twice, nothing says the CLOSE ran: C=1, the handle stays ours,
+    and there is no third try."""
+    m = _connected(Machine(prg, labels))
+    m.dev.worker_busy_until = m.mem.units() + 60 * SECOND
+    n = len(m.dev.commands())
+    _check(m.call("net_tcp_close") is True, "net_tcp_close C=0 though no CLOSE "
+           "is known to have run")
+    _check(m.dev.commands()[n:] == [b"\x03\x09\x05"] * 2, "expected two "
+           "CLOSEs, got %r" % [c.hex() for c in m.dev.commands()[n:]])
+    _check(m.peek("m3_owned") == 1 and 5 in m.dev.sessions, "ownership of an "
+           "open session was dropped")
+    m.no_violations()
+
+
+def test_sweep_frees_a_session_behind_a_busy_worker(prg=None, labels=None):
+    """A cancelled name lookup can hold the worker 14 s at boot: the first
+    CLOSE is ABORTed unstarted, the second frees the leftover session."""
+    m = Machine(prg, labels)
+    m.dev.sessions[0] = {"rx": [], "claimed": True}
+    m.dev.worker_busy_until = 14 * SECOND
+    _check(m.init() is False, "net_init failed")
+    _check(0 not in m.dev.sessions, "the leftover session on handle 0 survived "
+           "the sweep")
+    m.no_violations()
+
+
+def test_refused_release_is_sent_again(prg=None, labels=None):
+    """A refused `03 25` never ran: sent again, or the session leaks. Twice in
+    all."""
+    for times, left in ((1, 0), (2, 1)):
+        m = Machine(prg, labels)
+        m.dev.open_result = ("okempty", None)
+        _check(m.init() is False, "net_init failed")
+        _reject_ops(m, 0x25, times)
+        _check(m.connect() is True, "an Open with no handle returned C=0")
+        _check(m.dev.pushes_rejected == times, "%d refusals, expected %d"
+               % (m.dev.pushes_rejected, times))
+        _check(len(m.dev.sessions) == left, "%d refusal(s): %d session(s) left, "
+               "expected %d" % (times, len(m.dev.sessions), left))
+        m.no_violations()
+
+
+def test_refused_info_reports_82(prg=None, labels=None):
+    """A refused INFO fails net_init with $82, not with no error code."""
+    m = Machine(prg, labels)
+    _reject_ops(m, 0x23, 1)
+    _check(m.init() is True, "net_init returned C=0 though INFO never ran")
+    _code(m, ERR_CMD_FAILED, "a refused INFO")
+    m.no_violations()
+
+
+def test_refused_command_shows_no_stale_status(prg=None, labels=None):
+    """A command that never ran has no status line: the menu must not print
+    the previous command's as its reason."""
+    m = Machine(prg, labels)
+    _reject_close_handle(m, 3, 2)
+    m.call("do_net_init")
+    text = m.screen_text()
+    _check("NETWORK INIT FAILED" in text, "no NETWORK INIT FAILED:\n" + text)
+    _check("00,OK" not in text and "ERROR ON CLOSE" not in text,
+           "an earlier CLOSE's status was printed as the reason:\n" + text)
+    m = Machine(prg, labels)
+    m.call("do_net_init")
+    _reject_ops(m, 0x21, 1)
+    m.mem.screen.clear()
+    m.mem.keys.extend(b"\r\r")
+    m.call("do_https_get")
+    text = m.screen_text()
+    _check("TLS HANDSHAKE FAILED" in text, "no failure line:\n" + text)
+    _check("00,OK" not in text, "INFO's 00,OK was printed for a refused Open:"
+           "\n" + text)
+
+
+def test_abort_cancels_an_open_in_flight(prg=None, labels=None):
+    """uci_tls.md, "Sessions after an ABORT": the ABORT cancels an OPEN still
+    in flight, no session is left, and `03 25` answers 0. The client state is
+    as for any ABORTed Open."""
+    m = Machine(prg, labels)
+    m.dev.open_delay = 50 * SECOND
+    _check(m.init() is False, "net_init failed")
+    _check(m.connect() is True, "a 50 s Open returned C=0")
+    _code(m, ERR_WAIT_TIMEOUT, "an ABORTed Open")
+    _check(m.dev.released == [0], "`03 25` answered %r, expected [0]"
+           % m.dev.released)
+    _check(not m.dev.sessions and m.peek("m3_owned") == 0, "a session or a "
+           "handle is left")
+    _check(not (m.peek("m3_wedged") & 0x80), "wedged")
+    _check(m.peek("net_tcp_state") == NET_TCP_CONNECT_FAIL, "state $%02X"
+           % m.peek("net_tcp_state"))
+    m.no_violations()
+
+
+def test_slow_server_body_completes(prg=None, labels=None):
+    """A server that sends nothing for 50 s, twice: every READ answers empty
+    at once, the 60 s idle limit re-arms on each byte, and the framed body
+    completes (C=0)."""
+    m = _connected(Machine(prg, labels))
+    body = bytes((i * 7) & 0x7F | 0x20 for i in range(300))
+    resp = b"HTTP/1.1 200 OK\r\nContent-Length: 300\r\n\r\n" + body
+    start = m.mem.units()
+    carry, status, total = _http_fetch(
+        m, [("data", resp[:100]), ("stall", 50 * SECOND),
+            ("data", resp[100:200]), ("stall", 50 * SECOND),
+            ("data", resp[200:]), ("end", CLOSED_BY_HOST)])
+    _check(m.mem.units() - start >= 100 * SECOND, "the model did not stall")
+    _check(carry is False and status == 200 and total == 300, "C=%s HTTP %d, "
+           "%d B after two 50 s stalls" % (carry, status, total))
+    m.no_violations()
+
+
+def test_silent_body_ends_at_60s_incomplete(prg=None, labels=None):
+    """A body that goes silent for good ends 60 s after its last byte with
+    C=1, and the menu says BODY INCOMPLETE."""
+    head = b"HTTP/1.1 200 OK\r\nContent-Length: 300\r\n\r\npartial"
+    m = _connected(Machine(prg, labels))
+    carry, status, _ = _http_fetch(m, [("data", head)])
+    quiet = (m.mem.units() - m.dev.last_data_at) / SECOND
+    _check(carry is True and status == 200, "a silent short body: C=%s, HTTP %d"
+           % (carry, status))
+    # The model's clock counts instructions, so in an M3_READ_FENCE=1 image
+    # one empty poll is seconds long, and the limit is seen only between polls.
+    limit = 80 if _read_fence(labels) else 63
+    _check(60 <= quiet < limit, "ended %.1f s after the last byte, expected "
+           "60 s" % quiet)
+    m.no_violations()
+    if _body_to_reu(labels):
+        return              # no REU in the model: that menu path cannot run
+    m = Machine(prg, labels)
+    m.dev.open_result = ("ok", 5)
+    m.call("do_net_init")
+    m.dev.on_write = [("data", head)]
+    m.mem.screen.clear()
+    m.mem.keys.extend(b"\r\r")
+    m.call("do_https_get", budget=200_000_000)
+    text = m.screen_text()
+    _check("BODY INCOMPLETE" in text, "a silent short body was not reported:\n"
+           + text)
+    m.no_violations()
+
+
+def test_rig_load_end_check(prg=None, labels=None):
+    """The demo rig's check that the disk LOAD ran to the end (VARTAB), with
+    the short load a device produced as the red case."""
+    sys.path.insert(0, str(REPO / "tools" / "uci"))
+    from _load_end import check_load_end
+    image = b"\x01\x08" + bytes(6457)        # the v0.6.1 demo: ends at $213A
+    for vartab, want in ((b"\x3a\x21", True), (b"\x26\x1f", False),
+                         (b"\x03\x08", False), (b"\x3b\x21", False),
+                         (b"\x3a", False), (b"", False)):
+        ok, reason = check_load_end(image, vartab)
+        _check(ok is want, "VARTAB %s: ok=%s (%s)" % (vartab.hex(), ok, reason))
 
 
 def _reject_ops(m, op, times):
@@ -2097,6 +2365,18 @@ TESTS = (
     test_read_pacing,
     test_ring_wraps_in_one_block,
     test_copy_counts_at_page_edges,
+    test_wedged_abort_is_89_through_every_caller,
+    test_aborted_queued_close_is_sent_again,
+    test_aborted_close_that_ran_is_confirmed,
+    test_twice_aborted_close_stays_owned,
+    test_sweep_frees_a_session_behind_a_busy_worker,
+    test_refused_release_is_sent_again,
+    test_refused_info_reports_82,
+    test_refused_command_shows_no_stale_status,
+    test_abort_cancels_an_open_in_flight,
+    test_slow_server_body_completes,
+    test_silent_body_ends_at_60s_incomplete,
+    test_rig_load_end_check,
 )
 
 # Need `make BACKEND=uci-m3 HTTPS_BODY_TO_REU=1` (flags.stamp says so); main

@@ -52,14 +52,11 @@ MUTANTS = [
     ("sweep-0..15", "ER-2/ER-9 CLOSE sweep 0..31", NET,
      "cmp #M3_SWEEP_HANDLES", "cmp #16", ["test_startup_sequence"]),
     ("sweep-rejected-skipped", "ER-2 a refused sweep CLOSE is retried", NET,
-     "        cmp #M3_EXEC_WEDGED\n        beq @init_fail\n"
-     "        cmp #M3_EXEC_REJECTED\n        beq @sweep_rejected\n"
-     "        bne @sweep_next             ; an ABORTed CLOSE completed (S 1.1)\n"
-     "@sweep_rejected:\n        dec m3_tries\n        bne @sweep_again\n"
-     "        lda #UCI_ERR_CMD_FAILED\n        sta net_last_error\n"
-     "        bne @init_fail              ; always\n",
-     "        cmp #M3_EXEC_WEDGED\n        beq @init_fail\n"
-     "        bne @sweep_next             ; an ABORTed CLOSE completed (S 1.1)\n",
+     "        dec m3_tries                ; (A keeps the outcome)\n"
+     "        bne @sweep_again\n        cmp #M3_EXEC_REJECTED\n",
+     "        cmp #M3_EXEC_REJECTED\n        beq @sweep_next\n"
+     "        dec m3_tries\n        bne @sweep_again\n"
+     "        cmp #M3_EXEC_REJECTED\n",
      ["test_sweep_retries_a_rejected_close",
       "test_sweep_retries_each_rejected_close",
       "test_sweep_fails_after_two_rejected_closes"]),
@@ -215,17 +212,16 @@ MUTANTS = [
      ["test_sweep_stops_at_a_wedge", "test_wedge_writes_nothing_more"]),
     ("no-release-retry", "Appendix A: resend an ABORTed `03 25`", NET,
      "        dec m3_tries\n        bne @rl_again\n", "",
-     ["test_release_is_retried_once"]),
+     ["test_release_is_retried_once", "test_refused_release_is_sent_again"]),
     # code review round (fix/uci-m3-client-review)
-    ("close-rejected-drops-owned", "a refused CLOSE push never ran", NET,
-     "        cmp #M3_EXEC_REJECTED\n        bne @c_fail                 ; wedged\n"
-     "        dec m3_tries\n        bne @c_again\n"
-     "        beq @c_fail                 ; rejected twice: still owned\n",
-     "        jmp @c_gone_fail\n",
-     ["test_rejected_close_is_retried", "test_unclosed_handle_stays_owned"]),
-    ("close-no-retry", "a refused CLOSE push is pushed again", NET,
-     "        dec m3_tries\n        bne @c_again\n        beq @c_fail ",
-     "        jmp @c_fail\n        beq @c_fail ", ["test_rejected_close_is_retried"]),
+    ("close-rejected-drops-owned", "a CLOSE with no reply keeps ownership", NET,
+     "        beq @c_fail                 ; no reply twice: still owned\n",
+     "        lda #0\n        sta m3_owned\n        sec\n        bcs @c_fail\n",
+     ["test_unclosed_handle_stays_owned", "test_twice_aborted_close_stays_owned"]),
+    ("close-no-retry", "a CLOSE with no reply is pushed again", NET,
+     "        dec m3_tries\n        bne @c_again\n",
+     "        jmp @c_fail\n",
+     ["test_rejected_close_is_retried", "test_aborted_queued_close_is_sent_again"]),
     ("connect-stomps-unclosed", "no Open over a handle not yet closed", NET,
      "        jsr net_tcp_close           ; one session at a time\n        lda m3_owned\n        beq :+\n",
      "        jsr net_tcp_close           ; one session at a time\n        jmp :+\n",
@@ -383,6 +379,63 @@ MUTANTS = [
      "        lda #<M3_B_POST_ABORT\n        ldx #>M3_B_POST_ABORT\n"
      "        jsr m3_abort_wait\n        bcs @x_wedged",
      ["test_rejected_push_abort_never_wedges"]),
+    # M3 fixes: wedge through every caller, CLOSE/`03 25`/INFO with no reply
+    ("wedged-as-rejected", "a wedged ABORT is $89, not a refusal", CMD,
+     "@x_wedged:\n        lda #M3_EXEC_WEDGED",
+     "@x_wedged:\n        lda #M3_EXEC_REJECTED",
+     ["test_wedged_abort_is_89_through_every_caller"]),
+    ("rejected-abort-02s", "the refused PUSH's ABORT wait is 45 s", CMD,
+     "        lda #<M3_B_UNKNOWN_PUSH\n        ldx #>M3_B_UNKNOWN_PUSH\n"
+     "        jsr m3_abort_wait\n        bcs @x_wedged",
+     "        lda #20\n        ldx #0\n"
+     "        jsr m3_abort_wait\n        bcs @x_wedged",
+     ["test_rejected_push_abort_never_wedges"]),
+    ("sweep-aborted-not-resent", "an ABORTed CLOSE may never have run", NET,
+     "        dec m3_tries                ; (A keeps the outcome)\n",
+     "        cmp #M3_EXEC_ABORTED\n        beq @sweep_next\n"
+     "        dec m3_tries\n",
+     ["test_sweep_frees_a_session_behind_a_busy_worker",
+      "test_sweep_continues_after_an_aborted_close"]),
+    ("sweep-aborted-forever", "no handle is retried for ever", NET,
+     "        dec m3_tries                ; (A keeps the outcome)\n",
+     "        cmp #M3_EXEC_ABORTED\n        beq @sweep_again\n"
+     "        dec m3_tries\n",
+     ["test_sweep_continues_after_an_aborted_close"]),
+    ("sweep-aborted-fails", "an ABORTed CLOSE does not stop the sweep", NET,
+     "        bne @sweep_next             ; ABORTed twice: leave this handle\n",
+     "", ["test_sweep_continues_after_an_aborted_close"]),
+    ("close-aborted-drops-owned", "an ABORTed CLOSE may never have run", NET,
+     "        cmp #M3_EXEC_WEDGED\n        beq @c_fail\n",
+     "        cmp #M3_EXEC_ABORTED\n        bne :+\n        lsr m3_owned\n"
+     "        jmp @c_fail\n:       cmp #M3_EXEC_WEDGED\n        beq @c_fail\n",
+     ["test_aborted_queued_close_is_sent_again",
+      "test_twice_aborted_close_stays_owned"]),
+    ("release-refused-not-resent", "a refused `03 25` leaks a session", NET,
+     "        cmp #M3_EXEC_WEDGED\n        beq @rl_out\n",
+     "        cmp #M3_EXEC_ABORTED\n        bne @rl_out\n",
+     ["test_refused_release_is_sent_again"]),
+    ("info-refused-no-code", "$82 on a refused INFO", NET,
+     "        lda #UCI_ERR_CMD_FAILED\n        bne @ic_set",
+     "        lda #0\n        beq @ic_fail\n        bne @ic_set",
+     ["test_refused_info_reports_82"]),
+    ("status-not-cleared", "a command with no reply has no status line", CMD,
+     "        sta m3_status_len           ; no line until this command's is read\n",
+     "", ["test_refused_command_shows_no_stale_status"]),
+    ("http-idle-not-rearmed", "the 60 s idle limit re-arms on data", HTTP,
+     "        bne @m3_progress\n        lda tcp_recv_tail+1\n"
+     "        cmp @m3_tail+1\n        bne @m3_progress\n",
+     "        bne @m3_loop_on\n        lda tcp_recv_tail+1\n"
+     "        cmp @m3_tail+1\n@m3_loop_on:\n",
+     ["test_slow_server_body_completes"]),
+    ("http-idle-30s", "the idle limit is 60 s", INC,
+     "M3_B_HTTP_IDLE      = 6000", "M3_B_HTTP_IDLE      = 3000",
+     ["test_slow_server_body_completes", "test_silent_body_ends_at_60s_incomplete"]),
+    ("http-idle-90s", "the idle limit is 60 s", INC,
+     "M3_B_HTTP_IDLE      = 6000", "M3_B_HTTP_IDLE      = 9000",
+     ["test_silent_body_ends_at_60s_incomplete"]),
+    ("short-body-unreported", "a body cut short is BODY INCOMPLETE", UI,
+     "        bit m3_body_short\n        bpl @close\n", "        jmp @close\n",
+     ["test_silent_body_ends_at_60s_incomplete"]),
 ]
 
 

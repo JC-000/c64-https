@@ -295,6 +295,8 @@ m3_put:
 ;                  net_last_error = $89.
 ;        WEDGED    bit 2 still set at the ABORT's deadline (ABORT + 12 s, or
 ;                  ABORT + 45 s after a refused push): m3_wedged, $89.
+; m3_status_len is cleared first: a command that was refused or ABORTed has
+; no status line, and the one of the command before it is not its reason.
 ; The error bit is cleared BEFORE the push, so in the wait it can only mean
 ; this push. The PUSH is its own write, never combined with ABORT. Nothing
 ; is written while bit 2 is set.
@@ -303,6 +305,8 @@ m3_put:
 m3_exec:
         sta m3_tmp2
         stx m3_tmp2+1
+        lda #0
+        sta m3_status_len           ; no line until this command's is read
         lda #UCI_CTRL_CLR_ERR
         sta UCI_CONTROL
         jsr m3_settle

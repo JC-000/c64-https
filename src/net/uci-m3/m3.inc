@@ -44,11 +44,11 @@ M3_STATUS_MAX       = 40        ; every M3 status line is <= 40 B (ER-8);
                                 ; <= 3 digits (40 B: "13,...PEER RESET: <errno>",
                                 ; "94,...NAME MISMATCH: 0xFFFFFFFF"). The rest
                                 ; of a longer line is read out and dropped.
-M3_SWEEP_HANDLES    = 32        ; the handle range 0..31 (ER-9): the firmware
-                                ; now has 32 connection slots (MEMP_NUM_NETCONN
-                                ; 32; it was 16 at #997 6271e7e2). An older
-                                ; 16-slot firmware answers 12,ERROR ON CLOSE: 9
-                                ; for the rest, which touches nothing.
+M3_SWEEP_HANDLES    = 32        ; the handle range 0..31 (ER-9):
+                                ; MEMP_NUM_NETCONN is 32 from 1541ultimate
+                                ; a022d2192 (16 at #997 6271e7e2). A 16-slot
+                                ; firmware answers 12,ERROR ON CLOSE: 9 for
+                                ; the rest, which touches nothing.
 
 ; --- The deadline clock (ER-1 "Clock") ------------------------------------
 ; CIA2 timer A divides PHI2 by M3_UNIT_CYCLES; timer B counts its underflows.
@@ -61,10 +61,11 @@ M3_SWEEP_HANDLES    = 32        ; the handle range 0..31 (ER-9): the firmware
 M3_UNIT_CYCLES      = 10227
 
 ; Bounds, in units (ER-1). B counts from the PUSH; the post-ABORT wait runs
-; to the LATER of PUSH + B and ABORT + 12 s. Every ABORT here is written at
-; PUSH + B, so that is simply ABORT + 12 s — except at startup and on an
-; entry that finds the interface busy, where the PUSH time is unknown and
-; ER-1 says ABORT + 45 s.
+; to the LATER of PUSH + B and ABORT + 12 s. A timed-out command is ABORTed
+; at PUSH + B, so that is simply ABORT + 12 s. Three ABORTs have no known
+; PUSH time and ER-1 says ABORT + 45 s: at startup, on an entry that finds
+; the interface busy, and after a refused PUSH (what it collided with is
+; not ours).
 M3_B_OPEN           = 4500      ; OPEN_TLS: 45 s (worst case 41.1 s, S 4.3)
 M3_B_TLS            = 1200      ; every other command here: 12 s (<= 11.1 s)
 M3_B_POST_ABORT     = 1200      ; ABORT + 12 s
