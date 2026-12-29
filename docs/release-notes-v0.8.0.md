@@ -6,10 +6,9 @@ Built from the commit tagged `v0.8.0`. Submodule pins: `libs/nistcurves`
 v0.18.0 (v0.17.0 in v0.7.1); unchanged are `libs/sha2` v0.2.0, `libs/x25519`
 v0.16.0, `libs/mlkem` v0.6.0 and ip65 `25a9c5a` (untagged).
 
-This release covers the merged PRs since v0.7.1: #353, #354, #356 and #357.
-The UCI images verify signatures much faster, their network and trust-store
-error paths are stricter, and `uci-comb` builds again with the longest store
-folder. **All three native images changed bytes since v0.7.1**, and each UCI
+This release covers these PRs since v0.7.1: #353, #354, #356 and #357.
+The UCI images verify signatures much faster, and their network and trust-store
+error paths are stricter. **All three native images changed bytes since v0.7.1**, and each UCI
 image needs the verifier file of this release.
 
 ---
@@ -18,8 +17,9 @@ image needs the verifier file of this release.
 
 The newer `libs/nistcurves` makes the ECDSA verify much faster. Measured on an
 Ultimate 64 Elite (firmware 3.15a, a development build `b0aef6add`, core 1.51),
-2026-12-28, means in seconds. "Before" is the last commit on the v0.17.0 pin,
-"after" the commit that moved to v0.18.0; neither is a release image.
+2026-12-28, means in seconds. "Before" is e4419fb, the last commit on the
+v0.17.0 pin; "after" is e29adbf, on #356's branch. Neither is a release image,
+and #357 changed the `uci-comb` image afterwards.
 
 | measurement | n | `uci-onchip` before → after | `uci-comb` before → after |
 |---|---|---|---|
@@ -29,14 +29,15 @@ Ultimate 64 Elite (firmware 3.15a, a development build `b0aef6add`, core 1.51),
 | P-384 chain check, en.wikipedia.org, 48 MHz | 2 before, 3 after | 97.74 → 47.24 | 92.55 → 42.09 |
 | boot precompute, 48 MHz | 2 | none | 42.22 → 33.52 |
 
-The verify rows time the shipped builds. The handshake rows use a test build
+The verify and boot rows use the release build arguments. The handshake rows use a test build
 with a server-name override, and the chain check rows a build with a test
 trust-store folder.
 
 - Against en.wikipedia.org itself, in the chain check runs (n=4 each), handshake
   + GET went from 50.5-52.4 s to 35.3-35.7 s on `uci-onchip`, and from
-  39.6-39.9 s to 34.4-35.3 s on `uci-comb` (one comb run of 120.49 s, cause not
-  found, is left out of the "before" figure).
+  39.6-39.9 s to 34.4-35.3 s on `uci-comb`. Left out of the comb "before" figure
+  is one run of 120.49 s; it came after a first fetch in the same boot that ended
+  in `TCP CONNECT FAILED`. The cause of neither was found.
 - From starting `uci-comb` to the menu: 44.2 s before, 35.3 s after (n=2). The
   boot screen now says `34S AT 48MHZ`.
 - At 1 MHz, a `uci-onchip` test build took 1,603.3 s for handshake + GET against
@@ -66,17 +67,18 @@ boot. **If in doubt, take `uci-onchip`.**
   delete both to start an empty store. If the named file is lost and the other
   is good, an empty (0 byte) file in its place keeps the other file's hosts,
   which can be older than what the lost file held.
-- Two smaller refusals (#354): the first file changing between the two reads of
-  one load is `TRUST FAIL 0B`, and a file of 4 bytes or fewer is always read as
-  a damaged save.
+- Two smaller changes (#354). The first file changing between the two reads of
+  one load is now `TRUST FAIL 0B`. A file of 4 bytes or fewer is now always
+  treated as an interrupted save, so a good second file is still used.
 
 ### Network errors (UCI images, #353)
 
 - A command the Ultimate rejects is now aborted properly. Before, the next
   command could be read as the rest of the rejected one, and a socket could stay
   open.
-- A rejected connect or close is reported as a failure. A connect that fails
-  after the socket was opened closes it (but see Known limits).
+- A rejected connect is reported as a failure. A connect that fails after the
+  socket was opened closes it (but see Known limits). A rejected close is now
+  returned to the caller as a failure, but the client prints nothing for it.
 - A send the Ultimate answers with nothing written, or more than was asked, now
   fails instead of reporting success or writing other memory to the socket.
 
@@ -85,7 +87,8 @@ a model of the interface.
 
 ### If you build it yourself
 
-- `uci-comb` links again with a 33-character `TRUST_STORE_DIR` (#357).
+- After a failed link of the verifier file, the next `make` with other options
+  no longer stops in its own cleanup (#357).
 - `libs/nistcurves` must be v0.18.x: run
   `git submodule update --init --recursive` (#356).
 
@@ -96,7 +99,7 @@ a model of the interface.
 - **Replace the verifier file.** Copy `VERIFIERS-ONCHIP-0.8.0.BIN` (for
   `uci-onchip`) or `VERIFIERS-COMB-0.8.0.BIN` (for `uci-comb`) to
   `/USB1/C64-HTTPS/`. Each release needs its own verifier file: the image holds
-  the hashes of its file, and the layout of the onchip file changed in this
+  the hashes of its file, and the layout of both files changed in this
   release. Do not rename an older file (not tried on a device; the image refuses
   a part whose hash does not match). The image opens the exact name; without it a first use prints `CA NOT VERIFIED 60` and asks
   `TRUST THIS KEY? Y/N`.
@@ -165,8 +168,8 @@ record a version.
 | PR | what ran |
 |---|---|
 | #353 | boot, local listener, forged server Finished, github.com and en.wikipedia.org on both UCI products, browserleaks.com on comb: the success paths only |
-| #354 | the trust store rig on four UCI builds, a reset during a save at 1 MHz (onchip passed; on comb it did not complete), the trust policy rig on both UCI products. github.com `/` came back truncated, as it did on the base commit |
-| #356 | boot, local listener, forged Finished, github.com, the Wikipedia article (onchip), browserleaks.com (comb), the P-384 chain check with a following handshake in the same boot, a damaged verifier file (onchip), trust store and trust policy on both; the timings above |
+| #354 | the trust store rig on four UCI builds, a reset during a save at 1 MHz (onchip passed; on comb it did not complete), the trust policy rig on both UCI products. github.com `/` came back truncated, as it did on the onchip build of the base commit |
+| #356 | boot and local listener on both (the first comb boot check failed and passed on rerun; the device's REU being off and its clock at 1 MHz is the inferred cause); forged Finished, github.com `/robots.txt` and the Wikipedia article on onchip only; browserleaks.com on comb; the P-384 chain check of Wikipedia with a following handshake in the same boot; a damaged verifier file (onchip); trust store (onchip also with a reset during a save, at 1 MHz) and trust policy on both; the timings above. The chain check of github.com exited 1 on both products: the rig expected the old CA, but the site had moved to a leaf under a P-384 anchor and served a second key on the next fetch. The product gave `CHAIN OK` and refused the changed key, as designed. The rig was fixed (430c5be) and passed when run again, on onchip only |
 | #357 | the comb image: local listener, boot, browserleaks.com, the Wikipedia article, chain checks, trust store and trust policy; a boot check of a 33-character-folder build |
 
 ---
