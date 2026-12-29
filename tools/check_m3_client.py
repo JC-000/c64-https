@@ -267,12 +267,17 @@ class M3Device:
             self.abort_pending = True
             self.abort_due = None
         if value & CTRL_PUSH:
+            rejected = self.pushes_rejected
             if self.state != ST_IDLE or self.new_command:
                 self.error_busy = True
                 self.pushes_rejected += 1
             else:
                 self._push(bytes(self.cmd), now)
-            self.cmd = bytearray()
+                # A test wrapper can refuse inside _push as well.  Only an
+                # accepted PUSH rewinds the command buffer; a refused one
+                # leaves its bytes for the next command to append to.
+                if self.pushes_rejected == rejected:
+                    self.cmd = bytearray()
 
     # ----------------------------------------------------------------- Nios --
     def _push(self, cmd, now):
@@ -1334,6 +1339,51 @@ def _reject_ops(m, op, times):
     m.dev._push = push
 
 
+def test_rejected_close_bytes_are_not_duplicated(prg=None, labels=None):
+    """A refused PUSH keeps its bytes: a retried CLOSE is exactly `03 09 05`."""
+    m = _connected(Machine(prg, labels))
+    _reject_ops(m, 0x09, 1)
+    n = len(m.dev.commands())
+    _check(m.call("net_tcp_close") is False, "net_tcp_close C=1 after a retry")
+    _check(m.dev.pushes_rejected == 1, "the CLOSE PUSH was not refused")
+    _check(m.dev.commands()[n:] == [b"\x03\x09\x05"],
+           "commands after the refused CLOSE were %r, expected exactly "
+           "`03 09 05`" % [c.hex() for c in m.dev.commands()[n:]])
+
+
+def test_rejected_open_bytes_are_not_prefixed(prg=None, labels=None):
+    """A refused OPEN_TLS must not put its bytes in front of the next command."""
+    m = Machine(prg, labels)
+    _check(m.init() is False, "net_init failed")
+    _reject_ops(m, 0x21, 1)
+    _check(m.connect() is True, "a rejected Open returned C=0")
+    _check(m.dev.pushes_rejected == 1, "the OPEN_TLS PUSH was not refused")
+    n = len(m.dev.commands())
+    m.connect()                         # INFO, then a new OPEN_TLS
+    want = [b"\x03\x23\xff", b"\x03\x21\xbb\x01\x00\x01example.org"]
+    _check(m.dev.commands()[n:] == want,
+           "commands after the refused OPEN were %r, expected exactly %r"
+           % ([c.hex() for c in m.dev.commands()[n:]],
+              [c.hex() for c in want]))
+
+
+def test_abort_resets_command_buffer(prg=None, labels=None):
+    """CLR_ERR and DATA_ACC keep command bytes; the ABORT reset drops them."""
+    now = [0]
+    dev = M3Device(lambda: now[0])
+    dev.write(0xDF1D, 0x03)
+    dev.write(0xDF1D, 0x09)
+    dev.write(0xDF1C, CTRL_CLR)
+    dev.write(0xDF1C, CTRL_ACC)
+    _check(dev.cmd == b"\x03\x09", "CLR_ERR or DATA_ACC emptied the command buffer")
+    dev.write(0xDF1C, CTRL_ABORT)
+    now[0] += 1
+    dev._advance()                      # arm the reset
+    now[0] += 1
+    dev._advance()                      # service the reset
+    _check(dev.cmd == b"", "the ABORT reset did not empty the command buffer")
+
+
 def test_rejected_close_is_retried(prg=None, labels=None):
     """A CLOSE whose push was refused never ran: it is pushed again, and the
     session is closed."""
@@ -1797,6 +1847,9 @@ TESTS = (
     test_wedge_halts_the_ui,
     test_sweep_stops_at_a_wedge,
     test_release_is_retried_once,
+    test_rejected_close_bytes_are_not_duplicated,
+    test_rejected_open_bytes_are_not_prefixed,
+    test_abort_resets_command_buffer,
     test_rejected_close_is_retried,
     test_unclosed_handle_stays_owned,
     test_short_open_reply_is_released,
