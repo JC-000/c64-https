@@ -282,7 +282,7 @@ def run_product(prod, T):
         T.check(name3 != name and final3 != final2, "the version changes the compiled name and the PRG")
 
         # a long store folder must still LINK (every character of TRUST_STORE_DIR lands in the store's
-        # path string; the hardware rigs use /USB1/c64https-test, the Makefile allows 33 chars of dir)
+        # path string; the hardware rigs use /USB1/c64https-test, trust_store.s accepts 33 chars of dir)
         (root / "build/c64-https.prg").unlink()
         longdir = "/USB1/" + "c64https-test-" + "x" * (33 - len("/USB1/c64https-test-"))
         assert len(longdir) == 33, longdir
