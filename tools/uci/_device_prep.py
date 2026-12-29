@@ -29,7 +29,8 @@ The rigs were doing neither half of that consistently:
   of blaming that on firmware.
 * **#212 (second half) — no run recorded the device state it ran against.**
   A peer lane left the device at 1 MHz with the REU disabled; the next comb
-  run's boot precompute (~34 s at 48 MHz, ~34 min at 1 MHz) could not finish
+  run's boot precompute (~34 s at 48 MHz at libs/nistcurves v0.18.0; ~34 min
+  at 1 MHz, measured at an older pin) could not finish
   inside the rig's boot budget and failed in a way that reads exactly like a
   code defect. It was diagnosed only because a prep had printed its
   before-state.

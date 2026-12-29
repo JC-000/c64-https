@@ -9,7 +9,8 @@ v0.16.0, `libs/mlkem` v0.6.0 and ip65 `25a9c5a` (untagged).
 This release covers these PRs since v0.7.1: #353, #354, #356 and #357.
 The UCI images verify signatures much faster, and their network and trust-store
 error paths are stricter. **All three native images changed bytes since v0.7.1**, and each UCI
-image needs the verifier file of this release.
+image needs the verifier file of this release. `ip65-onchip` changed only
+through the `libs/nistcurves` pin (#356).
 
 ---
 
@@ -67,8 +68,8 @@ boot. **If in doubt, take `uci-onchip`.**
   delete both to start an empty store. If the named file is lost and the other
   is good, an empty (0 byte) file in its place keeps the other file's hosts,
   which can be older than what the lost file held.
-- Two smaller changes (#354). The first file changing between the two reads of
-  one load is now `TRUST FAIL 0B`. A file of 4 bytes or fewer is now always
+- Two smaller changes (#354). `TRUSTED-HOSTS.A` changing to another valid
+  version between the two reads of one load is now `TRUST FAIL 0B` too. A file of 4 bytes or fewer is now always
   treated as an interrupted save, so a good second file is still used.
 
 ### Network errors (UCI images, #353)
@@ -76,9 +77,9 @@ boot. **If in doubt, take `uci-onchip`.**
 - A command the Ultimate rejects is now aborted properly. Before, the next
   command could be read as the rest of the rejected one, and a socket could stay
   open.
-- A rejected connect is reported as a failure. A connect that fails after the
-  socket was opened closes it (but see Known limits). A rejected close is now
-  returned to the caller as a failure, but the client prints nothing for it.
+- A connect that fails after the socket was opened closes it (but see Known
+  limits). A rejected close is now returned to the caller as a failure, but the
+  client prints nothing for it.
 - A send the Ultimate answers with nothing written, or more than was asked, now
   fails instead of reporting success or writing other memory to the socket.
 
@@ -87,8 +88,8 @@ a model of the interface.
 
 ### If you build it yourself
 
-- After a failed link of the verifier file, the next `make` with other options
-  no longer stops in its own cleanup (#357).
+- After a failed link of the verifier file, the next `make` with a changed
+  `TRUST_STORE_DIR` or target host no longer stops in its own cleanup (#357).
 - `libs/nistcurves` must be v0.18.x: run
   `git submodule update --init --recursive` (#356).
 
@@ -169,8 +170,8 @@ record a version.
 |---|---|
 | #353 | boot, local listener, forged server Finished, github.com and en.wikipedia.org on both UCI products, browserleaks.com on comb: the success paths only |
 | #354 | the trust store rig on four UCI builds, a reset during a save at 1 MHz (onchip passed; on comb it did not complete), the trust policy rig on both UCI products. github.com `/` came back truncated, as it did on the onchip build of the base commit |
-| #356 | boot and local listener on both (the first comb boot check failed and passed on rerun; the device's REU being off and its clock at 1 MHz is the inferred cause); forged Finished, github.com `/robots.txt` and the Wikipedia article on onchip only; browserleaks.com on comb; the P-384 chain check of Wikipedia with a following handshake in the same boot; a damaged verifier file (onchip); trust store (onchip also with a reset during a save, at 1 MHz) and trust policy on both; the timings above. The chain check of github.com exited 1 on both products: the rig expected the old CA, but the site had moved to a leaf under a P-384 anchor and served a second key on the next fetch. The product gave `CHAIN OK` and refused the changed key, as designed. The rig was fixed (430c5be) and passed when run again, on onchip only |
-| #357 | the comb image: local listener, boot, browserleaks.com, the Wikipedia article, chain checks, trust store and trust policy; a boot check of a 33-character-folder build |
+| #356 | boot and local listener on both (the first comb boot check failed and passed on rerun; the device's REU being off and its clock at 1 MHz is the inferred cause); forged Finished, github.com `/robots.txt` and the Wikipedia article on onchip only; browserleaks.com on comb; the P-384 chain check of Wikipedia with a following handshake in the same boot; a damaged verifier file (onchip); trust store (onchip also with a reset during a save, at 1 MHz) and trust policy on both; the timings above. The chain check of github.com exited 1 on both products: the rig expected the old CA, but the site had moved to a leaf under a P-384 anchor and served a second key on the next fetch. The product gave `CHAIN OK` and refused the changed key, as designed. The rig was fixed (430c5be) and passed when run again, on onchip only; in that run, handshake + GET to github.com `/` took 113 s (39 s in an earlier run the same day), not explained |
+| #357 | the comb image: local listener, boot, browserleaks.com, the Wikipedia article, chain checks (with the fixed rig, github.com passed twice), trust store and trust policy; a boot check of a 33-character-folder build |
 
 ---
 

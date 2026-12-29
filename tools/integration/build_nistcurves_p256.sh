@@ -77,8 +77,9 @@ if [ "$PROFILE" = "onchip-comb" ]; then
     # one upstream actually ships.
     #
     # Consumer boot obligation still grows by ec_precompute_256 (REU
-    # bank 2 $0000-$3FFF anchors, SPEC §8.3/§8.5): measured 45 s at
-    # 48 MHz on a U64E, i.e. ~36 min at 1 MHz. See c64-https#120 for
+    # bank 2 $0000-$3FFF anchors, SPEC §8.3/§8.5): 33.5 s at 48 MHz on a
+    # U64E (libs/nistcurves v0.18.0); ~34 min at 1 MHz (measured in VICE at
+    # an older pin, libs/nistcurves/CHANGELOG.md). See c64-https#120 for
     # loading the table from disk instead.
     UPSTREAM_TARGET="lib-p256-comb-onchip"
     UPSTREAM_ARCHIVE="$LIB_BUILD/lib/nistcurves-p256-comb-onchip.a"
