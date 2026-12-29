@@ -610,7 +610,7 @@ def _body_to_reu(labels=None):
 
 def _read_fence(labels=None):
     """True for an M3_READ_FENCE=1 image (read off flags.stamp, as
-    _body_to_reu does): every UCI READ fenced, the pre-change client."""
+    _body_to_reu does): every UCI READ fenced, the old read pacing."""
     stamp = Path(labels or LABELS).parent / "flags.stamp"
     if not stamp.is_file():
         raise Unavailable("%s is missing: cannot tell whether the image "
@@ -1722,6 +1722,57 @@ def test_close_that_did_not_run_stays_owned(prg=None, labels=None):
                [c.hex() for c in m.dev.commands()[n:]]))
         _check(m.peek("m3_owned") == 1 and 5 in m.dev.sessions, "%r: ownership "
                "of an open session was dropped" % line)
+        _check(m.peek("net_tcp_state") == NET_TCP_CLOSED, "%r: after a failed "
+               "close the state is $%02X, so net_poll would go on reading"
+               % (line, m.peek("net_tcp_state")))
+        m.no_violations()
+
+
+def test_close_leaves_interface_idle(prg=None, labels=None):
+    """The CLOSE's reply is accepted, whatever it says: the next command
+    finds the interface idle and needs no ABORT."""
+    for lines, failed in (((), False), ((CLOSE_UNOWNED,), False),
+                          ((b"86,INTERNAL ERROR",), False),
+                          ((b"86,INTERNAL ERROR",) * 2, True)):
+        m = _connected(Machine(prg, labels))
+        _close_answers(m, lines)
+        _check(m.call("net_tcp_close") is failed, "%r: carry" % (lines,))
+        _check(m.dev.idle, "%r: the interface is not idle after net_tcp_close"
+               % (lines,))
+        m.no_violations()
+
+
+def test_close_two_pushes_across_mixed_failures(prg=None, labels=None):
+    """One budget of two PUSHes per close, whatever mix of failures: refused,
+    ABORTed, answered 86."""
+    bad = b"86,INTERNAL ERROR"
+    for mix in (("refused", bad), (bad, "refused"),
+                ("aborted", bad), (bad, "aborted")):
+        m = _connected(Machine(prg, labels))
+        real_push, real_exec = m.dev._push, m.dev._execute
+        plan, pushes, now_running = list(mix) + [bad] * 2, [], []
+        def push(cmd, now):
+            if cmd[1] != 0x09:
+                return real_push(cmd, now)
+            kind = plan.pop(0)
+            pushes.append(kind)
+            if kind == "refused":
+                m.dev.error_busy = True
+                m.dev.pushes_rejected += 1
+                m.dev.state = ST_IDLE
+                return
+            now_running[:] = [kind]
+            real_push(cmd, now)
+        def execute(cmd, now):
+            if cmd[1] != 0x09:
+                return real_exec(cmd, now)
+            if now_running[0] == "aborted":
+                return [], OK, 15 * SECOND
+            return [], now_running[0], FAST
+        m.dev._push, m.dev._execute = push, execute
+        _check(m.call("net_tcp_close") is True, "%r: C=0" % (mix,))
+        _check(pushes == list(mix), "%r: CLOSE pushed %d times: %r"
+               % (mix, len(pushes), pushes))
         m.no_violations()
 
 
@@ -1799,16 +1850,55 @@ def test_timeout_abort_wait_is_12s(prg=None, labels=None):
     m.call("net_poll")
     waited = (m.mem.units() - m.dev.abort_times[-1]) / SECOND
     _check(m.peek("m3_wedged") & 0x80, "not wedged")
-    _check(12 <= waited < 14, "gave the ABORT up after %.1f s, expected 12 s"
+    _check(12 <= waited < 12.5, "gave the ABORT up after %.2f s, expected 12 s"
            % waited)
     m.no_violations()
 
 
+# Stand-ins for the tools the packager runs, so it can go all the way to a
+# README in a scratch directory. They check nothing about a build.
+_STUBS = {
+    "make": r"""#!/bin/sh
+[ "$1" = clean ] && { rm -rf build; exit 0; }
+mkdir -p build/net/uci-m3
+printf PRG > build/c64-https.prg
+printf '%s\n' BACKEND=uci-m3 'LD65FLAGS=-C cfg/c64-https-uci-m3.cfg x' \
+    'CA65FLAGS= -D BACKEND_UCI=1 -D BACKEND_UCI_M3=1' 'TOOLCHAIN=ca65 /x 0' \
+    > build/flags.stamp
+printf '.define %s\n' 'HTTPS_HOST_STR "en.wikipedia.org"' \
+    'HTTPS_PATH_STR "/wiki/Commodore_64"' 'HTTPS_SNI_STR ""' \
+    > build/https_host.inc
+echo 'build/net/uci-m3/net.o: src/net/uci-m3/net.s' > build/net/uci-m3/net.d
+""",
+    "c1541": r"""#!/bin/sh
+case "$1 $3" in
+    "-format "*) : > "$4" ;;
+    "-attach -write") cp "$4" "$2.f" ;;
+    "-attach -read") cp "$2.f" "$5" ;;
+    "-attach -list") echo '1 "c64-https-m3" prg' ;;
+esac
+""",
+    "git": r"""#!/bin/sh
+case "$1" in
+    status) printf %s "$FAKE_DIRTY" ;;
+    rev-parse) echo 0000000000000000000000000000000000000000 ;;
+    cat-file) exit 1 ;;
+esac
+""",
+    "shasum": r"""#!/bin/sh
+case "$FAKE_SHA_FAIL $*" in "1 "*README.txt*) exit 1 ;; esac
+exec "$REAL_SHASUM" "$@"
+""",
+}
+
+
 def _run_packager(edit, env_extra=None):
     """build_m3_demo.sh, its MEASURED_* assignments rewritten by `edit`, run
-    in an empty directory: it can get as far as announcing the build, where
-    it fails for want of a Makefile."""
+    over stub tools in a scratch directory that already holds an older
+    README.txt and SHA256SUMS. Returns (it started to build, exit status,
+    stderr, {name: text} of the two files left)."""
     import re
+    import shutil
     import subprocess
     import tempfile
     text = (REPO / "tools" / "package" / "build_m3_demo.sh").read_text()
@@ -1818,37 +1908,65 @@ def _run_packager(edit, env_extra=None):
         script = Path(tmp) / "tools" / "package" / "build_m3_demo.sh"
         script.parent.mkdir(parents=True)
         script.write_text(text)
+        bin_dir = Path(tmp) / "bin"
+        bin_dir.mkdir()
+        for name, body in _STUBS.items():
+            (bin_dir / name).write_text(body)
+            (bin_dir / name).chmod(0o755)
+        out = Path(tmp) / "dist" / "m3-demo"
+        out.mkdir(parents=True)
+        files = ("README.txt", "SHA256SUMS")
+        for name in files:
+            (out / name).write_text("older run\n")
         env = {k: v for k, v in os.environ.items()
                if not k.startswith(("MEASURED_", "M3_DEMO_", "MAKE", "GIT_"))}
-        env.update({"C1541": "true", **(env_extra or {})})
+        env.update({"C1541": str(bin_dir / "c1541"), "FAKE_DIRTY": "",
+                    "FAKE_SHA_FAIL": "",
+                    "REAL_SHASUM": shutil.which("shasum"),
+                    "PATH": "%s%s%s" % (bin_dir, os.pathsep, env["PATH"]),
+                    **(env_extra or {})})
         r = subprocess.run(["bash", str(script)], env=env, cwd=tmp,
                            capture_output=True, text=True, timeout=60)
-    return "[m3-demo] building:" in r.stdout, r.stderr
+        left = {n: (out / n).read_text() for n in files if (out / n).exists()}
+    return "[m3-demo] building:" in r.stdout, r.returncode, r.stderr, left
 
 
 def test_package_refuses_unset_figures(prg=None, labels=None):
     """The README is not written from values nobody filled in: any one
-    MEASURED_* left UNSET, or figures dated another day than the run, stops
-    the packager before it builds. M3_DEMO_MEASURE=1 builds anyway (the PRG
-    the run needs)."""
+    MEASURED_* left UNSET or empty, or figures dated another day than the
+    run, stops the packager before it builds. M3_DEMO_MEASURE=1 builds (the
+    PRG the run needs) and writes no README. No run that fails leaves one."""
     import re
     names = re.findall(r"^(MEASURED_\w+)=", (REPO / "tools" / "package" /
                        "build_m3_demo.sh").read_text(), flags=re.M)
-    built, err = _run_packager(lambda n, v: '"x"')
-    _check(built, "every value filled, yet it did not build: " + err)
+    filled = lambda n, v: '"x"'
+    built, rc, err, left = _run_packager(filled)
+    _check(built and rc == 0 and len(left) == 2 and
+           "older run" not in "".join(left.values()),
+           "every value filled, yet no package: rc=%d %r %r"
+           % (rc, err, sorted(left)))
     _check("MEASURED_FIGURES_DATE" in names, "no MEASURED_FIGURES_DATE")
     for name in names:
-        built, err = _run_packager(
-            lambda n, v: '"UNSET"' if n == name else '"x"')
-        _check(not built and name in err, "%s unset: built=%s, %r"
-               % (name, built, err))
-    built, err = _run_packager(
+        for value in ('"UNSET"', '""'):
+            built, rc, err, left = _run_packager(
+                lambda n, v: value if n == name else '"x"')
+            _check(not built and rc != 0 and name in err, "%s=%s: built=%s, "
+                   "%r" % (name, value, built, err))
+            _check(not left, "%s=%s refused, but an older %s is still there"
+                   % (name, value, sorted(left)))
+    built, rc, err, left = _run_packager(
         lambda n, v: '"y"' if n == "MEASURED_FIGURES_DATE" else '"x"')
-    _check(not built and "figures" in err, "stale figures: built=%s, %r"
-           % (built, err))
-    built, err = _run_packager(lambda n, v: '"UNSET"',
-                               {"M3_DEMO_MEASURE": "1"})
-    _check(built, "M3_DEMO_MEASURE=1 did not build: " + err)
+    _check(not built and "figures" in err and not left,
+           "stale figures: built=%s, %r, left %r" % (built, err, sorted(left)))
+    built, rc, err, left = _run_packager(lambda n, v: '"UNSET"',
+                                         {"M3_DEMO_MEASURE": "1"})
+    _check(built and rc == 0, "M3_DEMO_MEASURE=1 did not build: " + err)
+    _check(not left, "M3_DEMO_MEASURE=1 left %r" % sorted(left))
+    for what, env in (("a dirty tree", {"FAKE_DIRTY": "?? x"}),
+                      ("a failure after the README", {"FAKE_SHA_FAIL": "1"})):
+        built, rc, err, left = _run_packager(filled, env)
+        _check(rc != 0 and not left, "%s: rc=%d, left %r"
+               % (what, rc, sorted(left)))
 
 
 def _reject_ops(m, op, times):
@@ -2301,8 +2419,8 @@ READ_GAP_BUDGET = {0xDF1C: 64, 0xDF1D: 16, 0xDF1E: 40, 0xDF1F: 16}
 def test_read_pacing(prg=None, labels=None):
     """Read pacing (m3.inc): a uci_fence after EVERY write to $DF1C/$DF1D,
     and no delay after any read of $DF1C-$DF1F -- unless the image is
-    M3_READ_FENCE=1, where every read is fenced too (the pre-change
-    client). The body copy must cost a handful of instructions per byte.
+    M3_READ_FENCE=1, where every read is fenced too (the old read
+    pacing). The body copy must cost a handful of instructions per byte.
 
     What it detects, on the four traced flows only (_pacing_flows):
       - a write with no uci_fence after it, seen by execution: fewer SBC #1
@@ -2536,6 +2654,8 @@ TESTS = (
     test_close_that_did_not_run_stays_owned,
     test_close_answered_86_once_is_sent_again,
     test_close_86_tells_the_user_and_recovers,
+    test_close_leaves_interface_idle,
+    test_close_two_pushes_across_mixed_failures,
     test_aborted_read_leaves_no_status_line,
     test_aborted_info_reports_89,
     test_timeout_abort_wait_is_12s,
