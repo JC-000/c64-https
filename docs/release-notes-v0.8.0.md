@@ -1,0 +1,199 @@
+# c64-https v0.8.0 — faster certificate crypto
+
+**For demonstration and educational purposes only. It is not cryptographically secure.**
+
+Built from the commit tagged `v0.8.0`. Submodule pins: `libs/nistcurves`
+v0.18.0 (v0.17.0 in v0.7.1); unchanged are `libs/sha2` v0.2.0, `libs/x25519`
+v0.16.0, `libs/mlkem` v0.6.0 and ip65 `25a9c5a` (untagged).
+
+This release covers the merged PRs since v0.7.1: #353, #354, #356 and #357.
+The UCI images verify signatures much faster, their network and trust-store
+error paths are stricter, and `uci-comb` builds again with the longest store
+folder. **All three native images changed bytes since v0.7.1**, and each UCI
+image needs the verifier file of this release.
+
+---
+
+## Speed
+
+The newer `libs/nistcurves` makes the ECDSA verify much faster. Measured on an
+Ultimate 64 Elite (firmware 3.15a, a development build `b0aef6add`, core 1.51),
+2026-12-28, means in seconds. "Before" is the last commit on the v0.17.0 pin,
+"after" the commit that moved to v0.18.0; neither is a release image.
+
+| measurement | n | `uci-onchip` before → after | `uci-comb` before → after |
+|---|---|---|---|
+| P-256 verify, 48 MHz | 3 | 27.60 → 11.63 | 15.50 → 10.87 |
+| P-256 verify, 16 MHz | 3 | 81.52 → 34.07 | 45.46 → 31.76 |
+| handshake + GET, local listener, 48 MHz | 3 | 49.30 → 34.37 | 38.83 → 33.67 |
+| P-384 chain check, en.wikipedia.org, 48 MHz | 2 before, 3 after | 97.74 → 47.24 | 92.55 → 42.09 |
+| boot precompute, 48 MHz | 2 | none | 42.22 → 33.52 |
+
+The verify rows time the shipped builds. The handshake rows use a test build
+with a server-name override, and the chain check rows a build with a test
+trust-store folder.
+
+- Against en.wikipedia.org itself, in the chain check runs (n=4 each), handshake
+  + GET went from 50.5-52.4 s to 35.3-35.7 s on `uci-onchip`, and from
+  39.6-39.9 s to 34.4-35.3 s on `uci-comb` (one comb run of 120.49 s, cause not
+  found, is left out of the "before" figure).
+- From starting `uci-comb` to the menu: 44.2 s before, 35.3 s after (n=2). The
+  boot screen now says `34S AT 48MHZ`.
+- At 1 MHz, a `uci-onchip` test build took 1,603.3 s for handshake + GET against
+  the local listener (n=1). There is no comparable "before" figure.
+
+### What `uci-comb` still buys
+
+At 48 MHz it is now only a little quicker than `uci-onchip`: verify 10.9 s
+against 11.6 s, local handshake + GET 33.7 s against 34.4 s, chain check 42.1 s
+against 47.2 s. It costs an REU (bank 2) and the 33.5 s table build at every
+boot. **If in doubt, take `uci-onchip`.**
+
+---
+
+## What you may notice
+
+### The trust store (UCI images)
+
+- **A store with one of its two files missing is now refused** (#354). Before,
+  the client used the file that was left, which could be the older one: the
+  firmware answers `FILE DOESN'T EXIST` for a disk error too (from reading its
+  source; not reproduced). Now the missing file is named
+  (`TRUSTED-HOSTS.B UNREADABLE`, or `.A`), then `TRUST FAIL 04` and
+  `CONTINUE UNPINNED? Y/N`. The one exception is the store a first save leaves:
+  `TRUSTED-HOSTS.A` alone, never saved a second time.
+- **This also applies if you removed a file, or copied only one.** Keep both, or
+  delete both to start an empty store. If the named file is lost and the other
+  is good, an empty (0 byte) file in its place keeps the other file's hosts,
+  which can be older than what the lost file held.
+- Two smaller refusals (#354): the first file changing between the two reads of
+  one load is `TRUST FAIL 0B`, and a file of 4 bytes or fewer is always read as
+  a damaged save.
+
+### Network errors (UCI images, #353)
+
+- A command the Ultimate rejects is now aborted properly. Before, the next
+  command could be read as the rest of the rejected one, and a socket could stay
+  open.
+- A rejected connect or close is reported as a failure. A connect that fails
+  after the socket was opened closes it (but see Known limits).
+- A send the Ultimate answers with nothing written, or more than was asked, now
+  fails instead of reporting success or writing other memory to the socket.
+
+None of these error paths has been provoked on a device; they are tested against
+a model of the interface.
+
+### If you build it yourself
+
+- `uci-comb` links again with a 33-character `TRUST_STORE_DIR` (#357).
+- `libs/nistcurves` must be v0.18.x: run
+  `git submodule update --init --recursive` (#356).
+
+---
+
+## Upgrade notes
+
+- **Replace the verifier file.** Copy `VERIFIERS-ONCHIP-0.8.0.BIN` (for
+  `uci-onchip`) or `VERIFIERS-COMB-0.8.0.BIN` (for `uci-comb`) to
+  `/USB1/C64-HTTPS/`. Each release needs its own verifier file: the image holds
+  the hashes of its file, the layout of the onchip file changed in this release,
+  and an older file is not usable, renamed or not. The image opens the exact
+  name; without it a first use prints `CA NOT VERIFIED 60` and asks
+  `TRUST THIS KEY? Y/N`.
+- **The trust store files carry over** and stay where they are. The default
+  folder and the file format (version 1) are unchanged since v0.7.1: the only
+  changes to `src/trust_store.inc` are comments. The exception is the
+  one-file case above. Upgrading from v0.6.x still needs the move described in
+  the v0.7.0 notes.
+
+---
+
+## Assets
+
+The hashes of every asset are in the release's `SHA256SUMS`. They are not printed
+here: the two UCI images and their verifier files embed a build date taken from
+the tagged commit, so their bytes are fixed only by the tag.
+
+| image | for |
+|---|---|
+| `c64-https-ip65-onchip` | stock C64 + RR-Net, no REU, no turbo |
+| `c64-https-uci-onchip` | U64E / C64 Ultimate, turbo, no REU |
+| `c64-https-uci-comb` | U64E / C64 Ultimate, turbo + REU |
+| `c64-https-uci-m3-demo` | U64E with the TLS-socket (ESP32) firmware; TO CONFIRM AT RELEASE |
+
+The two UCI images also need their verifier file, `VERIFIERS-ONCHIP-0.8.0.BIN`
+or `VERIFIERS-COMB-0.8.0.BIN`, attached beside them.
+
+### M3 demo
+
+**TO CONFIRM AT RELEASE.** v0.7.0 and v0.7.1 carried the v0.6.1 M3 demo files
+forward unchanged. If v0.8.0 does the same: they were not rebuilt, so they do
+**not** contain two of the #348 fixes (listed in the v0.7.1 notes: the body
+print does not stop at the body's length, and a failed `I` does not clear the
+initialised flag). Nothing under `src/net/uci-m3/` changed since v0.7.1.
+
+---
+
+## Validation
+
+This file is part of the tagged tree, and the tag commit's date is an input to
+the two UCI images and their verifier files, so no result that needs the release
+bytes can be written into it. The validation of the release images is recorded
+in the published release notes for v0.8.0 on GitHub. Nothing in this file claims
+a hardware result for the v0.8.0 images.
+
+### Release images
+
+**TO FILL AT RELEASE** (in the published release notes): the SHA-256 of the three
+PRGs, the three `.d64` disks and both verifier files; the ring build date; the
+result of `make package` and `make package-verify` on the tagged commit.
+
+### Release-day runs
+
+**TO FILL AT RELEASE** (in the published release notes): the emulator suites on
+the tagged commit, the hardware runs of the release images or of test builds of
+the tagged commit (say which), and an `ip65-onchip` end-to-end run in VICE.
+
+### Hardware runs made while the changes were reviewed
+
+These ran each PR's **own branch**, not the release images, on an Ultimate 64
+Elite, at 48 MHz unless stated. Most rig images differed from a release build (a
+test trust-store folder, a test server name or port). Firmware: #354, #356 and
+#357 ran on the development build 3.15a `b0aef6add`, core 1.51; #353 did not
+record a version.
+
+| PR | what ran |
+|---|---|
+| #353 | boot, local listener, forged server Finished, github.com and en.wikipedia.org on both UCI products, browserleaks.com on comb: the success paths only |
+| #354 | the trust store rig on four UCI builds, a reset during a save at 1 MHz (onchip passed; on comb it did not complete), the trust policy rig on both UCI products. github.com `/` came back truncated, as it did on the base commit |
+| #356 | boot, local listener, forged Finished, github.com, the Wikipedia article (onchip), browserleaks.com (comb), the P-384 chain check with a following handshake in the same boot, a damaged verifier file (onchip), trust store and trust policy on both; the timings above |
+| #357 | the comb image: local listener, boot, browserleaks.com, the Wikipedia article, chain checks, trust store and trust policy; a boot check of a 33-character-folder build |
+
+---
+
+## Known limits
+
+- **Not re-measured at this library version:** 64 MHz, the C64 Ultimate, the REU
+  profile and `ip65-onchip`. Older figures for them in the README are from older
+  pins.
+- A connect whose push wait times out after the firmware went on to open the
+  socket still leaks that socket.
+- The trust store takes a `FILE DOESN'T EXIST` answer at open as a missing slot.
+  Two cases still look like a normal store: `TRUSTED-HOSTS.B` at generation 2
+  failing to open beside `.A` at generation 1 (the older slot is used), and both
+  files failing to open (an empty store, so every host is a first use). The
+  16-bit generation counter wraps after 65,536 saves, after which the first
+  exception applies again.
+- A full-length read that returns wrong data can still bring back the older slot.
+- `HTTPS_BODY_TO_REU=1` with `TRUST_STORE=1 PQ_HYBRID=1` does not assemble (a
+  branch range error in `src/boot.s`).
+- On the native images a body cut short still prints its partial bytes, with no
+  warning.
+- A hybrid ServerHello sent as one record cannot be read (unchanged from v0.7.0).
+- The certificate key extractor bounds only where a match starts: the BIT STRING
+  length and the 64 key bytes are read without a check against the end of the
+  certificate.
+- The v0.7.0 limits stand: no revocation, no path to a root, the request is sent
+  before the chain check, the handshake validates no chain, `ip65-onchip` has no
+  server-name or chain check, YE3 is untested against a real certificate, and
+  the entropy source is weak.

@@ -4710,3 +4710,28 @@ comb / onchip time at v0.18.0: verify 0.93, handshake 0.98, chain check 0.89.
 
 Not measured: 64 MHz, C64 Ultimate, ip65, the REU profiles, any crossover
 clock. github.com's chain check was run but is not in these tables.
+
+## v0.8.0 preparation (2026-12-28)
+
+PRs #353, #354, #356 and #357 merged after v0.7.1. Each carries its own red/green
+and mutant evidence; this is the summary under the section names `CLAUDE.md` uses.
+
+### Networking and the trust store
+
+- UCI: a rejected push now writes ABORT, not DATA_ACC, which does not rewind the
+  FPGA's command buffer; connect, close and send report their failures (#353).
+  None of the changed error paths has run on a device.
+- A slot "that does not exist" is believed only beside slot A at generation 1,
+  or when neither slot is there (#354). The file format is unchanged.
+
+### Crypto ABI
+
+- `libs/nistcurves` v0.18.0 and the reserved P-384 slot length (#356): the
+  section above has the measurements.
+
+### Build
+
+- comb's `TRUST_POLICY_BSS` moved to `CRYPTO_HOT`, so the longest
+  `TRUST_STORE_DIR` links again (#357).
+- `VERIFIERS_VERSION` 0.8.0: the onchip verifier file's layout changed with #356.
+  The image holds its file's hashes, so a verifier file belongs to one release.
