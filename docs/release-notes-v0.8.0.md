@@ -96,9 +96,9 @@ a model of the interface.
 - **Replace the verifier file.** Copy `VERIFIERS-ONCHIP-0.8.0.BIN` (for
   `uci-onchip`) or `VERIFIERS-COMB-0.8.0.BIN` (for `uci-comb`) to
   `/USB1/C64-HTTPS/`. Each release needs its own verifier file: the image holds
-  the hashes of its file, the layout of the onchip file changed in this release,
-  and an older file is not usable, renamed or not. The image opens the exact
-  name; without it a first use prints `CA NOT VERIFIED 60` and asks
+  the hashes of its file, and the layout of the onchip file changed in this
+  release. Do not rename an older file (not tried on a device; the image refuses
+  a part whose hash does not match). The image opens the exact name; without it a first use prints `CA NOT VERIFIED 60` and asks
   `TRUST THIS KEY? Y/N`.
 - **The trust store files carry over** and stay where they are. The default
   folder and the file format (version 1) are unchanged since v0.7.1: the only
