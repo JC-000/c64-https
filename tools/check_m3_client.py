@@ -1339,6 +1339,42 @@ def _reject_ops(m, op, times):
     m.dev._push = push
 
 
+def test_rejected_push_clears_error_bit(prg=None, labels=None):
+    """A refused PUSH latches the ERROR bit; after m3_exec returns it is
+    already clear (not only at the next exec's pre-PUSH clear)."""
+    m = Machine(prg, labels)
+    _check(m.init() is False, "net_init failed")
+    _reject_ops(m, 0x21, 1)
+    _check(m.connect() is True, "a rejected Open returned C=0")
+    _check(m.dev.pushes_rejected == 1, "the OPEN_TLS PUSH was not refused")
+    _check(not m.dev.error_busy, "the ERROR bit is still set after a refused "
+           "call returned")
+    _check(not (m.peek("m3_wedged") & 0x80), "a rejected Open wedged")
+    m.no_violations()
+
+
+def test_rejected_push_abort_never_wedges(prg=None, labels=None):
+    """A refused PUSH whose ABORT is never serviced (bit 2 stays set) is a
+    wedge: bounded by ABORT + 45 s, M3_EXEC_WEDGED, m3_wedged set, $89, and
+    nothing more is written to the interface."""
+    m = _connected(Machine(prg, labels))
+    _reject_ops(m, 0x09, 1)
+    m.dev.abort_never = True
+    _check(m.call("net_tcp_close", budget=3_000_000) is True,
+           "net_tcp_close returned C=0 over a wedged abort")
+    _check(m.dev.pushes_rejected == 1, "the CLOSE PUSH was not refused")
+    _check(m.peek("m3_wedged") & 0x80, "m3_wedged is not set after a refused "
+           "push whose ABORT never completed")
+    _code(m, ERR_WAIT_TIMEOUT, "a refused push whose ABORT never completed")
+    n = (len(m.dev.ctrl_writes), len(m.dev.log), len(m.dev.cmd))
+    m.call("net_tcp_close")
+    m.call("net_poll")
+    m.call("net_dhcp_acquire")
+    _check((len(m.dev.ctrl_writes), len(m.dev.log), len(m.dev.cmd)) == n,
+           "the client kept writing to a wedged interface (ER-11)")
+    m.no_violations()
+
+
 def test_rejected_close_bytes_are_not_duplicated(prg=None, labels=None):
     """A refused PUSH keeps its bytes: a retried CLOSE is exactly `03 09 05`."""
     m = _connected(Machine(prg, labels))
@@ -1849,6 +1885,8 @@ TESTS = (
     test_release_is_retried_once,
     test_rejected_close_bytes_are_not_duplicated,
     test_rejected_open_bytes_are_not_prefixed,
+    test_rejected_push_clears_error_bit,
+    test_rejected_push_abort_never_wedges,
     test_abort_resets_command_buffer,
     test_rejected_close_is_retried,
     test_unclosed_handle_stays_owned,

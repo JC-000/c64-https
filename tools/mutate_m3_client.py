@@ -329,6 +329,34 @@ MUTANTS = [
      "        lda UCI_STATUS_DATA\n.ifdef M3_READ_FENCE\n        jsr m3_settle\n.endif\n",
      "        lda UCI_STATUS_DATA\n.repeat 40\n        nop\n.endrep\n",
      ["test_read_pacing"]),
+    # a refused PUSH keeps its bytes until an ABORT reset rewinds them
+    ("rejected-abort-removed", "a refused PUSH ABORTs to rewind its bytes", CMD,
+     "        lda #<M3_B_UNKNOWN_PUSH\n        ldx #>M3_B_UNKNOWN_PUSH\n"
+     "        jsr m3_abort_wait\n        bcs @x_wedged\n"
+     "        lda #UCI_CTRL_CLR_ERR\n",
+     "        lda #UCI_CTRL_CLR_ERR\n",
+     ["test_rejected_close_bytes_are_not_duplicated",
+      "test_rejected_open_bytes_are_not_prefixed"]),
+    ("rejected-abort-no-clr", "the sticky ERROR bit is cleared after ABORT", CMD,
+     "        jsr m3_abort_wait\n        bcs @x_wedged\n"
+     "        lda #UCI_CTRL_CLR_ERR\n        sta UCI_CONTROL\n"
+     "        jsr m3_settle\n        lda #M3_EXEC_REJECTED\n",
+     "        jsr m3_abort_wait\n        bcs @x_wedged\n"
+     "        lda #M3_EXEC_REJECTED\n",
+     ["test_rejected_push_clears_error_bit"]),
+    ("rejected-abort-wedge-ignored", "a refused PUSH whose ABORT never "
+     "completes wedges", CMD,
+     "        jsr m3_abort_wait\n        bcs @x_wedged\n"
+     "        lda #UCI_CTRL_CLR_ERR\n",
+     "        jsr m3_abort_wait\n        nop\n        lda #UCI_CTRL_CLR_ERR\n",
+     ["test_rejected_push_abort_never_wedges"]),
+    ("rejected-abort-unbounded", "the refused PUSH's ABORT wait is bounded",
+     CMD,
+     "        lda #<M3_B_UNKNOWN_PUSH\n        ldx #>M3_B_UNKNOWN_PUSH\n"
+     "        jsr m3_abort_wait\n        bcs @x_wedged\n",
+     "        lda #$FF\n        ldx #$FF\n"
+     "        jsr m3_abort_wait\n        bcs @x_wedged\n",
+     ["test_rejected_push_abort_never_wedges"]),
 ]
 
 
