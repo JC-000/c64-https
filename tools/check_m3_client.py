@@ -1804,6 +1804,53 @@ def test_timeout_abort_wait_is_12s(prg=None, labels=None):
     m.no_violations()
 
 
+def _run_packager(edit, env_extra=None):
+    """build_m3_demo.sh, its MEASURED_* assignments rewritten by `edit`, run
+    in an empty directory: it can get as far as announcing the build, where
+    it fails for want of a Makefile."""
+    import re
+    import subprocess
+    import tempfile
+    text = (REPO / "tools" / "package" / "build_m3_demo.sh").read_text()
+    text = re.sub(r"^(MEASURED_\w+)=(.*)$",
+                  lambda g: "%s=%s" % (g[1], edit(g[1], g[2])), text, flags=re.M)
+    with tempfile.TemporaryDirectory() as tmp:
+        script = Path(tmp) / "tools" / "package" / "build_m3_demo.sh"
+        script.parent.mkdir(parents=True)
+        script.write_text(text)
+        env = {k: v for k, v in os.environ.items()
+               if not k.startswith(("MEASURED_", "M3_DEMO_", "MAKE", "GIT_"))}
+        env.update({"C1541": "true", **(env_extra or {})})
+        r = subprocess.run(["bash", str(script)], env=env, cwd=tmp,
+                           capture_output=True, text=True, timeout=60)
+    return "[m3-demo] building:" in r.stdout, r.stderr
+
+
+def test_package_refuses_unset_figures(prg=None, labels=None):
+    """The README is not written from values nobody filled in: any one
+    MEASURED_* left UNSET, or figures dated another day than the run, stops
+    the packager before it builds. M3_DEMO_MEASURE=1 builds anyway (the PRG
+    the run needs)."""
+    import re
+    names = re.findall(r"^(MEASURED_\w+)=", (REPO / "tools" / "package" /
+                       "build_m3_demo.sh").read_text(), flags=re.M)
+    built, err = _run_packager(lambda n, v: '"x"')
+    _check(built, "every value filled, yet it did not build: " + err)
+    _check("MEASURED_FIGURES_DATE" in names, "no MEASURED_FIGURES_DATE")
+    for name in names:
+        built, err = _run_packager(
+            lambda n, v: '"UNSET"' if n == name else '"x"')
+        _check(not built and name in err, "%s unset: built=%s, %r"
+               % (name, built, err))
+    built, err = _run_packager(
+        lambda n, v: '"y"' if n == "MEASURED_FIGURES_DATE" else '"x"')
+    _check(not built and "figures" in err, "stale figures: built=%s, %r"
+           % (built, err))
+    built, err = _run_packager(lambda n, v: '"UNSET"',
+                               {"M3_DEMO_MEASURE": "1"})
+    _check(built, "M3_DEMO_MEASURE=1 did not build: " + err)
+
+
 def _reject_ops(m, op, times):
     """Make the FPGA refuse the next `times` PUSHes of command `op`."""
     real, left = m.dev._push, [times]
@@ -2492,6 +2539,7 @@ TESTS = (
     test_aborted_read_leaves_no_status_line,
     test_aborted_info_reports_89,
     test_timeout_abort_wait_is_12s,
+    test_package_refuses_unset_figures,
 )
 
 # Need `make BACKEND=uci-m3 HTTPS_BODY_TO_REU=1` (flags.stamp says so); main

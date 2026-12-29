@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """The M3 demo disk, the way a user runs it: from the drive, not by DMA.
 
-`make package-m3-demo` writes dist/m3-demo/c64-https-uci-m3-demo.d64. This
+`make package-m3-demo M3_DEMO_MEASURE=1` (before the run is recorded; plain
+`make package-m3-demo` after) writes dist/m3-demo/c64-https-uci-m3-demo.d64. This
 rig mounts THAT image on the Ultimate's drive A (device 8), types
 LOAD"*",8,1 and RUN, and then drives the menu:
 
@@ -17,7 +18,7 @@ LOAD"*",8,1 and RUN, and then drives the menu:
 The PRG on the disk must be the one build/labels.txt describes: the rig
 reads the PRG back out of the .d64 with c1541 and refuses to run if it
 differs from build/c64-https.prg (run it right after `make
-package-m3-demo`, which leaves that build in build/).
+package-m3-demo M3_DEMO_MEASURE=1`, which leaves that build in build/).
 
 Drive A's state is read first and restored at the end: our image removed,
 the old image re-mounted by path when it had one, the drive switched back
@@ -138,7 +139,7 @@ def restore_drive_a(client, before: dict, ours: dict, mounted: bool) -> None:
 def main() -> int:
     d64 = Path(sys.argv[1]) if len(sys.argv) > 1 else D64
     if not d64.is_file():
-        print(f"[fatal] no {d64}: run `make package-m3-demo` first", file=sys.stderr)
+        print(f"[fatal] no {d64}: run `make package-m3-demo M3_DEMO_MEASURE=1` first", file=sys.stderr)
         return 2
     try:
         on_disk = disk_prg(d64)
