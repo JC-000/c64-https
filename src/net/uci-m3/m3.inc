@@ -81,8 +81,9 @@ M3_B_HTTP_IDLE      = 6000      ; http_recv_body: 60 s with no byte arrived
 ; byte, ER-12), and the U64E A/B that came with this change is the evidence.
 ; Two fences per body byte were most of a large fetch's time.
 ; `make BACKEND=uci-m3 M3_READ_FENCE=1` puts a fence back after every read
-; and assembles the pre-change client byte for byte: the A/B arm, and the
-; fallback if some device turns out to need it.
+; (and copies READ data a byte at a time): the A/B arm, and the fallback if
+; some device turns out to need it. It restores the old read pacing only,
+; not an earlier client image.
 
 ; --- Timing trace (M3_TRACE, a measurement build only) ---------------------
 ; net_poll appends one M3_TR_REC-byte record per call made while CONNECTED

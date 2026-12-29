@@ -436,6 +436,31 @@ MUTANTS = [
     ("short-body-unreported", "a body cut short is BODY INCOMPLETE", UI,
      "        bit m3_body_short\n        bpl @close\n", "        jmp @close\n",
      ["test_silent_body_ends_at_60s_incomplete"]),
+    # CLOSE: only 00 and 12 end ownership; pins for three untested rules
+    ("close-any-reply-closes", "only 00/12 say the socket is not ours", NET,
+     "        cmp #12\n        beq @c_gone                 ; 12,ERROR ON CLOSE: not ours any more\n",
+     "        jmp @c_gone\n",
+     ["test_close_that_did_not_run_stays_owned",
+      "test_close_86_tells_the_user_and_recovers"]),
+    ("close-12-keeps-owned", "12 = not ours any more", NET,
+     "        cmp #12\n        beq @c_gone                 ; 12,ERROR ON CLOSE: not ours any more\n",
+     "", ["test_aborted_close_that_ran_is_confirmed"]),
+    ("close-86-not-resent", "a CLOSE that did not run is sent again", NET,
+     "        dec m3_tries                ; 86 and the rest: not closed\n",
+     "        jmp @c_fail\n", ["test_close_answered_86_once_is_sent_again"]),
+    ("status-cleared-on-refusal-only", "an ABORTed command has no line", CMD,
+     "        sta m3_status_len           ; no line until this command's is read\n",
+     "", ["test_aborted_read_leaves_no_status_line"],
+     [("        lda #M3_EXEC_REJECTED\n        sec\n",
+       "        lda #0\n        sta m3_status_len\n"
+       "        lda #M3_EXEC_REJECTED\n        sec\n")]),
+    ("info-aborted-as-refused", "an ABORTed INFO is $89", NET,
+     "        cmp #M3_EXEC_REJECTED\n        bne @ic_fail                ; ABORTed / wedged: $89 already set\n",
+     "        cmp #M3_EXEC_WEDGED\n        beq @ic_fail\n",
+     ["test_aborted_info_reports_89"]),
+    ("post-abort-45s", "a timeout's ABORT is waited 12 s", INC,
+     "M3_B_POST_ABORT     = 1200", "M3_B_POST_ABORT     = 4500",
+     ["test_timeout_abort_wait_is_12s"]),
 ]
 
 
@@ -484,8 +509,7 @@ def build(workdir: Path, mutate=None) -> Path:
     shutil.copy(REPO / "build" / "https_host.inc", workdir / "build")
     shutil.copy(REPO / "build" / "flags.stamp", workdir / "build")  # the
     # same flags; check_m3_client reads the image's kind off it
-    if mutate:
-        path, old, new = mutate
+    for path, old, new in mutate or []:
         f = workdir / path
         text = f.read_text()
         if text.count(old) != 1:
@@ -536,9 +560,10 @@ def main() -> int:
             return 1
         print("control: %d targeted tests pass on the unmutated image\n" % len(res))
         survivors = 0
-        for name, rule, path, old, new, tests in MUTANTS:
+        for name, rule, path, old, new, tests, *more in MUTANTS:
             try:
-                prg = build(tmp / name, (path, old, new))
+                prg = build(tmp / name, [(path, old, new)] + [
+                    (path, o, n) for o, n in (more[0] if more else [])])
             except RuntimeError as exc:
                 # A mutant that does not build proves nothing about a test.
                 survivors += 1

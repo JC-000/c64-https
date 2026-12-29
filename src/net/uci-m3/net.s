@@ -1308,14 +1308,19 @@ net_tcp_send:
 ; net_tcp_close — CLOSE the handle while it is still ours (m3_owned).
 ; A handle seen GONE (01/05, "02,NO DATA: 9") is never CLOSEd: the number
 ; may already belong to another socket (S 1.6 M10, ER-7).
-; Ownership ends only on a reply. A REJECTED push never reached the Nios,
+; Ownership ends only on a reply that says the socket is no longer ours:
+; 00 (closed) or 12 (close_socket: not owned, or untracked before lwip_close
+; failed). Any other reply did not close it: 86 is what parse_command
+; answers, without running the command, when no job is free (2ec4680a8).
+; Such a CLOSE is pushed once more. A REJECTED push never reached the Nios,
 ; and an ABORTed CLOSE may not have run either: the firmware never starts a
 ; command aborted while it is still queued (network_target.cc 2ec4680a8,
 ; worker_task). So either is pushed once more; a CLOSE that had run answers
 ; the second with 12 and touches nothing (close_socket checks ownership).
-; Without a reply after two, or on a wedge, the handle stays m3_owned, so
+; Not closed after two, or on a wedge, the handle stays m3_owned, so
 ; the next close (net_tcp_connect tries one) or the startup sweep can still
-; free its session.
+; free its session. The menu says nothing until the next 'G' (M3_HINT_HELD:
+; press I); 'G' again, 'I' or a C64 reset recover.
 ; Out: NET_TCP_CLOSED always. C=0 closed or nothing to close; C=1 not
 ;      closed (m3_owned still 1).
 ; Clobbers: A, X, Y
@@ -1342,6 +1347,14 @@ net_tcp_close:
         beq @c_fail                 ; no reply twice: still owned
 @c_reply:
         jsr m3_finish
+        lda m3_code
+        beq @c_gone                 ; 00,OK
+        cmp #12
+        beq @c_gone                 ; 12,ERROR ON CLOSE: not ours any more
+        dec m3_tries                ; 86 and the rest: not closed
+        bne @c_again
+        beq @c_fail                 ; twice: still owned
+@c_gone:
         lda #0
         sta m3_owned
 @c_ok:

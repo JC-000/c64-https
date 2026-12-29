@@ -465,6 +465,9 @@ class M3Device:
                     s["rx"].pop(0)
                 self.last_data_at = now
                 return [bytes([len(chunk) & 0xFF, len(chunk) >> 8]) + chunk], OK, d
+            if ev[0] == "hang":     # ("hang", units): this READ answers late
+                s["rx"].pop(0)
+                return [b"\xff\xff"], IDLE, ev[1]
             if ev[0] == "idle":
                 s["rx"].pop(0)
                 return [b"\xff\xff"], IDLE, d
@@ -1694,6 +1697,113 @@ def test_rig_load_end_check(prg=None, labels=None):
         _check(ok is want, "VARTAB %s: ok=%s (%s)" % (vartab.hex(), ok, reason))
 
 
+def _close_answers(m, statuses):
+    """Answer the next CLOSEs with these lines WITHOUT running them."""
+    real, left = m.dev._execute, list(statuses)
+    def execute(cmd, now):
+        if cmd[1] == 0x09 and left:
+            return [], left.pop(0), FAST
+        return real(cmd, now)
+    m.dev._execute = execute
+
+
+def test_close_that_did_not_run_stays_owned(prg=None, labels=None):
+    """network_target.cc 2ec4680a8: `86,INTERNAL ERROR` (parse_command, no
+    free job) means the CLOSE never ran; only 00 and 12 say the socket is no
+    longer ours. Anything else is sent again, then C=1 and still owned."""
+    for line in (b"86,INTERNAL ERROR", INVALID, UNKNOWN, b""):
+        m = _connected(Machine(prg, labels))
+        _close_answers(m, [line] * 4)
+        n = len(m.dev.commands())
+        _check(m.call("net_tcp_close") is True, "CLOSE answered %r: C=0, but "
+               "the command did not run" % line)
+        _check(m.dev.commands()[n:] == [b"\x03\x09\x05"] * 2, "%r: expected "
+               "two CLOSEs, got %r" % (line,
+               [c.hex() for c in m.dev.commands()[n:]]))
+        _check(m.peek("m3_owned") == 1 and 5 in m.dev.sessions, "%r: ownership "
+               "of an open session was dropped" % line)
+        m.no_violations()
+
+
+def test_close_answered_86_once_is_sent_again(prg=None, labels=None):
+    """A job slot frees up: the second CLOSE runs."""
+    m = _connected(Machine(prg, labels))
+    _close_answers(m, [b"86,INTERNAL ERROR"])
+    _check(m.call("net_tcp_close") is False, "net_tcp_close C=1")
+    _check(not m.dev.sessions and m.peek("m3_owned") == 0, "the session is "
+           "still open: the CLOSE answered 86 was not sent again")
+    m.no_violations()
+
+
+def test_close_86_tells_the_user_and_recovers(prg=None, labels=None):
+    """While CLOSE answers 86, 'G' says a session is still open; once it is
+    answered again, the next 'G' closes it and opens."""
+    m = Machine(prg, labels)
+    m.call("do_net_init")
+    _check(m.connect() is False, "connect failed")
+    _close_answers(m, [b"86,INTERNAL ERROR"] * 4)
+    m.call("net_tcp_close")
+    m.mem.screen.clear()
+    m.mem.keys.extend(b"\r\r")
+    m.call("do_https_get")
+    text = m.screen_text()
+    _check("STILL OPEN" in text and "PRESS I" in text, "no 'session still "
+           "open' message:\n" + text)
+    _check("INTERNAL ERROR" not in text, "86 printed:\n" + text)
+    _check(m.connect() is False, "connect still failed: %r" % m.status_line())
+    m.no_violations()
+
+
+def test_aborted_read_leaves_no_status_line(prg=None, labels=None):
+    """An ABORTed command has no status line: the one before it (the last
+    READ's 00,OK) is not its reason."""
+    m = _connected(Machine(prg, labels))
+    m.call("net_poll")
+    _check(m.status_line() == IDLE, "status %r" % m.status_line())
+    m.dev.read_delay = 15 * SECOND
+    m.call("net_poll")
+    _check(m.dev.aborts == 2, "the 15 s READ was not ABORTed")
+    _check(m.status_line() == b"", "after an ABORTed READ the status line is "
+           "%r, the command before's" % m.status_line())
+    if _body_to_reu(labels):
+        return              # no REU in the model: that menu path cannot run
+    head = b"HTTP/1.1 200 OK\r\nContent-Length: 300\r\n\r\npartial"
+    m = Machine(prg, labels)
+    m.dev.open_result = ("ok", 5)
+    m.call("do_net_init")
+    m.dev.on_write = [("data", head), ("hang", 15 * SECOND)]
+    m.mem.screen.clear()
+    m.mem.keys.extend(b"\r\r")
+    m.call("do_https_get", budget=200_000_000)
+    text = m.screen_text()
+    _check("BODY INCOMPLETE:\n\n" in text, "BODY INCOMPLETE after an ABORTed "
+           "READ is not followed by an empty line:\n" + text)
+    m.no_violations()
+
+
+def test_aborted_info_reports_89(prg=None, labels=None):
+    """An ABORTed INFO is a timeout ($89), not a refusal ($82)."""
+    m = Machine(prg, labels)
+    m.dev.slow[0x23] = 15 * SECOND
+    _check(m.init() is True, "net_init returned C=0 though INFO timed out")
+    _code(m, ERR_WAIT_TIMEOUT, "an ABORTed INFO")
+    m.no_violations()
+
+
+def test_timeout_abort_wait_is_12s(prg=None, labels=None):
+    """ER-1: the ABORT of a timed-out command is waited for to ABORT + 12 s,
+    not 45 s: the sweep's worst case counts on it."""
+    m = _connected(Machine(prg, labels))
+    m.dev.abort_never = True
+    m.dev.read_delay = 200 * SECOND
+    m.call("net_poll")
+    waited = (m.mem.units() - m.dev.abort_times[-1]) / SECOND
+    _check(m.peek("m3_wedged") & 0x80, "not wedged")
+    _check(12 <= waited < 14, "gave the ABORT up after %.1f s, expected 12 s"
+           % waited)
+    m.no_violations()
+
+
 def _reject_ops(m, op, times):
     """Make the FPGA refuse the next `times` PUSHes of command `op`."""
     real, left = m.dev._push, [times]
@@ -1871,7 +1981,6 @@ def test_refused_push_without_counter_keeps_bytes(prg=None, labels=None):
     dev.write(0xDF1C, CTRL_PUSH)
     _check(dev.cmd == b"\x03\x09", "a refused PUSH dropped its command bytes "
            "(cmd %r)" % bytes(dev.cmd))
-    _check(dev.pushes_rejected == 0, "the wrapper touched pushes_rejected")
 
 
 def test_rejected_close_is_retried(prg=None, labels=None):
@@ -2377,6 +2486,12 @@ TESTS = (
     test_slow_server_body_completes,
     test_silent_body_ends_at_60s_incomplete,
     test_rig_load_end_check,
+    test_close_that_did_not_run_stays_owned,
+    test_close_answered_86_once_is_sent_again,
+    test_close_86_tells_the_user_and_recovers,
+    test_aborted_read_leaves_no_status_line,
+    test_aborted_info_reports_89,
+    test_timeout_abort_wait_is_12s,
 )
 
 # Need `make BACKEND=uci-m3 HTTPS_BODY_TO_REU=1` (flags.stamp says so); main

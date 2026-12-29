@@ -336,12 +336,8 @@ m3_exec:
         jsr m3_get_status
         and #UCI_STAT_ERROR
         beq @x_reply
-        ; Refused PUSH: the FPGA kept the command bytes (only an ABORT's
-        ; reset rewinds its pointer) and latched the error bit. ABORT and
-        ; wait for bit 2 (ABORT + 45 s: the push time of what we collided
-        ; with is unknown, as m3_begin), then clear the error bit: ABORT
-        ; alone does not clear it, and nothing may be written while bit 2
-        ; is set.
+        ; Refused PUSH (REJECTED, above): ABORT, wait, then clear the error
+        ; bit. Nothing may be written while bit 2 is set.
         lda #<M3_B_UNKNOWN_PUSH
         ldx #>M3_B_UNKNOWN_PUSH
         jsr m3_abort_wait
