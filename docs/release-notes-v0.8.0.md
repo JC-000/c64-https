@@ -117,8 +117,8 @@ a model of the interface.
 
 The hashes of every asset are in the release's `SHA256SUMS`. They are not printed
 here: the two UCI images and their verifier files embed a build date taken from
-the tagged commit, so their bytes are fixed only by the tag. The one exception is
-the M3 demo PRG, below.
+the tagged commit, so their bytes are fixed only by the tag. The one hash given
+here is the M3 demo PRG's, below.
 
 | image | for |
 |---|---|
@@ -134,8 +134,9 @@ or `VERIFIERS-COMB-0.8.0.BIN`, attached beside them.
 
 The M3 demo is rebuilt for v0.8.0. v0.7.0 and v0.7.1 carried the v0.6.1 files
 forward; do not expect the same bytes. The demo's own README says what it needs.
-No official firmware release has the TLS commands, and this image was not tested
-on the older public prerelease firmware.
+No official firmware release has the TLS commands. There is no public prebuilt
+firmware with them for the C64 Ultimate or the Elite II, and this image was not
+tested on the older public prerelease, `tls-preview-f3df8261`.
 
 Changes since the v0.6.1 files:
 
@@ -143,20 +144,24 @@ Changes since the v0.6.1 files:
   #348 fixes listed in the v0.7.1 notes).
 - When the Ultimate's command interface rejects a command, the client now aborts
   it and clears the error before it sends anything else. Before, the next command
-  was added to the rejected bytes (#359).
+  could be added to the rejected bytes (#359).
 - At start-up it closes 32 connection handles instead of 16 (#359).
-- A close that gets no reply, or a reply that does not say the connection is
-  closed, is sent once more. If that fails too, the client keeps the handle, and
-  the next `G` says to press `I` (#359).
-- A refused or unanswered release of a failed connect is sent again (#359).
-- At start-up, a close that is rejected twice, or a rejected query for TLS
-  support, now makes network init report a failure (#359).
-- A failure no longer prints the status line of an earlier command as its reason
-  (#359).
+- After a fetch, a close that gets no reply, or a reply that does not say the
+  connection is closed, is sent once more. If that fails too, the client keeps
+  the handle; the next `G` tries the close again, and only if it still cannot
+  close it says to press `I` (#359).
+- A refused release of a failed connect is now sent again, as an unanswered one
+  already was (#359).
+- At start-up, a rejected or unanswered close is tried once more; if the second
+  try is rejected, network init now reports a failure (#359).
+- A command that was rejected or got no reply no longer shows the status line of
+  the command before it (#359).
 
 **Measured** (2026-12-29) on a C64 Ultimate with a work-in-progress firmware
 build from the branch of GideonZ/1541ultimate#1095, RAM-loaded for the test, at
-48 MHz with the REU disabled. Times are from `G` to `CONNECTION CLOSED`.
+48 MHz with the REU disabled. The run used the PRG whose SHA-256 is given below.
+Times are from `G` to `CONNECTION CLOSED`; the screen was read once a second, so
+they are good to about 1 s.
 
 - Loaded from the disk, three runs each: the en.wikipedia.org C64 article,
   772,969 B equal to Content-Length, in 15, 15 and 15 s; github.com
@@ -166,14 +171,16 @@ build from the branch of GideonZ/1541ultimate#1095, RAM-loaded for the test, at
 - At 64 MHz, one run of the first three: all as expected, the article in 14 s.
 
 **Not exercised on hardware:** the recovery from a rejected command and from an
-aborted close (tested against a software model only); any Ultimate 64, U64 Elite
-or Elite II; the older prerelease firmware; a page fetch at any other clock. At
+aborted close, and a close answered with an unexpected status (tested against a
+software model only); what a device without the TLS commands, without a Command
+Interface or without a usable TLS module shows; any Ultimate 64, U64 Elite or
+Elite II; the older prerelease firmware; a page fetch at any other clock. At
 1 MHz the image was only loaded and started up to its menu.
 
 The demo PRG holds no build date or commit, so its bytes do not depend on the
 tag: its SHA-256 is
-`984f6cbf1061688a6c4b3868f0d14a4434fb5d7ee44bb26be11442765b0a1fbd` (6,520 B,
-cc65 2.19). The demo's README names the commit it was built from.
+`984f6cbf1061688a6c4b3868f0d14a4434fb5d7ee44bb26be11442765b0a1fbd` (6,520 B).
+The demo's README names the commit it was built from.
 
 ---
 
@@ -189,8 +196,9 @@ a hardware result for the three v0.8.0 native images; the M3 demo's run is under
 ### Release images
 
 **TO FILL AT RELEASE** (in the published release notes): the SHA-256 of the three
-PRGs, the three `.d64` disks and both verifier files; the ring build date; the
-result of `make package` and `make package-verify` on the tagged commit.
+PRGs, the three `.d64` disks, both verifier files and the M3 demo's `.d64`; the
+ring build date; the result of `make package`, `make package-verify` and
+`make package-m3-demo` (which `make package` does not run) on the tagged commit.
 
 ### Release-day runs
 
@@ -220,11 +228,13 @@ record a version.
 
 ## Known limits
 
-- **Not re-measured at this library version:** 64 MHz, the C64 Ultimate, the REU
-  profile and `ip65-onchip`. Older figures for them in the README are from older
-  pins.
+- **Not re-measured at this library version with the native images:** 64 MHz,
+  the C64 Ultimate, the REU profile and `ip65-onchip`. Older figures for them in
+  the README are from older pins.
 - A connect whose push wait times out after the firmware went on to open the
   socket still leaks that socket.
+- M3 demo: during `I`, a close answered with status `86` is accepted, so `I` can
+  report `NETWORK OK` with the session still open; a second `I` frees it (#359).
 - The trust store takes a `FILE DOESN'T EXIST` answer at open as a missing slot.
   Two cases still look like a normal store: `TRUSTED-HOSTS.B` at generation 2
   failing to open beside `.A` at generation 1 (the older slot is used), and both
