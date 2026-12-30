@@ -6,11 +6,12 @@ Built from the commit tagged `v0.8.0`. Submodule pins: `libs/nistcurves`
 v0.18.0 (v0.17.0 in v0.7.1); unchanged are `libs/sha2` v0.2.0, `libs/x25519`
 v0.16.0, `libs/mlkem` v0.6.0 and ip65 `25a9c5a` (untagged).
 
-This release covers these PRs since v0.7.1: #353, #354, #356 and #357.
+This release covers these PRs since v0.7.1: #353, #354, #356, #357 and #359.
 The UCI images verify signatures much faster, and their network and trust-store
 error paths are stricter. **All three native images changed bytes since v0.7.1**, and each UCI
 image needs the verifier file of this release. `ip65-onchip` changed only
-through the `libs/nistcurves` pin (#356).
+through the `libs/nistcurves` pin (#356). The M3 demo is rebuilt too (see
+[M3 demo](#m3-demo)); #359 changes only that variant.
 
 ---
 
@@ -116,25 +117,63 @@ a model of the interface.
 
 The hashes of every asset are in the release's `SHA256SUMS`. They are not printed
 here: the two UCI images and their verifier files embed a build date taken from
-the tagged commit, so their bytes are fixed only by the tag.
+the tagged commit, so their bytes are fixed only by the tag. The one exception is
+the M3 demo PRG, below.
 
 | image | for |
 |---|---|
 | `c64-https-ip65-onchip` | stock C64 + RR-Net, no REU, no turbo |
 | `c64-https-uci-onchip` | U64E / C64 Ultimate, turbo, no REU |
 | `c64-https-uci-comb` | U64E / C64 Ultimate, turbo + REU |
-| `c64-https-uci-m3-demo` | U64E with the TLS-socket (ESP32) firmware; TO CONFIRM AT RELEASE |
+| `c64-https-uci-m3-demo` | Ultimate 64 family or C64 Ultimate, with firmware that has the M3 (ESP32 TLS) commands |
 
 The two UCI images also need their verifier file, `VERIFIERS-ONCHIP-0.8.0.BIN`
 or `VERIFIERS-COMB-0.8.0.BIN`, attached beside them.
 
 ### M3 demo
 
-**TO CONFIRM AT RELEASE.** v0.7.0 and v0.7.1 carried the v0.6.1 M3 demo files
-forward unchanged. If v0.8.0 does the same: they were not rebuilt, so they do
-**not** contain two of the #348 fixes (listed in the v0.7.1 notes: the body
-print does not stop at the body's length, and a failed `I` does not clear the
-initialised flag). Nothing under `src/net/uci-m3/` changed since v0.7.1.
+The M3 demo is rebuilt for v0.8.0. v0.7.0 and v0.7.1 carried the v0.6.1 files
+forward; do not expect the same bytes. The demo's own README says what it needs.
+No official firmware release has the TLS commands, and this image was not tested
+on the older public prerelease firmware.
+
+Changes since the v0.6.1 files:
+
+- A response shows only its own body, and a failed `I` now stays failed (the two
+  #348 fixes listed in the v0.7.1 notes).
+- When the Ultimate's command interface rejects a command, the client now aborts
+  it and clears the error before it sends anything else. Before, the next command
+  was added to the rejected bytes (#359).
+- At start-up it closes 32 connection handles instead of 16 (#359).
+- A close that gets no reply, or a reply that does not say the connection is
+  closed, is sent once more. If that fails too, the client keeps the handle, and
+  the next `G` says to press `I` (#359).
+- A refused or unanswered release of a failed connect is sent again (#359).
+- At start-up, a close that is rejected twice, or a rejected query for TLS
+  support, now makes network init report a failure (#359).
+- A failure no longer prints the status line of an earlier command as its reason
+  (#359).
+
+**Measured** (2026-12-29) on a C64 Ultimate with a work-in-progress firmware
+build from the branch of GideonZ/1541ultimate#1095, RAM-loaded for the test, at
+48 MHz with the REU disabled. Times are from `G` to `CONNECTION CLOSED`.
+
+- Loaded from the disk, three runs each: the en.wikipedia.org C64 article,
+  772,969 B equal to Content-Length, in 15, 15 and 15 s; github.com
+  `/robots.txt`, 30,190 B, in 4, 5 and 3 s; a wrong server name refused (`94`).
+- With the same PRG written into memory instead: a server without TLS 1.3
+  refused (`14`), three runs.
+- At 64 MHz, one run of the first three: all as expected, the article in 14 s.
+
+**Not exercised on hardware:** the recovery from a rejected command and from an
+aborted close (tested against a software model only); any Ultimate 64, U64 Elite
+or Elite II; the older prerelease firmware; a page fetch at any other clock. At
+1 MHz the image was only loaded and started up to its menu.
+
+The demo PRG holds no build date or commit, so its bytes do not depend on the
+tag: its SHA-256 is
+`984f6cbf1061688a6c4b3868f0d14a4434fb5d7ee44bb26be11442765b0a1fbd` (6,520 B,
+cc65 2.19). The demo's README names the commit it was built from.
 
 ---
 
@@ -144,7 +183,8 @@ This file is part of the tagged tree, and the tag commit's date is an input to
 the two UCI images and their verifier files, so no result that needs the release
 bytes can be written into it. The validation of the release images is recorded
 in the published release notes for v0.8.0 on GitHub. Nothing in this file claims
-a hardware result for the v0.8.0 images.
+a hardware result for the three v0.8.0 native images; the M3 demo's run is under
+[M3 demo](#m3-demo).
 
 ### Release images
 
@@ -172,6 +212,9 @@ record a version.
 | #354 | the trust store rig on four UCI builds, a reset during a save at 1 MHz (onchip passed; on comb it did not complete), the trust policy rig on both UCI products. github.com `/` came back truncated, as it did on the onchip build of the base commit |
 | #356 | boot and local listener on both (the first comb boot check failed and passed on rerun; the device's REU being off and its clock at 1 MHz is the inferred cause); forged Finished, github.com `/robots.txt` and the Wikipedia article on onchip only; browserleaks.com on comb; the P-384 chain check of Wikipedia with a following handshake in the same boot; a damaged verifier file (onchip); trust store (onchip also with a reset during a save, at 1 MHz) and trust policy on both; the timings above. The chain check of github.com exited 1 on both products: the rig expected the old CA, but the site had moved to a leaf under a P-384 anchor and served a second key on the next fetch. The product gave `CHAIN OK` and refused the changed key, as designed. The rig was fixed (430c5be) and passed when run again, on onchip only; in that run, handshake + GET to github.com `/` took 113 s (39 s in an earlier run the same day), not explained |
 | #357 | the comb image: local listener, boot, browserleaks.com, the Wikipedia article, chain checks (with the fixed rig, github.com passed twice), trust store and trust policy; a boot check of a 33-character-folder build |
+
+#359's hardware run was on a C64 Ultimate; it is described under
+[M3 demo](#m3-demo).
 
 ---
 
