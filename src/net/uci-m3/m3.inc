@@ -44,8 +44,11 @@ M3_STATUS_MAX       = 40        ; every M3 status line is <= 40 B (ER-8);
                                 ; <= 3 digits (40 B: "13,...PEER RESET: <errno>",
                                 ; "94,...NAME MISMATCH: 0xFFFFFFFF"). The rest
                                 ; of a longer line is read out and dropped.
-M3_SWEEP_HANDLES    = 16        ; this firmware's handle range 0..15 (ER-9;
-                                ; MEMP_NUM_NETCONN 16 at #997 6271e7e2)
+M3_SWEEP_HANDLES    = 32        ; the handle range 0..31 (ER-9):
+                                ; MEMP_NUM_NETCONN is 32 from 1541ultimate
+                                ; a022d2192 (16 at #997 6271e7e2). A 16-slot
+                                ; firmware answers 12,ERROR ON CLOSE: 9 for
+                                ; the rest, which touches nothing.
 
 ; --- The deadline clock (ER-1 "Clock") ------------------------------------
 ; CIA2 timer A divides PHI2 by M3_UNIT_CYCLES; timer B counts its underflows.
@@ -58,10 +61,11 @@ M3_SWEEP_HANDLES    = 16        ; this firmware's handle range 0..15 (ER-9;
 M3_UNIT_CYCLES      = 10227
 
 ; Bounds, in units (ER-1). B counts from the PUSH; the post-ABORT wait runs
-; to the LATER of PUSH + B and ABORT + 12 s. Every ABORT here is written at
-; PUSH + B, so that is simply ABORT + 12 s — except at startup and on an
-; entry that finds the interface busy, where the PUSH time is unknown and
-; ER-1 says ABORT + 45 s.
+; to the LATER of PUSH + B and ABORT + 12 s. A timed-out command is ABORTed
+; at PUSH + B, so that is simply ABORT + 12 s. Three ABORTs have no known
+; PUSH time and ER-1 says ABORT + 45 s: at startup, on an entry that finds
+; the interface busy, and after a refused PUSH (what it collided with is
+; not ours).
 M3_B_OPEN           = 4500      ; OPEN_TLS: 45 s (worst case 41.1 s, S 4.3)
 M3_B_TLS            = 1200      ; every other command here: 12 s (<= 11.1 s)
 M3_B_POST_ABORT     = 1200      ; ABORT + 12 s
@@ -77,8 +81,9 @@ M3_B_HTTP_IDLE      = 6000      ; http_recv_body: 60 s with no byte arrived
 ; byte, ER-12), and the U64E A/B that came with this change is the evidence.
 ; Two fences per body byte were most of a large fetch's time.
 ; `make BACKEND=uci-m3 M3_READ_FENCE=1` puts a fence back after every read
-; and assembles the pre-change client byte for byte: the A/B arm, and the
-; fallback if some device turns out to need it.
+; (and copies READ data a byte at a time): the A/B arm, and the fallback if
+; some device turns out to need it. It restores the old read pacing only,
+; not an earlier client image.
 
 ; --- Timing trace (M3_TRACE, a measurement build only) ---------------------
 ; net_poll appends one M3_TR_REC-byte record per call made while CONNECTED

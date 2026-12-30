@@ -7,7 +7,7 @@
 ;
 ;   net_init          ER-2 startup: presence check ($DF1D = $C9/$49), $0C
 ;                     (ABORT + clear error) and a bit-2 wait of up to 45 s,
-;                     a CLOSE sweep of handles 0..15, then `03 23 FF` to
+;                     a CLOSE sweep of handles 0..31, then `03 23 FF` to
 ;                     detect TLS firmware (21,UNKNOWN COMMAND = none).
 ;   net_dhcp_acquire  GET_IPADDR per interface, as the plain UCI adapter.
 ;   net_dns_resolve   stages the host; the firmware resolves it inside
@@ -191,13 +191,27 @@ net_init:
         jsr m3_abort_wait_ctl
         bcs @init_fail
 
-        ; CLOSE sweep 0..15: frees every socket and session the network
-        ; target still holds from an earlier program; an unowned number
-        ; answers 12,ERROR ON CLOSE: 9 and touches nothing (ER-2). No
-        ; `03 25` at boot (ER-2, porting item 7).
+        ; CLOSE sweep 0..31 (M3_SWEEP_HANDLES, m3.inc): frees every socket
+        ; and session the network target still holds from an earlier
+        ; program; an unowned number answers 12,ERROR ON CLOSE: 9 and
+        ; touches nothing (ER-2). No `03 25` at boot (ER-2, porting item 7).
+        ; A CLOSE that got no reply is pushed once more for the same handle,
+        ; as in net_tcp_close: a refused PUSH never ran, and an ABORTed
+        ; CLOSE may never have started. If the second attempt is refused,
+        ; net_init fails ($82); if it is ABORTed, the sweep goes on.
+        ;
+        ; Worst case for net_init, from the bounds in m3.inc, with the
+        ; interface idle between our own commands: $0C 45 s; per handle one
+        ; refused PUSH (ABORT + 45 s) and one timeout (12 s + 12 s) = 69 s;
+        ; INFO 45 s. 45 + 32 x 69 + 45 = 2298 s (38 min; units run 4% long
+        ; on PAL). Every CLOSE timing out twice is 32 x 48 s = 26 min.
+        ; A firmware that answers is done in well under a second per handle.
         lda #0
         sta m3_sweep
 @sweep:
+        lda #2
+        sta m3_tries
+@sweep_again:
         lda #M3_CMD_CLOSE
         jsr m3_begin
         bcs @init_fail
@@ -209,7 +223,13 @@ net_init:
         bcc @sweep_reply
         cmp #M3_EXEC_WEDGED
         beq @init_fail
-        bne @sweep_next             ; an ABORTed CLOSE completed (S 1.1)
+        dec m3_tries                ; (A keeps the outcome)
+        bne @sweep_again
+        cmp #M3_EXEC_REJECTED
+        bne @sweep_next             ; ABORTed twice: leave this handle
+        lda #UCI_ERR_CMD_FAILED
+        sta net_last_error
+        bne @init_fail              ; always
 @sweep_reply:
         jsr m3_finish               ; 00,OK or 12,ERROR ON CLOSE: 9
 @sweep_next:
@@ -232,8 +252,8 @@ net_init:
 ; m3_info_caps — `03 23 FF`, exactly 3 bytes (ER-4: a trailing $00 is 81 and
 ; claims). It claims nothing, so it is the one command allowed between an
 ; ABORTed Open and `03 25`. Out: C=0 m3_info = the 16-byte record.
-; C=1: no TLS firmware ($8E; $81 if no record came back) or the command
-; failed ($89 / wedged). Clobbers: A, X, Y
+; C=1: no TLS firmware ($8E; $81 if no record came back), the push refused
+; ($82), or the command failed ($89 / wedged). Clobbers: A, X, Y
 ; =============================================================================
 m3_info_caps:
         lda #M3_CMD_TLS_INFO
@@ -244,7 +264,12 @@ m3_info_caps:
         lda #<M3_B_TLS
         ldx #>M3_B_TLS
         jsr m3_exec
-        bcs @ic_fail                ; an ABORTed INFO needs nothing (S 1.1)
+        bcc @ic_reply
+        cmp #M3_EXEC_REJECTED
+        bne @ic_fail                ; ABORTed / wedged: $89 already set
+        lda #UCI_ERR_CMD_FAILED
+        bne @ic_set                 ; always
+@ic_reply:
         lda #<m3_info
         sta m3_rd_dst
         lda #>m3_info
@@ -313,7 +338,9 @@ m3_wait_ready:
 ; =============================================================================
 ; m3_release — `03 25`, exactly 2 bytes (ER-4), as the NEXT network command
 ; after an ABORTed or unreadable Open: it closes that Open's session, if any,
-; and nothing else (S 1.8). An ABORTed `03 25` is sent again (Appendix A).
+; and nothing else (S 1.8). An ABORTed `03 25` is sent again (Appendix A),
+; and so is a refused one, which never ran: twice in all. A refused PUSH
+; does not reach the firmware, so the second is still the next command.
 ; Clobbers: A, X, Y
 ; =============================================================================
 m3_release:
@@ -327,8 +354,8 @@ m3_release:
         ldx #>M3_B_TLS
         jsr m3_exec
         bcc @rl_reply
-        cmp #M3_EXEC_ABORTED
-        bne @rl_out
+        cmp #M3_EXEC_WEDGED
+        beq @rl_out
         dec m3_tries
         bne @rl_again
 @rl_out:
@@ -458,7 +485,8 @@ net_dns_resolve:
 ; TRUSTED: 0x00000008). After an ABORTed Open, or a 00,OK with no handle
 ; byte to read, `03 25` is sent next (S 1.8).
 ; Out: C=0 NET_TCP_CONNECTED. C=1 NET_TCP_CONNECT_FAIL, net_last_error:
-;      $8D refused by the firmware (m3_status names why); $84 push rejected;
+;      $8D refused by the firmware (m3_status names why); $84 push rejected
+;      ($82 if it was the ready-bit INFO's);
 ;      $88 00,OK without a handle; $89 timeout (ABORTed) or wedged.
 ; Clobbers: A, X, Y
 ; =============================================================================
@@ -1280,13 +1308,21 @@ net_tcp_send:
 ; net_tcp_close — CLOSE the handle while it is still ours (m3_owned).
 ; A handle seen GONE (01/05, "02,NO DATA: 9") is never CLOSEd: the number
 ; may already belong to another socket (S 1.6 M10, ER-7).
-; Ownership ends only when the CLOSE RAN: a reply, or an ABORTed CLOSE
-; (which completed, S 1.1). A REJECTED push never reached the Nios, so it
-; is pushed once more; rejected twice, or a wedge, and the handle stays
-; m3_owned, so the next close (net_tcp_connect tries one) or the startup
-; sweep can still free its session.
+; Ownership ends only on a reply that says the socket is no longer ours:
+; 00 (closed) or 12 (close_socket: not owned, or untracked before lwip_close
+; failed). Any other reply did not close it: 86 is what parse_command
+; answers, without running the command, when no job is free (2ec4680a8).
+; Such a CLOSE is pushed once more. A REJECTED push never reached the Nios,
+; and an ABORTed CLOSE may not have run either: the firmware never starts a
+; command aborted while it is still queued (network_target.cc 2ec4680a8,
+; worker_task). So either is pushed once more; a CLOSE that had run answers
+; the second with 12 and touches nothing (close_socket checks ownership).
+; Not closed after two, or on a wedge, the handle stays m3_owned, so
+; the next close (net_tcp_connect tries one) or the startup sweep can still
+; free its session. The menu says nothing until the next 'G' (M3_HINT_HELD:
+; press I); 'G' again, 'I' or a C64 reset recover.
 ; Out: NET_TCP_CLOSED always. C=0 closed or nothing to close; C=1 not
-;      closed (m3_owned still 1 unless the CLOSE was ABORTed).
+;      closed (m3_owned still 1).
 ; Clobbers: A, X, Y
 ; =============================================================================
 net_tcp_close:
@@ -1304,23 +1340,26 @@ net_tcp_close:
         ldx #>M3_B_TLS
         jsr m3_exec
         bcc @c_reply
-        cmp #M3_EXEC_ABORTED
-        beq @c_gone_fail            ; an ABORTed CLOSE completed
-        cmp #M3_EXEC_REJECTED
-        bne @c_fail                 ; wedged
+        cmp #M3_EXEC_WEDGED
+        beq @c_fail
         dec m3_tries
         bne @c_again
-        beq @c_fail                 ; rejected twice: still owned
+        beq @c_fail                 ; no reply twice: still owned
 @c_reply:
         jsr m3_finish
+        lda m3_code
+        beq @c_gone                 ; 00,OK
+        cmp #12
+        beq @c_gone                 ; 12,ERROR ON CLOSE: not ours any more
+        dec m3_tries                ; 86 and the rest: not closed
+        bne @c_again
+        beq @c_fail                 ; twice: still owned
+@c_gone:
         lda #0
         sta m3_owned
 @c_ok:
         clc
         bcc @c_out
-@c_gone_fail:
-        lda #0
-        sta m3_owned
 @c_fail:
         sec
 @c_out:

@@ -41,7 +41,7 @@ the release walks you through the choice:
 | `c64-https-ip65-onchip` | bone-stock C64 + RR-Net cartridge | maximum compatibility: no REU, no turbo, nothing optional. If you are not sure what you have, this is the one that runs. ~36 min per handshake at 1 MHz. |
 | `c64-https-uci-onchip` | Ultimate 64 / C64 Ultimate at turbo, REU off | boots straight to the menu; offers the hybrid X25519MLKEM768 (post-quantum) key exchange. When the server picks it, it adds about 2.5 s to client Finished on a U64E at 48 MHz (n=3), or about 1.6 s by the end of the key exchange on a C64 Ultimate at 64 MHz (n=5, development firmware); if the server picks X25519, about 0.7 s on the latter |
 | `c64-https-uci-comb` | Ultimate 64 / C64 Ultimate at turbo, REU **on** | slightly quicker than `uci-onchip` (U64E at 48 MHz, `libs/nistcurves` v0.18.0, n=3: verify 10.9 s vs 11.6 s, local-listener handshake + GET 33.7 s vs 34.4 s, CA check 42.1 s vs 47.2 s). Builds a 16 KB table into REU bank 2 at each boot first: 33.5 s at 48 MHz (n=2). Also offers X25519MLKEM768, at the same extra cost as `uci-onchip`. |
-| `c64-https-uci-m3-demo` | Ultimate 64 with the M3 (ESP32 TLS) firmware | a secondary variant: TLS runs on the Ultimate's ESP32, not the 6510; needs M3 firmware. Its own README is in the release. |
+| `c64-https-uci-m3-demo` | Ultimate 64 family or C64 Ultimate, with firmware that has the M3 (ESP32 TLS) commands | a secondary variant: TLS runs on the Ultimate's ESP32, not the 6510; needs M3 firmware. Its own README is in the release. |
 
 Every image carries **one** default host, baked in at build time (`make
 HTTPS_HOST=...`). On the **UCI** images, `G` first asks for a host and a

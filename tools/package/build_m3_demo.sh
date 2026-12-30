@@ -30,14 +30,23 @@
 #   - a second clean build reproduces the PRG byte for byte;
 #   - c1541 reads the PRG back out of the .d64, byte for byte.
 # Any failure exits non-zero and leaves no README, so a half-made demo never
-# looks finished.
+# looks finished: an older README.txt and SHA256SUMS are removed first.
+#
+# It refuses while a value of the measured run (the MEASURED_* block) is
+# UNSET or the figures are not that run's; M3_DEMO_MEASURE=1 builds only the
+# PRG and .d64, for that run.
 #
 # Usage:  make package-m3-demo        [C1541=... to override the tool]
+#         make package-m3-demo M3_DEMO_MEASURE=1
 # =============================================================================
 set -euo pipefail
 
 PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$PROJECT_ROOT"
+
+# Before any check can refuse: a refused run must not leave an older run's
+# README looking like this one's.
+rm -f dist/m3-demo/README.txt dist/m3-demo/SHA256SUMS
 
 C1541="${C1541:-c1541}"
 OUT="dist/m3-demo"
@@ -47,61 +56,69 @@ DEMO_HOST="en.wikipedia.org"
 DEMO_PATH="/wiki/Commodore_64"
 MAKE_ARGS=(BACKEND=uci-m3 "HTTPS_HOST=$DEMO_HOST" "HTTPS_PATH=$DEMO_PATH")
 
-# What the firmware side published; quoted in the README, checked nowhere
-# here (the device is not involved in a build).
-# FIRMWARE is the firmware side's one-line description, in the wording
-# they gave on 2026-10-31 (no internal build numbers in public text: the
-# build this image was measured on is not public); the "try it" image's
-# source, the prebuilt image and its sha256 follow. The
-# image line is printed only when FIRMWARE_IMAGE_SHA is set. These and
-# UPSTREAM_PRS are plain constants, not env knobs, so the README is a
-# function of the commit: a later commit swaps them.
-FIRMWARE="TLS client sockets on the U64's ESP32: GideonZ/1541ultimate#997.
-      Tested on a work-in-progress build of that PR (U64E); to try it, use
-      the prerelease tls-preview-f3df8261 on JC-000/1541ultimate."
-# The prerelease image's own source (an earlier #997 head). The branch
-# pr/3-tls-r1 has moved on since.
-FIRMWARE_SOURCE="https://github.com/JC-000/1541ultimate/tree/f3df8261b59ea5883cc5b6d9bb1eb4c79f8f0fd4"
-FIRMWARE_PRERELEASE="https://github.com/JC-000/1541ultimate/releases/tag/tls-preview-f3df8261"
-FIRMWARE_IMAGE_SHA="15e9ff7cd8a11daf1f4698d574480381d475db7754e1d276d9aa95e8013ded3c"
-# The build the "Measured" figures were taken on. Not the prerelease above,
-# and not public, so it is named only as what it is.
-MEASURED_FW="a work-in-progress build of GideonZ/1541ultimate#997"
-MEASURED_DATE="2026-10-31"
-# The measured image's relation to the prerelease the README offers. Printed
-# only when the PRG is the measured one (inside the hash gate below), so a
-# rebuild cannot inherit it either; update it with the MEASURED_* block.
-PRERELEASE_RUN="This image was not run on the prerelease above. The demo
-    image before it (PRG 916d4162, c64-https v0.5.1-v0.6.0) was run on it
-    on 2026-10-15 and passed the same four checks."
-# Change it when any of GideonZ/1541ultimate #994-#997 changes state
-# (merged, out of draft, closed, replaced).
-UPSTREAM_PRS="not upstream yet. GideonZ/1541ultimate#952 is the proposal issue;
-      this demo follows its proposed command numbering (\$21 OPEN_TLS,
-      \$23 TLS_INFO, \$25 TLS_RELEASE). The commands are open upstream as
-      GideonZ/1541ultimate issue #995 and draft PR #997, which builds on
-      draft PR #996 (ESP-IDF 6.0.3, issue #994); none is merged.
-      GideonZ/1541ultimate#953 adds GET_RANDOM only."
-# Earlier demo images (this script's history, JC-000/c64-https 82a549a to
-# 9eabd50) were validated on these builds; neither is public.
-EARLIER_RUNS="esp-tls/m3 f2e46946 and esp-tls/m3-master 3a1ff9ff"
+# The firmware side, quoted in the README and checked nowhere here (the
+# device is not involved in a build). Pull request numbers and the public
+# prerelease tag only: no firmware build hashes and no module version
+# numbers. These are plain constants, not env knobs, so the README is a
+# function of the commit.
+#
+# Change these when GideonZ/1541ultimate#997 or #1095 changes state (out of
+# draft, merged, closed, replaced).
+UPSTREAM_STATUS="#997 is an open draft and #1095 is open; neither is merged.
+      #997 does not build without further pull requests that are not all
+      merged either. No official firmware release has these commands."
+PRERELEASE="https://github.com/JC-000/1541ultimate/releases/tag/tls-preview-f3df8261"
 
-# The image the "Measured" figures below were taken with, and its commit.
-# The README says THIS image only when the PRG just built is that one;
-# otherwise it names the measured PRG and says this one was not run, so a
-# rebuild after an unrelated change cannot inherit the claim. Update both,
-# with the figures, after each demo-rig run.
-# MEASURED_COMMIT is a commit on master that reproduces that PRG (the
-# adapter diff below runs from it); MEASURED_BUILT is where the measured
-# image itself was built.
-MEASURED_PRG_SHA="f5c1e287bdf21d5bfa40d1240928be3e7fab2e7bbe130fdddf846c1789a31e2a"
-MEASURED_COMMIT="b2ee10929e98df58f020711ae628396266711b51"
-MEASURED_COMMIT_NOTE="the merge of JC-000/c64-https#322"
-MEASURED_BUILT="b2ee109 on 2026-10-31"
-SPEC="M3-SPEC v1 (= r7.7), sha256 c265fdfcfdd08dee989a96eee25fae66fb6650ee4be8bb24f8dd791d9ee3db9f, with errata v1.1 (f9a39ff334b34cb0e1a63d5d508675de552ac8eacb23ccd6095a7f4c72788f9a) and v1.2 (a6802f40db3229d53591ef6e0773641d723186e779dd8726abff5915cbe551a4)"
-
+# --- The measured run ------------------------------------------------------
+# Every value under "Measured" in the README. Fill them after the demo-rig
+# run by editing only this block. A value left UNSET stops the packager, as
+# does MEASURED_FIGURES_DATE (the day the figures below were taken) not being
+# MEASURED_DATE (the day of the run on the image named here): new provenance
+# cannot carry old figures. M3_DEMO_MEASURE=1 builds the PRG and .d64 alone,
+# which is what the run needs.
+MEASURED_DEVICE="C64 Ultimate"
+MEASURED_CLOCK="48 MHz"
+MEASURED_FAST_CLOCK="64 MHz"
+MEASURED_REU="disabled"
+MEASURED_FW_PR="1095"
+MEASURED_DATE="2026-12-29"
+# The image measured. The README says THIS image only when the PRG just
+# built is that one; otherwise it names the measured PRG and says this one
+# was not run, so a rebuild after an unrelated change cannot inherit the
+# claim. MEASURED_COMMIT reproduces that PRG (the adapter diff below runs
+# from it); MEASURED_BUILT is where the measured image itself was built.
+MEASURED_PRG_SHA="984f6cbf1061688a6c4b3868f0d14a4434fb5d7ee44bb26be11442765b0a1fbd"
+MEASURED_COMMIT="7c4416683580cd2555a685217e25d12c67c43bb4"
+MEASURED_COMMIT_NOTE="the last commit before these figures were written into the package script"
+MEASURED_BUILT="commit 7c44166 on 2026-12-29"
+# The figures. URL 1-4 are the README's "Four URLs to try", at MEASURED_CLOCK;
+# FAST is URL 1 again at MEASURED_FAST_CLOCK. A SECS value lists every sample.
+# The README text around these figures states how many runs there were: check
+# it too when the figures change.
+MEASURED_FIGURES_DATE="2026-12-29"
+MEASURED_URL1_BYTES="772,969"
+MEASURED_URL1_SECS="15, 15 and 15"
+MEASURED_URL2_BYTES="30,190"
+MEASURED_URL2_SECS="4, 5 and 3"
+MEASURED_URL3_STATUS="94,CERTIFICATE NAME MISMATCH: 0x00000004"
+MEASURED_URL4_STATUS="14,TLS ALERT RECEIVED: 40"
+MEASURED_FAST_BYTES="772,969"
+MEASURED_FAST_SECS="14"
+MEASURED_FW="a work-in-progress build from the branch of GideonZ/1541ultimate#$MEASURED_FW_PR, RAM-loaded for the test"
 die() { echo "[m3-demo] ERROR: $*" >&2; exit 1; }
 sha() { shasum -a 256 "$1" | cut -d' ' -f1; }
+
+measure_only="${M3_DEMO_MEASURE:-0}"
+if [ "$measure_only" != 1 ]; then
+    unset_values=""
+    for v in $(compgen -v MEASURED_); do
+        case "${!v}" in ""|*UNSET*) unset_values="$unset_values $v" ;; esac
+    done
+    [ -z "$unset_values" ] \
+        || die "not packaging: unset:$unset_values. Fill them after the demo-rig run; M3_DEMO_MEASURE=1 builds just the PRG and .d64 to run."
+    [ "$MEASURED_FIGURES_DATE" = "$MEASURED_DATE" ] \
+        || die "not packaging: the figures are from $MEASURED_FIGURES_DATE, the run is dated $MEASURED_DATE (MEASURED_FIGURES_DATE)"
+fi
 
 command -v "$C1541" >/dev/null 2>&1 \
     || die "c1541 not found in PATH (it ships with VICE). Set C1541=... to override."
@@ -113,7 +130,7 @@ command -v "$C1541" >/dev/null 2>&1 \
 rm -rf "$OUT"
 mkdir -p "$OUT"
 tmp="$(mktemp -d)"
-trap 'rm -rf "$tmp"' EXIT
+trap 'rc=$?; rm -rf "$tmp"; [ "$rc" = 0 ] || rm -f "$OUT/README.txt" "$OUT/SHA256SUMS"' EXIT
 
 scrubbed_make() {
     env -i PATH="$PATH" HOME="$HOME" ${TMPDIR:+TMPDIR="$TMPDIR"} make "$@"
@@ -164,6 +181,13 @@ cmp -s "$tmp/readback.prg" "$OUT/$NAME.prg" \
 listing="$("$C1541" -attach "$OUT/$NAME.d64" -list \
     | grep -Ev '^(OPENCBM:|D64 disk image |Unit [0-9]+ drive )')"
 
+if [ "$measure_only" = 1 ]; then
+    echo "[m3-demo] MEASUREMENT build, not a package (no README, no SHA256SUMS): $OUT"
+    echo "[m3-demo]   $NAME.prg  $(sha "$OUT/$NAME.prg")"
+    echo "[m3-demo]   $NAME.d64  $(sha "$OUT/$NAME.d64")"
+    exit 0
+fi
+
 commit="$(git rev-parse HEAD)"
 prg_sha="$(sha "$OUT/$NAME.prg")"
 d64_sha="$(sha "$OUT/$NAME.d64")"
@@ -188,9 +212,10 @@ while IFS= read -r f; do adapter_files+=("$f"); done < <(
 [ "${#adapter_files[@]}" -gt 1 ] || die "cannot list the adapter's sources"
 
 if [ "$prg_sha" = "$MEASURED_PRG_SHA" ]; then
-    measured_with="Measured with THIS image (PRG sha256 above)"
-    this_run="The run recorded for this image is the one under \"Measured\" below.
-    $PRERELEASE_RUN"
+    measured_with="Measured with THIS image: the PRG that was run, built from
+$MEASURED_BUILT, is byte-identical to the one packaged here
+(PRG sha256 above)"
+    this_run="The run recorded for this image is described after the four URLs."
 else
     # Whether the adapter's sources moved since the measured commit, from
     # git rather than from prose; "unknown" if that commit is not here.
@@ -249,31 +274,40 @@ $toolchain
 
 What it needs
 -------------
-  - An Ultimate 64 (Elite) running firmware with the M3 TLS sockets.
-    Firmware: $FIRMWARE
-    Source (of the prerelease):
-      $FIRMWARE_SOURCE
-    Prebuilt image:
-      $FIRMWARE_PRERELEASE
-${FIRMWARE_IMAGE_SHA:+    Image sha256:
-      $FIRMWARE_IMAGE_SHA
-}    Upstream status:
-      $UPSTREAM_PRS
-    $this_run
-    Earlier demo images were validated on the non-public builds
-    $EARLIER_RUNS.
-  - Its WiFi module up (the ESP32 does the TLS), the network connected, and
-    the clock set by SNTP (certificate dates are checked).
+  - An Ultimate 64 (Elite), Elite II or C64 Ultimate running firmware with
+    the TLS offload commands. That command set is defined by two open
+    upstream pull requests, and this demo follows it:
+      https://github.com/GideonZ/1541ultimate/pull/997
+        Ultimate 64 and U64 Elite
+      https://github.com/GideonZ/1541ultimate/pull/1095
+        U64 Elite II and C64 Ultimate
+    Upstream status:
+      $UPSTREAM_STATUS
+  - Prebuilt firmware: the only public prebuilt image with these commands is
+    the prerelease tls-preview-f3df8261 (2026-10-15) of a fork, for the
+    Ultimate 64 / U64 Elite only:
+      $PRERELEASE
+    It is an older experimental image that predates later protocol changes,
+    and this demo image has NOT been tested on it; do not count on the demo
+    working there. The demo of c64-https v0.5.1 is the one that was run on
+    that prerelease:
+      https://github.com/JC-000/c64-https/releases/tag/v0.5.1
+    There is no public prebuilt image with these commands for the C64
+    Ultimate (or the Elite II): build the firmware from the pull request's
+    branch.
+  - $this_run
+  - The ESP32 WiFi module running (it does the TLS), the network connected,
+    and the clock set by SNTP (certificate dates are checked). On an
+    Ultimate 64 / U64 Elite, enable WiFi. On the U64 Elite II and C64
+    Ultimate, #1095's documentation says the TLS commands also work over
+    Ethernet with WiFi disabled.
   - The Ultimate's Command Interface enabled.
-  - No REU. Turbo is optional. The same M3 adapter, in its REU-sink
-    build, fetched en.wikipedia.org /robots.txt (28,275 B) on the U64E:
-    17.5 s from G to the whole body at 1 MHz (turbo off), handshake done
-    at 5.8 s (sink build 146647e4, firmware f3df8261, 2026-10-15); and 6 s
-    from G at 48 MHz (esp-tls/m3-master 3a1ff9ff, 2026-10-13). Large pages
-    were not timed at 1 MHz.
-  Interface implemented: $SPEC.
-  Maintained against GideonZ/1541ultimate#997's doc/uci_tls.md, whose
-  status 18 (TLS VERSION REFUSED) it also reads.
+  - No REU. No turbo is required by design, but at 1 MHz (turbo off) this
+    image has only been loaded from disk and started up to its menu: no page
+    was fetched or timed with it at that clock.
+  Interface implemented: doc/uci_tls.md of GideonZ/1541ultimate#997
+  (\$21 OPEN_TLS, \$23 TLS_INFO, \$25 TLS_RELEASE), including status 18
+  (TLS VERSION REFUSED).
 
 How to run it
 -------------
@@ -286,8 +320,9 @@ How to run it
       Q        quit to BASIC.
   A fetch prints OPEN TLS (ULTIMATE)..., TLS HANDSHAKE OK, PROTOCOL TLS 1.3,
   REQUEST SENT, the first 200 bytes of the body, then CONNECTION CLOSED.
-  A body cut short of its own framing prints BODY INCOMPLETE and the
-  firmware's status line before CONNECTION CLOSED.
+  A body cut short of its own framing prints BODY INCOMPLETE and, if the
+  firmware sent one, its status line, then CONNECTION CLOSED. After a READ
+  that timed out or was refused there is no status line: that line is empty.
 
 Four URLs to try
 ----------------
@@ -305,32 +340,45 @@ Four URLs to try
      THE SERVER DOES NOT DO TLS 1.3. It depends on badssl.com staying
      TLS 1.2 only.)
 
-$measured_with, validated on an Ultimate 64
-Elite (U64E), $MEASURED_FW,
-48 MHz, REU disabled, $MEASURED_DATE. URLs 1-3: the .d64 mounted on drive 8
-and loaded with LOAD"*",8,1 (tools/uci/rig_https_m3_demo.py):
-  1. HTTP 200, 760,692 B consumed == Content-Length, 17 s from G to
-     CONNECTION CLOSED (the page size changes as the article is edited).
-  2. HTTP 200, 14,540 B consumed == Content-Length, 4 s.
-  3. Refused: 94,CERTIFICATE NAME MISMATCH: 0x00000004.
-URL 4: the same PRG written into memory over the Ultimate's REST interface
-instead of loaded from the disk (tools/uci/rig_https_m3.py refuse):
-  4. Refused: 14,TLS ALERT RECEIVED: 40, then THE SERVER DOES NOT DO
-     TLS 1.3.
-  Other Ultimate models, and other clock speeds, have not been tested
-  with this image.
+$measured_with.
+The run: a $MEASURED_DEVICE with
+$MEASURED_FW,
+CPU at $MEASURED_CLOCK, REU $MEASURED_REU, $MEASURED_DATE.
+Times are from G to CONNECTION CLOSED, the screen read once a second.
+URLs 1-3, three runs, each with the .d64 mounted on drive 8 and loaded with
+LOAD"*",8,1 (tools/uci/rig_https_m3_demo.py):
+  1. HTTP 200, $MEASURED_URL1_BYTES B consumed == Content-Length, in all three;
+     $MEASURED_URL1_SECS s (the page size changes as the article is edited).
+  2. HTTP 200, $MEASURED_URL2_BYTES B consumed == Content-Length, in all three;
+     $MEASURED_URL2_SECS s.
+  3. Refused in all three: $MEASURED_URL3_STATUS.
+URL 4, three runs, with the same PRG written into memory over the Ultimate's
+REST interface instead of loaded from the disk
+(tools/uci/rig_https_m3.py refuse):
+  4. Refused in all three: $MEASURED_URL4_STATUS,
+     then THE SERVER DOES NOT DO TLS 1.3.
+At $MEASURED_FAST_CLOCK, one run of URLs 1-3 (all as expected). URL 1: HTTP 200,
+$MEASURED_FAST_BYTES B consumed == Content-Length, $MEASURED_FAST_SECS s (a single sample).
+
+Not exercised on hardware:
+  - the recovery from a command the Ultimate's interface rejects, and from a
+    close that is aborted (tested against a software model only);
+  - any Ultimate 64, U64 Elite or Elite II;
+  - the older prerelease image tls-preview-f3df8261;
+  - a page fetch at any clock other than $MEASURED_CLOCK and $MEASURED_FAST_CLOCK.
 
 What an unsupported device shows
 --------------------------------
-(Per the M3 spec and our model tests, not yet observed on hardware with
-this image.)
+(Per the firmware's documentation and our model tests, not yet observed on
+hardware with this image.)
   - Firmware without the M3 commands: I prints NETWORK INIT FAILED and the
     firmware's answer, 21,UNKNOWN COMMAND.
   - No Command Interface (a plain C64, or the interface disabled): NETWORK
     INIT FAILED.
-  - M3 firmware but no usable TLS module (WiFi off, no ESP32, a build without
-    TLS): G waits up to 30 s for the module, then prints TLS HANDSHAKE FAILED
-    and 90,TLS NOT AVAILABLE (or 87 no entropy / 92 no trusted time).
+  - M3 firmware but no usable TLS module (no ESP32, a build without TLS, or,
+    on an Ultimate 64 / U64 Elite, WiFi off): G waits up to 30 s for the
+    module, then prints TLS HANDSHAKE FAILED and 90,TLS NOT AVAILABLE (or 87
+    no entropy / 92 no trusted time).
   - Any refusal prints the firmware's own status line, e.g. 93 (certificate
     not trusted), 94 (name mismatch), 95 (expired).
   - NETWORK INTERFACE NOT RESPONDING - PRESS RESET means the interface

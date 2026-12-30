@@ -14,7 +14,9 @@
 ;   m3_begin           A = command: entry wait for idle, write $03 + command
 ;   m3_put             A = byte: write one command byte
 ;   m3_exec            A/X = bound B: PUSH, wait for the reply until PUSH + B;
-;                      past it, ABORT and wait for bit 2 (ER-1). A = outcome
+;                      past it, ABORT and wait for bit 2 (ER-1); a refused
+;                      PUSH also ABORTs (its bytes stay in the buffer) and
+;                      clears the error bit. A = outcome
 ;   m3_abort_wait      A/X = units: write ABORT ($04 alone), wait for bit 2
 ;   m3_abort_wait_ctl  same, Y = the control byte ($0C at startup, ER-2)
 ;   m3_read_data       up to m3_rd_max reply bytes to (m3_rd_dst)
@@ -280,18 +282,31 @@ m3_put:
 ;   Out: A = M3_EXEC_*, C=0 only for M3_EXEC_REPLY.
 ;        REPLY     the reply is valid (state "1x"); read it, then m3_finish.
 ;        REJECTED  ERROR bit: the push was refused, the command never ran.
+;                  A refused PUSH keeps its bytes in the interface's command
+;                  buffer (only the ABORT reset rewinds it), so ABORT is
+;                  written and bit 2 waited for (ABORT + 45 s: the refused
+;                  push collided with something we did not start, so its
+;                  PUSH time is unknown, M3_B_UNKNOWN_PUSH), then the error
+;                  bit is cleared (ABORT alone does not clear it). The next
+;                  command then reaches the hardware as written.
 ;        ABORTED   no reply by PUSH + B: ABORT written, bit 2 cleared within
 ;                  ABORT + 12 s. The command is an ABORTed command and the
 ;                  caller applies that command's rule (S 1.1, Appendix A).
 ;                  net_last_error = $89.
-;        WEDGED    bit 2 still set at ABORT + 12 s (m3_wedged, $89).
+;        WEDGED    bit 2 still set at the ABORT's deadline (ABORT + 12 s, or
+;                  ABORT + 45 s after a refused push): m3_wedged, $89.
+; m3_status_len is cleared first: a command that was refused or ABORTed has
+; no status line, and the one of the command before it is not its reason.
 ; The error bit is cleared BEFORE the push, so in the wait it can only mean
-; this push. The PUSH is its own write, never combined with ABORT.
+; this push. The PUSH is its own write, never combined with ABORT. Nothing
+; is written while bit 2 is set.
 ; Clobbers: A, X, Y
 ; =============================================================================
 m3_exec:
         sta m3_tmp2
         stx m3_tmp2+1
+        lda #0
+        sta m3_status_len           ; no line until this command's is read
         lda #UCI_CTRL_CLR_ERR
         sta UCI_CONTROL
         jsr m3_settle
@@ -321,6 +336,12 @@ m3_exec:
         jsr m3_get_status
         and #UCI_STAT_ERROR
         beq @x_reply
+        ; Refused PUSH (REJECTED, above): ABORT, wait, then clear the error
+        ; bit. Nothing may be written while bit 2 is set.
+        lda #<M3_B_UNKNOWN_PUSH
+        ldx #>M3_B_UNKNOWN_PUSH
+        jsr m3_abort_wait
+        bcs @x_wedged
         lda #UCI_CTRL_CLR_ERR
         sta UCI_CONTROL
         jsr m3_settle
