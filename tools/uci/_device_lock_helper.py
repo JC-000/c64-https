@@ -44,7 +44,7 @@ is not.  Hence :data:`LOCK_TIMEOUT_ENV`.
 Default: :data:`DEFAULT_LOCK_TIMEOUT_S` = 1800 s (30 min).  Justified
 against both failure modes.  Too short and a rig fails while the device
 is merely busy - 120 s could not survive one overtake by a lane doing a
-45 s comb boot, and 30 min outlasts every UCI rig's own hold (the long
+35 s comb boot, and 30 min outlasts every UCI rig's own hold (the long
 one, the RR-Net e2e at 33-80 min, runs alone).  Too long and a rig
 blocking on a genuinely wedged device becomes its own outage: at 30 min a
 lane fails the same session with diagnostics naming the holder, rather

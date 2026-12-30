@@ -56,7 +56,7 @@ ARGS = {
     "onchip": ["BACKEND=uci", "USE_NISTCURVES_ONCHIP=1", "TRUST_STORE=1", "TRUST_RELEASE=1", "PQ_HYBRID=1"],
     "comb": ["BACKEND=uci", "USE_NISTCURVES_ONCHIP_COMB=1", "TRUST_STORE=1", "TRUST_RELEASE=1", "PQ_HYBRID=1"],
 }
-VER = "0.7.1"
+VER = "0.8.0"
 # Free bytes every region the store folder's characters land in must keep at the
 # longest TRUST_STORE_DIR trust_store.s accepts (33 characters).
 STORE_DIR_MARGIN = 16
@@ -70,6 +70,8 @@ def sha(b):
 def make(root, args, *extra, check=True, date="20260101"):
     # the private copy has no .git: the ring's build date must be given (date=None: not given)
     env = dict(os.environ)
+    # the suite rewrites tools/p384_slot.py same-size; within one second Python would import stale bytecode
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
     env.pop("P384_BUILD_DATE", None)
     if date:
         env["P384_BUILD_DATE"] = date
@@ -282,7 +284,7 @@ def run_product(prod, T):
         T.check(name3 != name and final3 != final2, "the version changes the compiled name and the PRG")
 
         # a long store folder must still LINK (every character of TRUST_STORE_DIR lands in the store's
-        # path string; the hardware rigs use /USB1/c64https-test, the Makefile allows 33 chars of dir)
+        # path string; the hardware rigs use /USB1/c64https-test, trust_store.s accepts 33 chars of dir)
         (root / "build/c64-https.prg").unlink()
         longdir = "/USB1/" + "c64https-test-" + "x" * (33 - len("/USB1/c64https-test-"))
         assert len(longdir) == 33, longdir

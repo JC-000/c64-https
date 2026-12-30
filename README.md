@@ -23,14 +23,16 @@ An HTTPS client for the Commodore 64 in 6502 assembly. Implements TLS 1.3 over T
 ## I just want to run it
 
 Grab a release — latest is
-[**v0.7.1**](https://github.com/JC-000/c64-https/releases/tag/v0.7.1).
+[**v0.8.0**](https://github.com/JC-000/c64-https/releases/tag/v0.8.0).
 It replaces every earlier release; see its release notes
-(`docs/release-notes-v0.7.1.md`) for what changed. It is mainly a hardening
-release: the client refuses more malformed server messages, the UCI trust store
-handles a slot it cannot read, and the build no longer runs anything written in
-a target string. All three native images changed since v0.7.0, and each UCI
-image needs its own verifier file, `VERIFIERS-<ONCHIP|COMB>-0.7.1.BIN`, shipped
-beside the `.d64` files (see the verifier-file bullet under
+(`docs/release-notes-v0.8.0.md`) for what changed. It is mainly a speed
+release: a newer `libs/nistcurves` makes the P-256 verify and the P-384
+certificate check much faster, and the UCI network and trust-store error paths
+are stricter. All three native images changed since v0.7.1, and each UCI
+image needs the verifier file of the same release,
+`VERIFIERS-<ONCHIP|COMB>-0.8.0.BIN`, shipped
+beside the `.d64` files; an older release's file does not work (see the
+verifier-file bullet under
 ["What this client does NOT authenticate"](#what-this-client-does-not-authenticate)).
 Every build is prebuilt, as a `.prg` and as a bootable `.d64`.
 No assembler, no cc65, no Python packages, no build step. `MANIFEST.txt` in
@@ -630,7 +632,7 @@ earlier one and then do not rebuild from the tag; see that release's notes):
 ```bash
 git clone --recursive https://github.com/JC-000/c64-https.git
 cd c64-https
-git checkout v0.7.1
+git checkout v0.8.0
 git submodule update --init --recursive
 make ip65-libs
 make package            # then: make package-verify
@@ -682,7 +684,7 @@ The knobs, all read straight from the Makefile:
 | `TRUST_BUNDLE_KEY_INC=` | the `.inc` holding the bundle's public key and generation floor (`tools/trust_bundle.py inc`). Default: the repository's TEST-ONLY key, whose private half is committed. |
 | `TRUST_RELEASE=1` | marks a release build: with `TRUST_BUNDLE=1` it refuses the TEST-ONLY key (at parse time, at assembly and by scanning the linked PRG). Changes no byte otherwise. |
 | `P384_BUILD_DATE=YYYYMMDD` | the P-384 chain check's build date (`TRUST_STORE=1 PQ_HYBRID=1` products only). Default: HEAD's commit date, so a build outside a git checkout must set it (the build fails with that message otherwise). |
-| `VERIFIERS_VERSION=X.Y.Z` | the version in the verifier file's name, `VERIFIERS-<ONCHIP\|COMB>-X.Y.Z.BIN` (`TRUST_STORE=1 PQ_HYBRID=1` products only; default 0.7.1, rides the PRG, so a change relinks). `make package` does not use this default: it needs the value, or a `vX.Y.Z` tag at `HEAD`. |
+| `VERIFIERS_VERSION=X.Y.Z` | the version in the verifier file's name, `VERIFIERS-<ONCHIP\|COMB>-X.Y.Z.BIN` (`TRUST_STORE=1 PQ_HYBRID=1` products only; default 0.8.0, rides the PRG, so a change relinks). `make package` does not use this default: it needs the value, or a `vX.Y.Z` tag at `HEAD`. |
 | `HTTPS_BODY_TO_REU=1` | stream the response body into the REU instead of `http_resp_buf`. UCI only. |
 | `VIC_BLANK=0` | degrade `vic_blank`/`vic_unblank` to `RTS`. A/B measurement control. |
 | `CA65`, `LD65`, `VICE` | toolchain overrides. |
@@ -766,15 +768,15 @@ it is supposed to detect.
 
 ## Project Status
 
-Current status of the three shipped products (measured 2026-12-25 on the
-v0.7.1 sources at the `libs/nistcurves` v0.17.0 pin, cc65 from Homebrew;
+Current status of the three shipped products (measured 2026-12-28 on the
+v0.8.0 sources at the `libs/nistcurves` v0.18.0 pin, cc65 from Homebrew;
 `make clean` before each, then `stat` the PRG and
 `grep -c '^al ' build/labels.txt`):
 
 | product | PRG | labels |
 |---|---:|---:|
-| `c64-https-ip65-onchip` | 47,105 B | 2,294 |
-| `c64-https-uci-onchip`  | 47,105 B | 3,539 |
+| `c64-https-ip65-onchip` | 47,105 B | 2,306 |
+| `c64-https-uci-onchip`  | 47,105 B | 3,553 |
 | `c64-https-uci-comb`    | 51,201 B | 3,791 |
 
 The unshipped default profiles (bare `make`, `make BACKEND=uci`) are 47,105 B

@@ -142,7 +142,7 @@ name); the final PRG is the only `build/c64-https.prg` and it is removed if any 
 `build/p384/VERIFIERS-<ONCHIP|COMB>-<VERIFIERS_VERSION>.BIN` = ring | anchor extent | P-256 pristine slot (onchip) | P-384 slot
 image (the PRG's `p384_vf_table` has four records: ring, P-256, P-384, extent). The slot is
 `LIB_NISTCURVES_P256_CODE`'s start, max(its size, `P384_SLOT_MIN` in `tools/p384_slot.py`) bytes: any tail is
-$00 fill, part of the P-256 image and hash, and nothing may be linked there (the build checks; `measure_margins.py` counts it used); `make verifiers` re-checks it. `VERIFIERS_VERSION` (default 0.7.1, in the flags stamp) is the only build-side
+$00 fill, part of the P-256 image and hash, and nothing may be linked there (the build checks; `measure_margins.py` counts it used); `make verifiers` re-checks it. `VERIFIERS_VERSION` (default 0.8.0, in the flags stamp) is the only build-side
 version string; bump it together with `VERSION`/`VER` in the P-384 driver and verifier suites. The ring's build date is `P384_BUILD_DATE=YYYYMMDD`, else HEAD's commit date (needs git; outside a checkout the build fails loudly and says to set it). The effective date rides `build/flags.stamp` on these two products only: a new date relinks without `make clean`.
 `p384_verifier_slot` (`src/p384_chain.s`, initialised data: a reloaded PRG is P256; boot and `Q` never reset it) is
 what the slot holds; anything but P256 makes `ecdsa_verify` return C=1 without entering the slot, `do_https_get`
@@ -192,8 +192,9 @@ Variables:
     archive.
   - `USE_NISTCURVES_ONCHIP_COMB=1` — implies ONCHIP; Lim-Lee comb + boot
     precompute into REU bank 2 (**needs an REU**; boot precompute 33.5 s at
-    48 MHz, v0.18.0; ~36 min at 1 MHz at an older pin, not re-measured — rigs need
-    `C64_INIT_WAIT`). Its gain over onchip at 48 MHz is now small, see
+    48 MHz, v0.18.0; ~34 min at 1 MHz per `libs/nistcurves`' CHANGELOG 0.11.1,
+    VICE, not re-measured — rigs need `C64_INIT_WAIT`). Its gain over onchip at
+    48 MHz is now small, see
     "ECDSA P-256 verify wall-clock".
     This is the **only** flag that retargets `$(CFG)`, to
     `cfg/c64-https-$(BACKEND)-onchip-cold.cfg` (the cold-code bank,

@@ -2781,8 +2781,10 @@ one. The cost is borne by a stock C64 *with* an REU, which now gets
 **not** a no-REU image despite building on the on-chip field layer (it
 claims REU bank 2 for the 16 KB Lim-Lee table,
 `LIB_NISTCURVES_REU_BANKS_USED = $04`); it pays a boot precompute of
-**45 s at 48 MHz / ~34 s at 64 MHz / ~36 min at 1 MHz** (measured, see
-below); and it only wins above ~5 MHz, so it is strictly a turbo
+**45 s at 48 MHz / ~34 s at 64 MHz / ~34 min at 1 MHz** (measured, see
+below; the 1 MHz figure is the one `libs/nistcurves`' CHANGELOG records under
+0.11.1, VICE, NTSC, blanked. The ~36 min once written here is the
+extrapolation 45 s x 48); and it only wins above ~5 MHz, so it is strictly a turbo
 product. Its archive comes from upstream's `lib-p256-comb-onchip`
 (v0.11.2), not from member surgery.
 
@@ -2899,7 +2901,7 @@ review), so there only RAM changes. Probe scripts were scratch
 **The comb profile now SHIPS** (`uci-comb`). It was excluded from the
 lineup while its costs — REU bank 2 residency plus the boot precompute —
 looked disqualifying for a general release. What changed: the precompute
-was measured properly at **45 s @48 MHz / ~34 s @64 MHz** (the ~36 min
+was measured properly at **45 s @48 MHz / ~34 s @64 MHz** (the ~34 min
 figure is the 1 MHz end, and nobody runs comb at 1 MHz — it loses to the
 plain REU profile below ~5 MHz anyway), and upstream v0.11.0 made the
 archive reachable without member surgery. It is a turbo product and the
@@ -4710,3 +4712,29 @@ comb / onchip time at v0.18.0: verify 0.93, handshake 0.98, chain check 0.89.
 
 Not measured: 64 MHz, C64 Ultimate, ip65, the REU profiles, any crossover
 clock. github.com's chain check was run but is not in these tables.
+
+## v0.8.0 preparation (2026-12-28)
+
+PRs #353, #354, #356 and #357 are the changes since v0.7.1. Each carries its own
+red/green and mutant evidence; this is the summary under the section names `CLAUDE.md` uses.
+
+### Networking and the trust store
+
+- UCI: a rejected push now writes ABORT, not DATA_ACC, which does not rewind the
+  FPGA's command buffer; connect, close and send report their failures (#353).
+  None of the changed error paths has run on a device.
+- A slot "that does not exist" is believed only beside slot A at generation 1,
+  or when neither slot is there (#354). The file format is unchanged.
+
+### Crypto ABI
+
+- `libs/nistcurves` v0.18.0 and the reserved P-384 slot length (#356): the
+  section above has the measurements.
+
+### Build
+
+- comb's `TRUST_POLICY_BSS` moved to `CRYPTO_HOT`, so the longest
+  `TRUST_STORE_DIR` links again (#357). e4419fb (#354) had broken it; no release
+  carried the failure.
+- `VERIFIERS_VERSION` 0.8.0: both verifier files' layouts changed with #356.
+  The image holds its file's hashes, so a verifier file belongs to one release.

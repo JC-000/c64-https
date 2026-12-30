@@ -394,7 +394,7 @@ def main() -> int:
         # 48 MHz, asserted rather than inherited. The clock is load-bearing
         # for this rig specifically: its completeness verdict is what a
         # 1 MHz device turns into a false TRUNCATED, and a comb boot at
-        # 1 MHz needs ~36 min against C64_INIT_WAIT — #212's own failure.
+        # 1 MHz needs ~34 min against C64_INIT_WAIT — #212's own failure.
         prep_dir = _create_run_dir(DEBUG_BASE_DIR)
         _prune_old_run_dirs(DEBUG_BASE_DIR, keep=DEBUG_KEEP)
         print(f"Device-state record dir: {prep_dir} (device_state.json)")

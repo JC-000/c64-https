@@ -15,7 +15,7 @@ it can never touch a real TRUSTED-HOSTS.A / TRUSTED-HOSTS.B):
 
 On uci-comb (USE_NISTCURVES_ONCHIP_COMB=1) the store runs from the cold
 bank (src/net/uci/cold_bank.s): every call is fetched from the REU into
-cert_buf. Boot then includes the ~45 s precompute at 48 MHz, so set
+cert_buf. Boot then includes the ~34 s precompute at 48 MHz, so set
 C64_INIT_WAIT (e.g. 90), the seconds the boot may take to reach the menu.
 
 Everything happens in /<volume>/c64https-test/ (the image's
