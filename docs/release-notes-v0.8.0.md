@@ -215,10 +215,10 @@ so its size differs.
 
 Still not covered: 64 MHz on the U64 Elite; the original Ultimate 64 and the
 Elite II; other refusal codes; recovery from rejected or unanswered interface
-commands; the WiFi-off and no-interface paths; which network interface carried
-the traffic (not checked); and the public prerelease `tls-preview-f3df8261` (an
-older protocol; still not exercised with the rebuilt demo). The README attached
-to the release does not include this run.
+commands; the cases of WiFi off and of no Command Interface; which network
+interface carried the traffic (not checked); and the public prerelease
+`tls-preview-f3df8261` (an older protocol; still not exercised with the rebuilt
+demo). The README attached to the release does not include this run.
 
 The demo PRG holds no build date or commit, so its bytes do not depend on the
 tag: its SHA-256 is

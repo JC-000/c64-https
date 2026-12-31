@@ -350,7 +350,7 @@ What it needs
     Ethernet with WiFi disabled.
   - The Ultimate's Command Interface enabled.
   - No REU. No turbo is required by design; the clocks that were timed,
-    1 MHz (turbo off) among them, are under the measured runs below.
+    1 MHz among them, are under the measured runs below.
   Interface implemented: doc/uci_tls.md of GideonZ/1541ultimate#997
   (\$21 OPEN_TLS, \$23 TLS_INFO, \$25 TLS_RELEASE), including status 18
   (TLS VERSION REFUSED).
@@ -422,14 +422,17 @@ Not exercised on hardware:
     an unexpected status (tested against a software model only);
   - refusals other than 94 and 14;
   - the original Ultimate 64, and the U64 Elite II;
-  - on the U64 Elite: 64 MHz, the WiFi-off and no-interface cases, and which
-    network interface carried the traffic (not checked);
+  - a device without the TLS commands, without a Command Interface, or
+    without a usable TLS module, such as a U64 Elite with WiFi off (see the
+    next section);
+  - on the U64 Elite: 64 MHz, and which network interface carried the
+    traffic (not checked);
   - the older prerelease image tls-preview-f3df8261.
 
 What an unsupported device shows
 --------------------------------
-(Per the firmware's documentation and our model tests, not yet observed on
-hardware with this image.)
+(Per the firmware's documentation and our model tests; apart from the 94
+refusal, not yet observed on hardware with this image.)
   - Firmware without the M3 commands: I prints NETWORK INIT FAILED and the
     firmware's answer, 21,UNKNOWN COMMAND.
   - No Command Interface (a plain C64, or the interface disabled): NETWORK
