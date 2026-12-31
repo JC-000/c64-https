@@ -32,7 +32,7 @@
 # Any failure exits non-zero and leaves no README, so a half-made demo never
 # looks finished: an older README.txt and SHA256SUMS are removed first.
 #
-# It refuses while a value of the measured run (the MEASURED_* block) is
+# It refuses while a value of a measured run (the MEASURED_* block) is
 # UNSET or the figures are not that run's; M3_DEMO_MEASURE=1 builds only the
 # PRG and .d64, for that run.
 #
@@ -69,8 +69,9 @@ UPSTREAM_STATUS="#997 is an open draft and #1095 is open; neither is merged.
       merged either. No official firmware release has these commands."
 PRERELEASE="https://github.com/JC-000/1541ultimate/releases/tag/tls-preview-f3df8261"
 
-# --- The measured run ------------------------------------------------------
-# Every value under "Measured" in the README. Fill them after the demo-rig
+# --- The measured runs -----------------------------------------------------
+# Every value under "Measured" in the README (the second run, further down
+# this block, is MEASURED_U64_*). Fill them after the demo-rig
 # run by editing only this block. A value left UNSET stops the packager, as
 # does MEASURED_FIGURES_DATE (the day the figures below were taken) not being
 # MEASURED_DATE (the day of the run on the image named here): new provenance
@@ -110,8 +111,32 @@ MEASURED_FAST_SECS="14"
 MEASURED_FAST_URL2_SECS="3"
 MEASURED_SLOW_URL1_SECS="245"
 MEASURED_SLOW_URL2_SECS="14"
+# The second measured run: an Ultimate 64 Elite. It names its own PRG, so the
+# README claims it for THIS image only when the sha256 matches. MID is its
+# second clock, below MEASURED_U64_CLOCK.
+MEASURED_U64_DEVICE="Ultimate 64 Elite"
+MEASURED_U64_CLOCK="48 MHz"
+MEASURED_U64_MID_CLOCK="24 MHz"
+MEASURED_U64_SLOW_CLOCK="1 MHz"
+MEASURED_U64_REU="disabled"
+MEASURED_U64_FW_PR="997"
+MEASURED_U64_FW_HEAD="2ec4680a8"
+MEASURED_U64_DATE="2026-12-31"
+MEASURED_U64_PRG_SHA="984f6cbf1061688a6c4b3868f0d14a4434fb5d7ee44bb26be11442765b0a1fbd"
+MEASURED_U64_FIGURES_DATE="2026-12-31"
+MEASURED_U64_URL1_BYTES="773,067"
+MEASURED_U64_URL1_SECS="14"
+MEASURED_U64_URL2_BYTES="30,190"
+MEASURED_U64_URL2_SECS="4"
+MEASURED_U64_URL3_STATUS="94"
+MEASURED_U64_URL4_STATUS="14"
+MEASURED_U64_MID_URL1_SECS="19"
+MEASURED_U64_MID_URL2_SECS="4"
+MEASURED_U64_SLOW_URL1_SECS="246"
+MEASURED_U64_SLOW_URL2_SECS="15"
 NL=$'\n'   # keeps the README line under 80 columns
 MEASURED_FW="a preview firmware build based on the head of${NL}GideonZ/1541ultimate#$MEASURED_FW_PR ($MEASURED_FW_HEAD), from flash"
+MEASURED_U64_FW="a preview firmware build based on the head of${NL}GideonZ/1541ultimate#$MEASURED_U64_FW_PR ($MEASURED_U64_FW_HEAD), from flash"
 die() { echo "[m3-demo] ERROR: $*" >&2; exit 1; }
 sha() { shasum -a 256 "$1" | cut -d' ' -f1; }
 
@@ -125,6 +150,8 @@ if [ "$measure_only" != 1 ]; then
         || die "not packaging: unset:$unset_values. Fill them after the demo-rig run; M3_DEMO_MEASURE=1 builds just the PRG and .d64 to run."
     [ "$MEASURED_FIGURES_DATE" = "$MEASURED_DATE" ] \
         || die "not packaging: the figures are from $MEASURED_FIGURES_DATE, the run is dated $MEASURED_DATE (MEASURED_FIGURES_DATE)"
+    [ "$MEASURED_U64_FIGURES_DATE" = "$MEASURED_U64_DATE" ] \
+        || die "not packaging: the figures are from $MEASURED_U64_FIGURES_DATE, the run is dated $MEASURED_U64_DATE (MEASURED_U64_FIGURES_DATE)"
 fi
 
 command -v "$C1541" >/dev/null 2>&1 \
@@ -249,6 +276,19 @@ the measured image was built from $MEASURED_BUILT
     echo "[m3-demo] NOTE: this PRG is not the measured one; the README says so"
 fi
 
+# The same for the second run, which has its own PRG sha256.
+if [ "$prg_sha" = "$MEASURED_U64_PRG_SHA" ]; then
+    u64_measured_with="Also measured with THIS image (the same PRG sha256)"
+    if [ "$prg_sha" = "$MEASURED_PRG_SHA" ]; then
+        this_run="The runs recorded for this image are described after the four URLs."
+    else
+        this_run="The run recorded for this image is described after the four URLs."
+    fi
+else
+    u64_measured_with="NOT measured with this image. The second run used PRG sha256
+  $MEASURED_U64_PRG_SHA"
+fi
+
 cat > "$OUT/README.txt" <<EOF
 c64-https M3 demo — HTTPS on a C64, with TLS done by the Ultimate's ESP32
 ==========================================================================
@@ -310,7 +350,7 @@ What it needs
     Ethernet with WiFi disabled.
   - The Ultimate's Command Interface enabled.
   - No REU. No turbo is required by design; the clocks that were timed,
-    1 MHz (turbo off) among them, are under the measured run below.
+    1 MHz among them, are under the measured runs below.
   Interface implemented: doc/uci_tls.md of GideonZ/1541ultimate#997
   (\$21 OPEN_TLS, \$23 TLS_INFO, \$25 TLS_RELEASE), including status 18
   (TLS VERSION REFUSED).
@@ -362,17 +402,37 @@ URL 4, three runs at $MEASURED_CLOCK, with the same PRG written into memory
 instead of loaded from the disk:
   4. Refused ($MEASURED_URL4_STATUS) in all three.
 
+$u64_measured_with.
+The second run: an $MEASURED_U64_DEVICE with
+$MEASURED_U64_FW,
+CPU at $MEASURED_U64_CLOCK, $MEASURED_U64_MID_CLOCK and $MEASURED_U64_SLOW_CLOCK, REU $MEASURED_U64_REU, $MEASURED_U64_DATE.
+Times as above. URLs 1-3, loaded from the disk; three runs at $MEASURED_U64_CLOCK, one run
+at each of $MEASURED_U64_MID_CLOCK and $MEASURED_U64_SLOW_CLOCK:
+  1. $MEASURED_U64_URL1_BYTES B (the article changed between the two runs):
+     $MEASURED_U64_URL1_SECS s at $MEASURED_U64_CLOCK, $MEASURED_U64_MID_URL1_SECS s at $MEASURED_U64_MID_CLOCK, $MEASURED_U64_SLOW_URL1_SECS s at $MEASURED_U64_SLOW_CLOCK.
+  2. $MEASURED_U64_URL2_BYTES B:
+     $MEASURED_U64_URL2_SECS s at $MEASURED_U64_CLOCK, $MEASURED_U64_MID_URL2_SECS s at $MEASURED_U64_MID_CLOCK, $MEASURED_U64_SLOW_URL2_SECS s at $MEASURED_U64_SLOW_CLOCK.
+  3. Refused ($MEASURED_U64_URL3_STATUS) at all three clocks.
+URL 4, three runs at $MEASURED_U64_CLOCK, with the same PRG written into memory:
+  4. Refused ($MEASURED_U64_URL4_STATUS) in all three.
+
 Not exercised on hardware:
-  - the recovery from a command the Ultimate's interface rejects, and from a
-    close that is aborted, and a close answered with an unexpected status
-    (tested against a software model only);
-  - any Ultimate 64, U64 Elite or Elite II;
+  - the recovery from a command the Ultimate's interface rejects or leaves
+    unanswered, from a close that is aborted, and from a close answered with
+    an unexpected status (tested against a software model only);
+  - refusals other than 94 and 14;
+  - the original Ultimate 64, and the U64 Elite II;
+  - a device without the TLS commands, without a Command Interface, or
+    without a usable TLS module, such as a U64 Elite with WiFi off (see the
+    next section);
+  - on the U64 Elite: 64 MHz, and which network interface carried the
+    traffic (not checked);
   - the older prerelease image tls-preview-f3df8261.
 
 What an unsupported device shows
 --------------------------------
-(Per the firmware's documentation and our model tests, not yet observed on
-hardware with this image.)
+(Per the firmware's documentation and our model tests; apart from the 94
+refusal, not yet observed on hardware with this image.)
   - Firmware without the M3 commands: I prints NETWORK INIT FAILED and the
     firmware's answer, 21,UNKNOWN COMMAND.
   - No Command Interface (a plain C64, or the interface disabled): NETWORK

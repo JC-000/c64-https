@@ -1936,6 +1936,7 @@ def test_package_refuses_unset_figures(prg=None, labels=None):
     MEASURED_* left UNSET or empty, or figures dated another day than the
     run, stops the packager before it builds. M3_DEMO_MEASURE=1 builds (the
     PRG the run needs) and writes no README. No run that fails leaves one."""
+    import hashlib
     import re
     names = re.findall(r"^(MEASURED_\w+)=", (REPO / "tools" / "package" /
                        "build_m3_demo.sh").read_text(), flags=re.M)
@@ -1945,7 +1946,9 @@ def test_package_refuses_unset_figures(prg=None, labels=None):
            "older run" not in "".join(left.values()),
            "every value filled, yet no package: rc=%d %r %r"
            % (rc, err, sorted(left)))
-    _check("MEASURED_FIGURES_DATE" in names, "no MEASURED_FIGURES_DATE")
+    dated = ("MEASURED_FIGURES_DATE", "MEASURED_U64_FIGURES_DATE")
+    for name in dated:
+        _check(name in names, "no " + name)
     for name in names:
         for value in ('"UNSET"', '""'):
             built, rc, err, left = _run_packager(
@@ -1954,10 +1957,27 @@ def test_package_refuses_unset_figures(prg=None, labels=None):
                    "%r" % (name, value, built, err))
             _check(not left, "%s=%s refused, but an older %s is still there"
                    % (name, value, sorted(left)))
-    built, rc, err, left = _run_packager(
-        lambda n, v: '"y"' if n == "MEASURED_FIGURES_DATE" else '"x"')
-    _check(not built and "figures" in err and not left,
-           "stale figures: built=%s, %r, left %r" % (built, err, sorted(left)))
+    for stale in dated:
+        built, rc, err, left = _run_packager(
+            lambda n, v: '"y"' if n == stale else '"x"')
+        _check(not built and "(%s)" % stale in err and not left,
+               "stale %s: built=%s, %r, left %r"
+               % (stale, built, err, sorted(left)))
+    # A run is claimed for THIS image only when its own PRG sha256 matches.
+    built_sha = hashlib.sha256(b"PRG").hexdigest()      # the stub make's PRG
+    claims = {"MEASURED_PRG_SHA": "Measured with THIS image",
+              "MEASURED_U64_PRG_SHA": "Also measured with THIS image"}
+    for match in ((), *((n,) for n in claims), tuple(claims)):
+        built, rc, err, left = _run_packager(
+            lambda n, v: '"%s"' % built_sha if n in match else '"x"')
+        readme = left.get("README.txt", "")
+        _check(rc == 0 and readme, "matching %r: no README: %r" % (match, err))
+        for name, claim in claims.items():
+            _check((claim in readme) == (name in match),
+                   "matching %r: %r in README is %s"
+                   % (match, claim, claim in readme))
+        _check(("no recorded run on any firmware" in readme) == (not match),
+               "matching %r: wrong recorded-run line" % (match,))
     built, rc, err, left = _run_packager(lambda n, v: '"UNSET"',
                                          {"M3_DEMO_MEASURE": "1"})
     _check(built and rc == 0, "M3_DEMO_MEASURE=1 did not build: " + err)
