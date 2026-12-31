@@ -2,10 +2,11 @@
 
 **For demonstration and educational purposes only. It is not cryptographically secure.**
 
-*Updated after the release with release-day results (2026-12-30). The tagged
-tree holds the earlier text. The
+*Updated after the release with release-day results (2026-12-30), and later with
+a run of the M3 demo on an Ultimate 64 Elite made on 2026-12-31 (see
+[M3 demo](#m3-demo)). The tagged tree holds the earlier text. The
 [published release](https://github.com/JC-000/c64-https/releases/tag/v0.8.0)
-has the full record.*
+has the full release-day record.*
 
 Built from the commit tagged `v0.8.0`. Submodule pins: `libs/nistcurves`
 v0.18.0 (v0.17.0 in v0.7.1); unchanged are `libs/sha2` v0.2.0, `libs/x25519`
@@ -186,14 +187,38 @@ flash, with the REU disabled. The demo ran as released. Times are from `G` to
 A server without TLS 1.3 was refused (`14`) in three runs at 48 MHz, with the
 same PRG written into memory instead of loaded from disk.
 
-**Not exercised on hardware:** the recovery from a rejected command and from an
+**Not exercised on hardware on release day:** the recovery from a rejected command and from an
 aborted close, and a close answered with an unexpected status (tested against a
 software model only); what a device without the TLS commands, without a Command
 Interface or without a usable TLS module shows; any Ultimate 64, U64 Elite or
-Elite II; the older prerelease firmware.
+Elite II (a U64 Elite was run afterwards, below); the older prerelease firmware.
 
 The README attached to the release was written before the release-day runs:
 where it says no page was fetched at 1 MHz, the table above is current.
+
+**Added after the release: an Ultimate 64 Elite, 2026-12-31.** The same PRG
+(`984f6cbf…a1fbd`) on an Ultimate 64 Elite running a preview firmware build
+based on the head of GideonZ/1541ultimate#997 (2ec4680a8), from flash, with the
+REU disabled. It was loaded from disk and fetched both pages completely (HTTP
+200, bytes received equal to Content-Length). Times are from `G` to
+`CONNECTION CLOSED`, good to about 1 s.
+
+| M3 demo, loaded from disk | 48 MHz (n=3) | 24 MHz (n=1) | 1 MHz (n=1) |
+|---|---|---|---|
+| en.wikipedia.org C64 article, 773,067 B | 14 s | 19 s | 246 s |
+| github.com `/robots.txt`, 30,190 B | 4 s | 4 s | 15 s |
+| wrong server name | refused (`94`) | refused (`94`) | refused (`94`) |
+
+With the same PRG written into memory, a server without TLS 1.3 was refused
+(`14`) in 3 of 3 runs at 48 MHz. The article had changed since the run above,
+so its size differs.
+
+Still not covered: 64 MHz on the U64 Elite; the original Ultimate 64 and the
+Elite II; other refusal codes; recovery from rejected or unanswered interface
+commands; the WiFi-off and no-interface paths; which network interface carried
+the traffic (not checked); and the public prerelease `tls-preview-f3df8261` (an
+older protocol; still not exercised with the rebuilt demo). The README attached
+to the release does not include this run.
 
 The demo PRG holds no build date or commit, so its bytes do not depend on the
 tag: its SHA-256 is

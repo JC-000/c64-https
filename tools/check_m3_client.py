@@ -1945,7 +1945,9 @@ def test_package_refuses_unset_figures(prg=None, labels=None):
            "older run" not in "".join(left.values()),
            "every value filled, yet no package: rc=%d %r %r"
            % (rc, err, sorted(left)))
-    _check("MEASURED_FIGURES_DATE" in names, "no MEASURED_FIGURES_DATE")
+    dated = ("MEASURED_FIGURES_DATE", "MEASURED_U64_FIGURES_DATE")
+    for name in dated:
+        _check(name in names, "no " + name)
     for name in names:
         for value in ('"UNSET"', '""'):
             built, rc, err, left = _run_packager(
@@ -1954,10 +1956,12 @@ def test_package_refuses_unset_figures(prg=None, labels=None):
                    "%r" % (name, value, built, err))
             _check(not left, "%s=%s refused, but an older %s is still there"
                    % (name, value, sorted(left)))
-    built, rc, err, left = _run_packager(
-        lambda n, v: '"y"' if n == "MEASURED_FIGURES_DATE" else '"x"')
-    _check(not built and "figures" in err and not left,
-           "stale figures: built=%s, %r, left %r" % (built, err, sorted(left)))
+    for stale in dated:
+        built, rc, err, left = _run_packager(
+            lambda n, v: '"y"' if n == stale else '"x"')
+        _check(not built and "(%s)" % stale in err and not left,
+               "stale %s: built=%s, %r, left %r"
+               % (stale, built, err, sorted(left)))
     built, rc, err, left = _run_packager(lambda n, v: '"UNSET"',
                                          {"M3_DEMO_MEASURE": "1"})
     _check(built and rc == 0, "M3_DEMO_MEASURE=1 did not build: " + err)
