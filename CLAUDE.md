@@ -651,7 +651,8 @@ on a short body, or hanging) is **closed** (2026-09-24, PR #238); the
 predate that fix. A completeness claim still comes only from that rig's
 verdict, never from `carry` or `http_status`. The
 local-listener handshake works on both backends (UCI at 48 MHz and 1 MHz;
-ip65 in VICE at honest 1 MHz, 25.9 min at v0.18.0, n=1).
+ip65 in VICE at honest 1 MHz, 25.9 min per fetch at `libs/nistcurves` v0.18.0,
+n=1).
 
 Pieces that made real servers possible, each of which the local listener
 never exercised:
@@ -671,7 +672,8 @@ never exercised:
   - A failed handshake prints `TLS HANDSHAKE FAILED`, plus `SERVER CLOSED
     CONNECTION` when `net_tcp_state` is CLOSED (the peer closed the connection).
     browserleaks.com closes a handshake at 45 s; at older pins uci-onchip
-    needed 64 MHz or comb for it (not re-tried on uci-onchip at v0.18.0). Deadlines and provenance: engineering-notes.
+    needed 64 MHz or comb for it; at v0.18.0 a uci-onchip test build completes
+    it at 48 MHz. Deadlines and provenance: engineering-notes.
 
 PQ_HYBRID (P5): X25519MLKEM768 handshakes complete on the U64E against a local
 OpenSSL 3.6.5 `s_server`, onchip and comb images. Live at release (2026-10-18):
@@ -838,15 +840,18 @@ At the pin (`libs/nistcurves` v0.18.0), U64E, fw 3.15a bench image
 Verify = shipped images, RFC 6979 vector, screen blanked. The handshake rows
 are `HTTPS_SNI` test images and the chain rows `TRUST_STORE_DIR` test images,
 not the shipped ones. Onchip handshake + GET at 1 MHz: 1,603.3 s (n=1,
-v0.18.0 only).
+v0.18.0 only). ip65 + onchip fetch, VICE honest 1 MHz: 1,552.7 s (25.9 min;
+n=1, `HTTPS_PORT` test image).
 
 **What comb buys at 48 MHz now**: verify 1.07x faster than onchip (also at
 16 MHz), handshake + GET 1.02x, chain check 1.12x. It costs an REU and the
 33.5 s precompute at every boot (35.3 s from SYS to the menu).
 
 Not re-measured at v0.18.0; each row is at the pin it names, and none of them
-is current. No crossover clock has been re-measured: at the pin only 16 and
-48 MHz were timed (comb faster at both).
+is current. No crossover clock has been re-measured: at the pin, 16 and 48 MHz
+(U64E) and 64 MHz (C64U, preview firmware) were timed, comb faster at each.
+C64U 64 MHz, onchip / comb: verify 8.69 / 8.07 s (release images, median,
+n=3), handshake + GET, local listener, 25.8 / 25.1 s (test builds, mean, n=3).
 
   | verify only, older pins            | 16 MHz | 48 MHz | 64 MHz |
   |---|---|---|---|
@@ -865,7 +870,6 @@ is current. No crossover clock has been re-measured: at the pin only 16 and
   (36.0 min)**, verify stretch 1,416.7 s, X25519 ~326 s each, measured on the
   retired in-tree X25519. The sibling that replaced it (#245) is slower:
   `bench_x25519.py` 366 s vs 242 s in-tree onchip.
-  At v0.18.0 (release v0.8.0) the same run is **1,552.7 s (25.9 min)**, n=1.
 
 The U64E's REU DMA is 10-13% slower than the
 C64U's; the CPU path is at parity. `tools/uci/bench_ecdsa_u64e.py` is the

@@ -129,8 +129,9 @@ CA65FLAGS += -D BACKEND_UCI=1
 # 491 B, and no ip65 region has a free block anywhere near that
 # (tools/measure_margins.py). There
 # is nowhere to put it without a memory-map restructure, and ip65 cannot reach
-# a real internet server anyway (~26 min/fetch against ~45-100 s of server
-# patience), so the check has the least to do exactly where it does not fit.
+# a real internet server anyway (~26 min/fetch at 1 MHz against ~45-100 s of
+# server patience), so the check has the least to do exactly where it does not
+# fit.
 # Documented in README and tracked on #135 rather than left to be discovered.
 CA65FLAGS += -D X509_VERIFY_NAME=1
 ifeq ($(UCI_READ_FENCE),1)

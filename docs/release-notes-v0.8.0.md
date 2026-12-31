@@ -122,7 +122,8 @@ a model of the interface.
 ## Assets
 
 The two UCI images and their verifier files embed a build date taken from the
-tagged commit (2026-12-30). The release's `SHA256SUMS` covers every asset.
+tagged commit (2026-12-30). The release's `SHA256SUMS` covers every other
+asset.
 
 | image | for | PRG sha256 |
 |---|---|---|
@@ -213,10 +214,11 @@ counts and the list of what was not validated are in the
   The ring build date in both UCI images is `20261230`. A separate fresh clone
   reproduced the three PRGs, three `.d64` disks, both verifier files and the
   listener byte for byte. `make package-m3-demo` completed.
-- **Ultimate 64 Elite** (firmware 3.15a, `b0aef6add`, core 1.51): the two UCI
-  release PRGs were only booted to the menu. Test builds ran HTTPS to four
-  public sites with `CHAIN OK` on both UCI products, the trust store and trust
-  policy tests, and a local listener with a forged-Finished rejection.
+- **Ultimate 64 Elite** (firmware 3.15a, a development build `b0aef6add`, core
+  1.51): the two UCI release PRGs were only booted to the menu. Test builds ran
+  HTTPS to four public sites with `CHAIN OK` on both UCI products, the trust
+  store and trust policy tests, and a local listener with a forged-Finished
+  rejection.
 - **C64 Ultimate** (preview firmware as under [M3 demo](#m3-demo)): the UCI
   release PRGs were booted, timed for the P-256 verify (64 MHz, median of 3:
   `uci-onchip` 8.69 s, `uci-comb` 8.07 s) and used to fetch github.com `/`
@@ -227,9 +229,10 @@ counts and the list of what was not validated are in the
   each), with an image that differs from the release PRG in the port number
   only. The release's `MANIFEST.txt` says "~36 min per handshake"; that figure
   is from an older library version.
-- **Emulated suites:** bare `pytest` 625 passed; `run_all_tests.py` 800/800
-  (`BACKEND=uci`) and 812/812 (ip65), with some suites skipped; the P-384
-  driver suite ran without its long real-verify cases.
+- **Emulated suites** (own builds, not the release PRGs): bare `pytest` 625
+  passed; `run_all_tests.py` (bare `make`, REU profile) 800/800 (`BACKEND=uci`)
+  and 812/812 (ip65), with some suites skipped; the P-384 driver suite ran
+  without its long real-verify cases.
 
 ### Hardware runs made while the changes were reviewed
 
@@ -246,8 +249,11 @@ record a version.
 | #356 | boot and local listener on both (the first comb boot check failed and passed on rerun; the device's REU being off and its clock at 1 MHz is the inferred cause); forged Finished, github.com `/robots.txt` and the Wikipedia article on onchip only; browserleaks.com on comb; the P-384 chain check of Wikipedia with a following handshake in the same boot; a damaged verifier file (onchip); trust store (onchip also with a reset during a save, at 1 MHz) and trust policy on both; the timings above. The chain check of github.com exited 1 on both products: the rig expected the old CA, but the site had moved to a leaf under a P-384 anchor and served a second key on the next fetch. The product gave `CHAIN OK` and refused the changed key, as designed. The rig was fixed (430c5be) and passed when run again, on onchip only; in that run, handshake + GET to github.com `/` took 113 s (39 s in an earlier run the same day), not explained |
 | #357 | the comb image: local listener, boot, browserleaks.com, the Wikipedia article, chain checks (with the fixed rig, github.com passed twice), trust store and trust policy; a boot check of a 33-character-folder build |
 
-#359's hardware run was on a C64 Ultimate; the same PRG was run again on
-release day, see [M3 demo](#m3-demo).
+#359's hardware run (2026-12-29) was on a C64 Ultimate with a work-in-progress
+firmware build from the branch of GideonZ/1541ultimate#1095, RAM-loaded: the
+same three disk fetches (48 MHz three runs, 64 MHz one) and the refusal of a
+server without TLS 1.3, with the same PRG as the release. The release-day run
+is under [M3 demo](#m3-demo).
 
 ---
 
@@ -256,11 +262,12 @@ release day, see [M3 demo](#m3-demo).
 - **The github.com front page can arrive cut short** (`https://github.com/`,
   about 533 KB, chunked), on both devices. On the C64 Ultimate at 64 MHz it
   ended early in 15 of 27 fetches across both UCI products. On a U64E at 48 MHz,
-  test builds without the trust store fetched it in alternation: v0.7.1 was cut
-  in 5 of 12, v0.8.0 in 8 of 12; with this few runs no difference is shown, and
-  the truncation is not new in v0.8.0. Where the size was measured, the body
-  stopped at about 465 KB. The menu gives no sign of it. **The cause has not
-  been established**; no packet capture was made.
+  `uci-onchip` test builds without the trust store fetched it in alternation:
+  v0.7.1 was cut in 5 of 12, v0.8.0 in 8 of 12; with this few runs no difference
+  between the versions is shown, and the truncation is not new in v0.8.0. In the
+  U64E menu runs, where the size was measured, the body stopped at about
+  465 KB. The menu gives no sign of it. **The cause has not been established**;
+  no packet capture was made.
 - **Not measured on hardware at this library version:** the REU profile and
   `ip65-onchip`. On the C64 Ultimate the trust store and chain check were not
   run, and the native images were run at 64 MHz only.

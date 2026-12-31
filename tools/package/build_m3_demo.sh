@@ -57,10 +57,10 @@ DEMO_PATH="/wiki/Commodore_64"
 MAKE_ARGS=(BACKEND=uci-m3 "HTTPS_HOST=$DEMO_HOST" "HTTPS_PATH=$DEMO_PATH")
 
 # The firmware side, quoted in the README and checked nowhere here (the
-# device is not involved in a build). Pull request numbers and the public
-# prerelease tag only: no firmware build hashes and no module version
-# numbers. These are plain constants, not env knobs, so the README is a
-# function of the commit.
+# device is not involved in a build). Pull request numbers, a pull request's
+# head commit and the public prerelease tag only: no other firmware hashes and
+# no module version numbers. These are plain constants, not env knobs, so the
+# README is a function of the commit.
 #
 # Change these when GideonZ/1541ultimate#997 or #1095 changes state (out of
 # draft, merged, closed, replaced).
@@ -110,7 +110,8 @@ MEASURED_FAST_SECS="14"
 MEASURED_FAST_URL2_SECS="3"
 MEASURED_SLOW_URL1_SECS="245"
 MEASURED_SLOW_URL2_SECS="14"
-MEASURED_FW="a preview firmware build based on the head of GideonZ/1541ultimate#$MEASURED_FW_PR ($MEASURED_FW_HEAD), from flash"
+NL=$'\n'   # keeps the README line under 80 columns
+MEASURED_FW="a preview firmware build based on the head of${NL}GideonZ/1541ultimate#$MEASURED_FW_PR ($MEASURED_FW_HEAD), from flash"
 die() { echo "[m3-demo] ERROR: $*" >&2; exit 1; }
 sha() { shasum -a 256 "$1" | cut -d' ' -f1; }
 
