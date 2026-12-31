@@ -91,7 +91,7 @@ echo
 echo "     ip65-onchip   a completely unmodified C64 + RR-Net cartridge."
 echo "                   No REU, no turbo, no options. If you are not sure"
 echo "                   what you have, this is the one that will run."
-echo "                   ~36 min per handshake at 1 MHz."
+echo "                   ~26 min per fetch at 1 MHz (VICE, one run)."
 echo
 echo "     uci-onchip    Ultimate 64 / C64 Ultimate at turbo, REU off."
 echo "                   Boots straight to the menu. Offers the hybrid"
