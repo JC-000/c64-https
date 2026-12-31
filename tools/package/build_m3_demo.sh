@@ -79,32 +79,38 @@ PRERELEASE="https://github.com/JC-000/1541ultimate/releases/tag/tls-preview-f3df
 MEASURED_DEVICE="C64 Ultimate"
 MEASURED_CLOCK="48 MHz"
 MEASURED_FAST_CLOCK="64 MHz"
+MEASURED_SLOW_CLOCK="1 MHz"
 MEASURED_REU="disabled"
 MEASURED_FW_PR="1095"
-MEASURED_DATE="2026-12-29"
+MEASURED_FW_HEAD="68d012a1b"
+MEASURED_DATE="2026-12-30"
 # The image measured. The README says THIS image only when the PRG just
 # built is that one; otherwise it names the measured PRG and says this one
 # was not run, so a rebuild after an unrelated change cannot inherit the
 # claim. MEASURED_COMMIT reproduces that PRG (the adapter diff below runs
 # from it); MEASURED_BUILT is where the measured image itself was built.
 MEASURED_PRG_SHA="984f6cbf1061688a6c4b3868f0d14a4434fb5d7ee44bb26be11442765b0a1fbd"
-MEASURED_COMMIT="7c4416683580cd2555a685217e25d12c67c43bb4"
-MEASURED_COMMIT_NOTE="the last commit before these figures were written into the package script"
-MEASURED_BUILT="commit 7c44166 on 2026-12-29"
+MEASURED_COMMIT="6d76f75daa6cef7bb477115e4864b8f7007de07c"
+MEASURED_COMMIT_NOTE="the commit tagged v0.8.0"
+MEASURED_BUILT="commit 6d76f75 (tag v0.8.0)"
 # The figures. URL 1-4 are the README's "Four URLs to try", at MEASURED_CLOCK;
-# FAST is URL 1 again at MEASURED_FAST_CLOCK. A SECS value lists every sample.
+# FAST and SLOW are URLs 1-2 again at MEASURED_FAST_CLOCK and
+# MEASURED_SLOW_CLOCK. A SECS value is one sample or the range of them.
 # The README text around these figures states how many runs there were: check
 # it too when the figures change.
-MEASURED_FIGURES_DATE="2026-12-29"
+MEASURED_FIGURES_DATE="2026-12-30"
 MEASURED_URL1_BYTES="772,969"
-MEASURED_URL1_SECS="15, 15 and 15"
+MEASURED_URL1_SECS="15"
 MEASURED_URL2_BYTES="30,190"
-MEASURED_URL2_SECS="4, 5 and 3"
-MEASURED_URL3_STATUS="94,CERTIFICATE NAME MISMATCH: 0x00000004"
-MEASURED_URL4_STATUS="14,TLS ALERT RECEIVED: 40"
+MEASURED_URL2_SECS="3-4"
+MEASURED_URL3_STATUS="94"
+MEASURED_URL4_STATUS="14"
 MEASURED_FAST_BYTES="772,969"
 MEASURED_FAST_SECS="14"
-MEASURED_FW="a work-in-progress build from the branch of GideonZ/1541ultimate#$MEASURED_FW_PR, RAM-loaded for the test"
+MEASURED_FAST_URL2_SECS="3"
+MEASURED_SLOW_URL1_SECS="245"
+MEASURED_SLOW_URL2_SECS="14"
+MEASURED_FW="a preview firmware build based on the head of GideonZ/1541ultimate#$MEASURED_FW_PR ($MEASURED_FW_HEAD), from flash"
 die() { echo "[m3-demo] ERROR: $*" >&2; exit 1; }
 sha() { shasum -a 256 "$1" | cut -d' ' -f1; }
 
@@ -302,9 +308,8 @@ What it needs
     Ultimate, #1095's documentation says the TLS commands also work over
     Ethernet with WiFi disabled.
   - The Ultimate's Command Interface enabled.
-  - No REU. No turbo is required by design, but at 1 MHz (turbo off) this
-    image has only been loaded from disk and started up to its menu: no page
-    was fetched or timed with it at that clock.
+  - No REU. No turbo is required by design; the clocks that were timed,
+    1 MHz (turbo off) among them, are under the measured run below.
   Interface implemented: doc/uci_tls.md of GideonZ/1541ultimate#997
   (\$21 OPEN_TLS, \$23 TLS_INFO, \$25 TLS_RELEASE), including status 18
   (TLS VERSION REFUSED).
@@ -343,29 +348,25 @@ Four URLs to try
 $measured_with.
 The run: a $MEASURED_DEVICE with
 $MEASURED_FW,
-CPU at $MEASURED_CLOCK, REU $MEASURED_REU, $MEASURED_DATE.
-Times are from G to CONNECTION CLOSED, the screen read once a second.
-URLs 1-3, three runs, each with the .d64 mounted on drive 8 and loaded with
-LOAD"*",8,1 (tools/uci/rig_https_m3_demo.py):
-  1. HTTP 200, $MEASURED_URL1_BYTES B consumed == Content-Length, in all three;
-     $MEASURED_URL1_SECS s (the page size changes as the article is edited).
-  2. HTTP 200, $MEASURED_URL2_BYTES B consumed == Content-Length, in all three;
-     $MEASURED_URL2_SECS s.
-  3. Refused in all three: $MEASURED_URL3_STATUS.
-URL 4, three runs, with the same PRG written into memory over the Ultimate's
-REST interface instead of loaded from the disk
-(tools/uci/rig_https_m3.py refuse):
-  4. Refused in all three: $MEASURED_URL4_STATUS,
-     then THE SERVER DOES NOT DO TLS 1.3.
-At $MEASURED_FAST_CLOCK, one run of URLs 1-3 (all as expected). URL 1: HTTP 200,
-$MEASURED_FAST_BYTES B consumed == Content-Length, $MEASURED_FAST_SECS s (a single sample).
+CPU at $MEASURED_CLOCK, $MEASURED_FAST_CLOCK and $MEASURED_SLOW_CLOCK, REU $MEASURED_REU, $MEASURED_DATE.
+Times are from G to CONNECTION CLOSED, good to about 1 s.
+URLs 1-3, loaded from the disk; three runs at $MEASURED_CLOCK, one run at each
+of $MEASURED_FAST_CLOCK and $MEASURED_SLOW_CLOCK:
+  1. $MEASURED_URL1_BYTES B (the page size changes as the article is edited):
+     $MEASURED_URL1_SECS s at $MEASURED_CLOCK, $MEASURED_FAST_SECS s at $MEASURED_FAST_CLOCK, $MEASURED_SLOW_URL1_SECS s at $MEASURED_SLOW_CLOCK.
+  2. $MEASURED_URL2_BYTES B:
+     $MEASURED_URL2_SECS s at $MEASURED_CLOCK, $MEASURED_FAST_URL2_SECS s at $MEASURED_FAST_CLOCK, $MEASURED_SLOW_URL2_SECS s at $MEASURED_SLOW_CLOCK.
+  3. Refused ($MEASURED_URL3_STATUS) at all three clocks.
+URL 4, three runs at $MEASURED_CLOCK, with the same PRG written into memory
+instead of loaded from the disk:
+  4. Refused ($MEASURED_URL4_STATUS) in all three.
 
 Not exercised on hardware:
   - the recovery from a command the Ultimate's interface rejects, and from a
-    close that is aborted (tested against a software model only);
+    close that is aborted, and a close answered with an unexpected status
+    (tested against a software model only);
   - any Ultimate 64, U64 Elite or Elite II;
-  - the older prerelease image tls-preview-f3df8261;
-  - a page fetch at any clock other than $MEASURED_CLOCK and $MEASURED_FAST_CLOCK.
+  - the older prerelease image tls-preview-f3df8261.
 
 What an unsupported device shows
 --------------------------------

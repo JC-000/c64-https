@@ -2,6 +2,11 @@
 
 **For demonstration and educational purposes only. It is not cryptographically secure.**
 
+*Updated after the release with release-day results (2026-12-30). The tagged
+tree holds the earlier text. The
+[published release](https://github.com/JC-000/c64-https/releases/tag/v0.8.0)
+has the full record.*
+
 Built from the commit tagged `v0.8.0`. Submodule pins: `libs/nistcurves`
 v0.18.0 (v0.17.0 in v0.7.1); unchanged are `libs/sha2` v0.2.0, `libs/x25519`
 v0.16.0, `libs/mlkem` v0.6.0 and ip65 `25a9c5a` (untagged).
@@ -109,23 +114,32 @@ a model of the interface.
   folder and the file format (version 1) are unchanged since v0.7.1: the only
   changes to `src/trust_store.inc` are comments. The exception is the
   one-file case above. Upgrading from v0.6.x still needs the move described in
-  the v0.7.0 notes.
+  the v0.7.0 notes. Reading a v0.7.1 store was tried on release day with one
+  host in a one-file store, on `uci-onchip` only.
 
 ---
 
 ## Assets
 
-The hashes of every asset are in the release's `SHA256SUMS`. They are not printed
-here: the two UCI images and their verifier files embed a build date taken from
-the tagged commit, so their bytes are fixed only by the tag. The one hash given
-here is the M3 demo PRG's, below.
+The two UCI images and their verifier files embed a build date taken from the
+tagged commit (2026-12-30). The release's `SHA256SUMS` covers every asset.
 
-| image | for |
+| image | for | PRG sha256 |
+|---|---|---|
+| `c64-https-ip65-onchip` | stock C64 + RR-Net, no REU, no turbo | `53ed961d2ebe69c4de498389ea19101346cdbe4ac233594b7db72ba9414783fd` |
+| `c64-https-uci-onchip` | U64E / C64 Ultimate, turbo, no REU | `d8108aff026a574a29aba677d2ff2013653803f087a4bf0f884f209d82a7b2fb` |
+| `c64-https-uci-comb` | U64E / C64 Ultimate, turbo + REU | `cf020e62d675bb7f1d769aa8b896552f6a3ee1b9fd7d0f56228db4e4225e9e4c` |
+| `c64-https-uci-m3-demo` | Ultimate 64 family or C64 Ultimate, with firmware that has the M3 (ESP32 TLS) commands | `984f6cbf1061688a6c4b3868f0d14a4434fb5d7ee44bb26be11442765b0a1fbd` |
+
+| file | sha256 |
 |---|---|
-| `c64-https-ip65-onchip` | stock C64 + RR-Net, no REU, no turbo |
-| `c64-https-uci-onchip` | U64E / C64 Ultimate, turbo, no REU |
-| `c64-https-uci-comb` | U64E / C64 Ultimate, turbo + REU |
-| `c64-https-uci-m3-demo` | Ultimate 64 family or C64 Ultimate, with firmware that has the M3 (ESP32 TLS) commands |
+| `c64-https-ip65-onchip.d64` | `65b4cf7d7566d3872932c09269ea0336e3123f3b8d0e0bcf9e3bdd7f45e24c17` |
+| `c64-https-uci-onchip.d64` | `86df19f8e92d1aa4f0be9fa36b4532eef2cc00e400214f7d3ac2ffa4d3dc5a25` |
+| `c64-https-uci-comb.d64` | `e357735685e52f4dc0ae0709ab93b6dd1b9a6a2e58e1782b4d56631adf959702` |
+| `c64-https-uci-m3-demo.d64` | `960023c2d666031b26ee71a74685853b2017fb35d83f987d29c511a2d3d50faf` |
+| `VERIFIERS-ONCHIP-0.8.0.BIN` | `3836bd326c8c5261657832405a17a5bd8dd12cf461f02bf15bb87f636b0f3649` |
+| `VERIFIERS-COMB-0.8.0.BIN` | `0549d9ed3ce3d4781c90038249c1a679b043f5227592239a0721b07b7ea698ad` |
+| `c64-https-listener.py` | `ebdffb4f4bdcb7e4474ebbcae233de531b0cca2a28894c85b550691ab0182aca` |
 
 The two UCI images also need their verifier file, `VERIFIERS-ONCHIP-0.8.0.BIN`
 or `VERIFIERS-COMB-0.8.0.BIN`, attached beside them.
@@ -157,25 +171,28 @@ Changes since the v0.6.1 files:
 - A command that was rejected or got no reply no longer shows the status line of
   the command before it (#359).
 
-**Measured** (2026-12-29) on a C64 Ultimate with a work-in-progress firmware
-build from the branch of GideonZ/1541ultimate#1095, RAM-loaded for the test, at
-48 MHz with the REU disabled. The run used the PRG whose SHA-256 is given below.
-Times are from `G` to `CONNECTION CLOSED`; the screen was read once a second, so
-they are good to about 1 s.
+**Measured** on release day (2026-12-30) on a C64 Ultimate running a preview
+firmware build based on the head of GideonZ/1541ultimate#1095 (68d012a1b), from
+flash, with the REU disabled. The demo ran as released. Times are from `G` to
+`CONNECTION CLOSED`, good to about 1 s.
 
-- Loaded from the disk, three runs each: the en.wikipedia.org C64 article,
-  772,969 B equal to Content-Length, in 15, 15 and 15 s; github.com
-  `/robots.txt`, 30,190 B, in 4, 5 and 3 s; a wrong server name refused (`94`).
-- With the same PRG written into memory instead: a server without TLS 1.3
-  refused (`14`), three runs.
-- At 64 MHz, one run of the first three: all as expected, the article in 14 s.
+| M3 demo, loaded from disk | 48 MHz (n=3) | 64 MHz (n=1) | 1 MHz (n=1) |
+|---|---|---|---|
+| en.wikipedia.org C64 article, 772,969 B | 15 s | 14 s | 245 s |
+| github.com `/robots.txt`, 30,190 B | 3-4 s | 3 s | 14 s |
+| wrong server name | refused (`94`) | refused (`94`) | refused (`94`) |
+
+A server without TLS 1.3 was refused (`14`) in three runs at 48 MHz, with the
+same PRG written into memory instead of loaded from disk.
 
 **Not exercised on hardware:** the recovery from a rejected command and from an
 aborted close, and a close answered with an unexpected status (tested against a
 software model only); what a device without the TLS commands, without a Command
 Interface or without a usable TLS module shows; any Ultimate 64, U64 Elite or
-Elite II; the older prerelease firmware; a page fetch at any other clock. At
-1 MHz the image was only loaded and started up to its menu.
+Elite II; the older prerelease firmware.
+
+The README attached to the release was written before the release-day runs:
+where it says no page was fetched at 1 MHz, the table above is current.
 
 The demo PRG holds no build date or commit, so its bytes do not depend on the
 tag: its SHA-256 is
@@ -186,25 +203,33 @@ The demo's README names the commit it was built from.
 
 ## Validation
 
-This file is part of the tagged tree, and the tag commit's date is an input to
-the two UCI images and their verifier files, so no result that needs the release
-bytes can be written into it. The validation of the release images is recorded
-in the published release notes for v0.8.0 on GitHub. Nothing in this file claims
-a hardware result for the three v0.8.0 native images; the M3 demo's run is under
-[M3 demo](#m3-demo).
+A summary of the release-day runs (2026-12-30), on commit `6d76f75` or images
+built from it unless a v0.7.1 test build is named. The full tables, suite
+counts and the list of what was not validated are in the
+[published release notes](https://github.com/JC-000/c64-https/releases/tag/v0.8.0).
 
-### Release images
-
-**TO FILL AT RELEASE** (in the published release notes): the SHA-256 of the three
-PRGs, the three `.d64` disks, both verifier files and the M3 demo's `.d64`; the
-ring build date; the result of `make package`, `make package-verify` and
-`make package-m3-demo` (which `make package` does not run) on the tagged commit.
-
-### Release-day runs
-
-**TO FILL AT RELEASE** (in the published release notes): the emulator suites on
-the tagged commit, the hardware runs of the release images or of test builds of
-the tagged commit (say which), and an `ip65-onchip` end-to-end run in VICE.
+- **Build:** `make package` and `make package-verify` with
+  `VERIFIERS_VERSION=0.8.0` gave `RELEASE ARTIFACTS VERIFIED`, 22 of 22 checks.
+  The ring build date in both UCI images is `20261230`. A separate fresh clone
+  reproduced the three PRGs, three `.d64` disks, both verifier files and the
+  listener byte for byte. `make package-m3-demo` completed.
+- **Ultimate 64 Elite** (firmware 3.15a, `b0aef6add`, core 1.51): the two UCI
+  release PRGs were only booted to the menu. Test builds ran HTTPS to four
+  public sites with `CHAIN OK` on both UCI products, the trust store and trust
+  policy tests, and a local listener with a forged-Finished rejection.
+- **C64 Ultimate** (preview firmware as under [M3 demo](#m3-demo)): the UCI
+  release PRGs were booted, timed for the P-256 verify (64 MHz, median of 3:
+  `uci-onchip` 8.69 s, `uci-comb` 8.07 s) and used to fetch github.com `/`
+  through a test harness, not the menu. The trust store and the certificate
+  chain check were not run on this device.
+- **`ip65-onchip`:** not run on hardware. In VICE at 1 MHz over emulated
+  RR-Net, one fetch took 25.9 min (1,552.7 s; 38.9 min at v0.7.1, one run
+  each), with an image that differs from the release PRG in the port number
+  only. The release's `MANIFEST.txt` says "~36 min per handshake"; that figure
+  is from an older library version.
+- **Emulated suites:** bare `pytest` 625 passed; `run_all_tests.py` 800/800
+  (`BACKEND=uci`) and 812/812 (ip65), with some suites skipped; the P-384
+  driver suite ran without its long real-verify cases.
 
 ### Hardware runs made while the changes were reviewed
 
@@ -221,16 +246,24 @@ record a version.
 | #356 | boot and local listener on both (the first comb boot check failed and passed on rerun; the device's REU being off and its clock at 1 MHz is the inferred cause); forged Finished, github.com `/robots.txt` and the Wikipedia article on onchip only; browserleaks.com on comb; the P-384 chain check of Wikipedia with a following handshake in the same boot; a damaged verifier file (onchip); trust store (onchip also with a reset during a save, at 1 MHz) and trust policy on both; the timings above. The chain check of github.com exited 1 on both products: the rig expected the old CA, but the site had moved to a leaf under a P-384 anchor and served a second key on the next fetch. The product gave `CHAIN OK` and refused the changed key, as designed. The rig was fixed (430c5be) and passed when run again, on onchip only; in that run, handshake + GET to github.com `/` took 113 s (39 s in an earlier run the same day), not explained |
 | #357 | the comb image: local listener, boot, browserleaks.com, the Wikipedia article, chain checks (with the fixed rig, github.com passed twice), trust store and trust policy; a boot check of a 33-character-folder build |
 
-#359's hardware run was on a C64 Ultimate; it is described under
-[M3 demo](#m3-demo).
+#359's hardware run was on a C64 Ultimate; the same PRG was run again on
+release day, see [M3 demo](#m3-demo).
 
 ---
 
 ## Known limits
 
-- **Not re-measured at this library version with the native images:** 64 MHz,
-  the C64 Ultimate, the REU profile and `ip65-onchip`. Older figures for them in
-  the README are from older pins.
+- **The github.com front page can arrive cut short** (`https://github.com/`,
+  about 533 KB, chunked), on both devices. On the C64 Ultimate at 64 MHz it
+  ended early in 15 of 27 fetches across both UCI products. On a U64E at 48 MHz,
+  test builds without the trust store fetched it in alternation: v0.7.1 was cut
+  in 5 of 12, v0.8.0 in 8 of 12; with this few runs no difference is shown, and
+  the truncation is not new in v0.8.0. Where the size was measured, the body
+  stopped at about 465 KB. The menu gives no sign of it. **The cause has not
+  been established**; no packet capture was made.
+- **Not measured on hardware at this library version:** the REU profile and
+  `ip65-onchip`. On the C64 Ultimate the trust store and chain check were not
+  run, and the native images were run at 64 MHz only.
 - A connect whose push wait times out after the firmware went on to open the
   socket still leaks that socket.
 - M3 demo: during `I`, a close answered with status `86` is accepted, so `I` can

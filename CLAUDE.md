@@ -651,7 +651,7 @@ on a short body, or hanging) is **closed** (2026-09-24, PR #238); the
 predate that fix. A completeness claim still comes only from that rig's
 verdict, never from `carry` or `http_status`. The
 local-listener handshake works on both backends (UCI at 48 MHz and 1 MHz;
-ip65 in VICE at honest 1 MHz, ~36 min).
+ip65 in VICE at honest 1 MHz, 25.9 min at v0.18.0, n=1).
 
 Pieces that made real servers possible, each of which the local listener
 never exercised:
@@ -865,6 +865,7 @@ is current. No crossover clock has been re-measured: at the pin only 16 and
   (36.0 min)**, verify stretch 1,416.7 s, X25519 ~326 s each, measured on the
   retired in-tree X25519. The sibling that replaced it (#245) is slower:
   `bench_x25519.py` 366 s vs 242 s in-tree onchip.
+  At v0.18.0 (release v0.8.0) the same run is **1,552.7 s (25.9 min)**, n=1.
 
 The U64E's REU DMA is 10-13% slower than the
 C64U's; the CPU path is at parity. `tools/uci/bench_ecdsa_u64e.py` is the
